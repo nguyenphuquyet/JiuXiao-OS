@@ -1,0 +1,14 @@
+[package]
+name = "{{slug}}"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[dependencies]
+harmony-sdk = { path = "{{harmony_root}}/sdk/harmony-sdk" }
+
+# Standalone workspace: generated projects do not need to live inside the
+# Harmony Desktop source checkout.
+[workspace]
+
