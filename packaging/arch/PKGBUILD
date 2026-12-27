@@ -1,0 +1,58 @@
+# UNTESTED SCAFFOLD — do not distribute or install on a production system.
+#
+# Status:
+#  - The compositor has only been type-checked on Linux; it has not been linked
+#    or run. `makepkg` has never been run against this file.
+#  - Replace `source`/`sha256sums` with a real, reproducible source tarball and
+#    its checksum. SKIP is a placeholder here and is not acceptable for a
+#    published package.
+#  - The session entry starts the nested winit compositor and therefore is not
+#    a standalone login session yet (no DRM/KMS backend).
+#  - Generated Rust projects need the SDK checkout. An installed CLI has no
+#    packaged SDK/workspace layout yet; see README.md.
+
+pkgname=harmony-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Independent Wayland desktop environment (development build)"
+arch=('x86_64')
+url=""
+license=('MIT')
+groups=()
+depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libegl' 'libgles' 'mesa' 'libglvnd')
+makedepends=('rust' 'cargo' 'pkgconf' 'wayland-protocols' 'libx11' 'libxcursor' 'libxi' 'libxrandr')
+optdepends=()
+provides=()
+conflicts=()
+replaces=()
+backup=()
+options=('!strip')
+install=
+changelog=
+source=("harmony-desktop-$pkgver.tar.gz")   # PLACEHOLDER: create with `git archive`
+noextract=()
+sha256sums=('SKIP')                          # PLACEHOLDER: replace with the real SHA-256
+validpgpkeys=()
+
+build() {
+    cd "$srcdir/harmony-desktop-$pkgver"
+    cargo build --release --locked -p harmony-compositor -p harmony-cli
+}
+
+package() {
+    cd "$srcdir/harmony-desktop-$pkgver"
+    install -Dm755 target/release/harmony-compositor "$pkgdir/usr/bin/harmony-compositor"
+    install -Dm755 target/release/harmony "$pkgdir/usr/bin/harmony"
+
+    install -Dm644 packaging/arch/harmony.desktop \
+        "$pkgdir/usr/share/wayland-sessions/harmony.desktop"
+    install -Dm644 packaging/arch/harmony-compositor.service \
+        "$pkgdir/usr/lib/systemd/user/harmony-compositor.service"
+
+    install -d "$pkgdir/usr/share/harmony/templates"
+    cp -r templates/. "$pkgdir/usr/share/harmony/templates/"
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 THIRD_PARTY.md "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY.md"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

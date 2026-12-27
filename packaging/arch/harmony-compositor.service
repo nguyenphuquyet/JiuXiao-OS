@@ -1,0 +1,15 @@
+# UNTESTED SCAFFOLD. The current compositor is a nested development backend,
+# not a user session service. This unit only records the intended future shape.
+[Unit]
+Description=Harmony Desktop compositor (development build)
+Documentation=file:/usr/share/doc/harmony-desktop/README.md
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/harmony-compositor
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
