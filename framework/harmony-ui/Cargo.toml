@@ -1,0 +1,18 @@
+[package]
+name = "harmony-ui"
+description = "Software-rasterized Harmony shell scenes consumed by the compositor's GPU renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fontdue.workspace = true
+harmony-core = { path = "../../crates/harmony-core" }
+image.workspace = true
+resvg.workspace = true
+thiserror.workspace = true
+tiny-skia.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

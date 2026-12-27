@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/harmony-core",
+    "framework/harmony-ui",
+    "sdk/harmony-sdk",
+    "runtime/harmony-runtime",
+    "tools/harmony-cli",
+    "compositor/harmony-compositor",
+]
+default-members = [
+    "crates/harmony-core",
+    "framework/harmony-ui",
+    "sdk/harmony-sdk",
+    "runtime/harmony-runtime",
+    "tools/harmony-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["png"] }
+resvg = "0.45"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+thiserror = "2"
+tiny-skia = "0.11"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.dev]
+opt-level = 1
+debug = 1

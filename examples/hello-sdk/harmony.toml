@@ -1,0 +1,14 @@
+[application]
+id = "org.harmony.hello-sdk"
+name = "Hello SDK"
+version = "0.1.0"
+description = "Sample application demonstrating the public Harmony SDK"
+api = 1
+permissions = []
+license = "MIT"
+
+[build]
+tool = "cargo"
+manifest = "Cargo.toml"
+artifact = "target/release/hello-sdk"
+

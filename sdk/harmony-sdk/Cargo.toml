@@ -1,0 +1,13 @@
+[package]
+name = "harmony-sdk"
+description = "Public, versioned Rust API contract for Harmony Desktop applications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+harmony-core = { path = "../../crates/harmony-core" }
+serde.workspace = true
+thiserror.workspace = true
+

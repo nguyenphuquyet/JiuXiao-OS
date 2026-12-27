@@ -1,0 +1,16 @@
+# Cargo output, including generated smoke-test projects under target/.
+/target/
+/target-linux/
+target/
+
+# Local toolchains and research notes (not part of the repository).
+/.toolchains/
+/.research/
+/.cache/
+
+# Logs and temporary files. Checked-in evidence logs are re-included below.
+*.log
+!docs/test-reports/*.log
+*.tmp
+.DS_Store
+Thumbs.db
