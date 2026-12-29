@@ -1,39 +1,58 @@
 # Testing
 
-This page records what was actually run, on which host, and what remains
-unverified. Results below are from 2026-12-27 on the Windows 10 host described
-in [`ENVIRONMENT.md`](ENVIRONMENT.md).
+This page records what was actually run, on which machine, and what remains
+unverified. Results below are from 2026-12-29 on the Windows development host
+and the Arch Linux guest described in [`ENVIRONMENT.md`](ENVIRONMENT.md).
 
 ## Host test results
 
 | Crate | Tests | Result | Log |
 |---|---:|---|---|
-| `harmony-core` | 31 | passed | [`test-reports/2026-12-27-host-tests.log`](test-reports/2026-12-27-host-tests.log) |
-| `harmony-ui` | 25 | passed | same |
-| `harmony-sdk` | 6 | passed | same |
-| `harmony-runtime` | 3 | passed | same |
-| `harmony-cli` | 5 | passed | same |
-| **Total** | **70** | **70 passed, 0 failed** | |
+| `jiuxiao-core` | 39 | passed | [`test-reports/2026-12-29-default-workspace-tests.log`](test-reports/2026-12-29-default-workspace-tests.log) |
+| `jiuxiao-ui` | 76 | passed | same |
+| `jiuxiao-sdk` | 6 | passed | same |
+| `jiuxiao-runtime` | 3 | passed | same |
+| `jiuxiao-cli` | 5 | passed | same |
+| **Total** | **129** | **129 passed, 0 failed** | |
 
-Run them with:
+Run the default workspace members with:
 
 ```sh
 cargo test
 ```
 
-`harmony-compositor` is not a default workspace member and has no host unit
-tests. Its only check so far is the Linux-target type-check below.
+`jiuxiao-compositor` and `jiuxiao-file-manager` are workspace members but not
+default host members because they need Linux/Wayland dependencies. Both were
+built and tested in the Arch Linux guest:
+
+- `cargo test -p jiuxiao-file-manager` — 12 filesystem unit tests passed.
+- `cargo test -p jiuxiao-compositor` — 9 unit tests passed (input resize zones,
+  background-process matching, taskbar drag, decorations and titlebar
+  hit-boxes).
 
 What the host tests cover:
 
 - Config defaults, migration, validation, and atomic save.
 - `.desktop` discovery, tokenization, no-shell launch plans, Exec field codes,
   desktop filtering, TryExec, catalog lookup and matching.
-- Icon lookup and an original monogram fallback.
+- Icon lookup, embedded first-party artwork and the original monogram fallback.
+- Central HMSymbol catalog: unique official codepoint plane, every symbol
+  renders, and explicit regression checks for the File Manager's filled
+  sidebar glyphs and outline quick-tile glyphs.
+- Interface translation table completeness (Chinese, Vietnamese, English),
+  missing-key fallback, template argument markers and locale mapping.
 - Motion/material/token invariants and palette contrast.
-- Software rendering: wallpaper size/opacity, taskbar hit regions, launcher
-  cells and pagination, empty search state, overflow, Control Center only
-  exposing real actions.
+- Window chrome geometry, header/toolbar placement, hit regions, focus states,
+  light/dark surfaces and reference surface samples.
+- Software rendering: wallpaper size/opacity, taskbar hit regions, 13-button
+  reference layout, launcher pagination/empty search state, overflow, tray
+  cluster and Control Center only exposing real actions.
+- Flyouts: app/bar context menus, background-app list, calendar collapse and
+  expansion, on-screen keyboard hit regions, and menus that grow for translated
+  labels.
+- Settings: nested subpages and back navigation, scroll clipping at a 420 px
+  window height, restore-defaults preserving pinned apps and language, titlebar
+  hit regions, and language selection.
 - SDK metadata, permissions, API-level rejection, request validation, and
   `UnavailableIntegration` returning errors instead of fake success.
 - Runtime argv construction, `WAYLAND_DISPLAY`/`XDG_*` environment, terminal
@@ -41,97 +60,125 @@ What the host tests cover:
 - CLI manifest validation, path-traversal rejection, future API rejection,
   slug rules, and that every bundled template manifest validates.
 
-## Linux target check
+## Linux target checks
 
 ```sh
-cargo check --target x86_64-unknown-linux-gnu -p harmony-compositor
+cargo check -p jiuxiao-compositor -p jiuxiao-file-manager \
+  -p jiuxiao-settings -p jiuxiao-ui -p jiuxiao-core \
+  --target x86_64-unknown-linux-gnu --offline
 ```
 
-Result: exit 0, no warnings. Log:
-[`test-reports/2026-12-27-linux-check.log`](test-reports/2026-12-27-linux-check.log).
+Result: clean, zero warnings (2026-12-29). Log:
+[`test-reports/2026-12-29-linux-check.log`](test-reports/2026-12-29-linux-check.log).
 
-Limitations: this is `cargo check`, not `cargo build`. No Linux executable was
-linked or run, no Wayland client connected, and no protocol handler was
-exercised. Do not describe the compositor as "working" until a Linux run is
-recorded.
+This is a Linux-target type check from Windows, not a runtime test. The same
+crates were linked and run in the guest as described below.
+
+## Visible VM guest checks
+
+The test VM **must use a visible display**. The recorded run used VMware
+Workstation with a visible 1280 x 800 window; Weston kiosk (pixman renderer)
+hosted the nested JiuXiao compositor. The host GPU was rejected by VMware's 3D
+renderer, so the compositor's EGL/GLES path ran on Mesa `llvmpipe` (software
+OpenGL). Do not cite a headless run as UI evidence.
+
+Evidence collected on 2026-12-29:
+
+- **Build and launch.** The guest built `jiuxiao-compositor`,
+  `jiuxiao-file-manager`, `jiuxiao-settings`, `jiuxiao-ui` and `jiuxiao-core`
+  offline. The compositor logged `JiuXiao compositor is ready` at 1280 x 800
+  and showed the desktop, wallpaper and taskbar in the visible VM window.
+- **File Manager.** Launched as a Wayland client on the nested compositor; the
+  window, sidebar, quick-access tiles, recent list and new JiuXiao application
+  artwork were visible. It uses the same Rust client code as the earlier
+  Harmony builds.
+- **Settings.** Opened from the taskbar. The About/Display pages and the
+  Language page were inspected; selecting Tiếng Việt saved
+  `language = "vi"` in `~/.config/jiuxiao-os/config.toml` and the Settings and
+  File Manager text switched to Vietnamese without a restart.
+- **Window controls.** The Settings titlebar was checked visually: minimize,
+  maximize and close appear in the same order and shape as File Manager.
+- **Idle CPU.** With the desktop left untouched, the compositor used 2 CPU
+  ticks over 8 seconds at HZ=100 (~0.25%) in the nested llvmpipe session.
+- **File Manager unit tests** — 12 passed; **compositor unit tests** — 9 passed.
+  One stale decoration test expected an empty hit box where the old
+  non-scaled controls used to be; the assertion was corrected to match the
+  documented scaling behavior.
+
+Earlier nested checks on the Harmony builds (same shell code) exercised Task
+View, live window previews and closing a window from the preview, launcher
+backdrop blur, the power menu, dark mode, taskbar flyout/context menus, the
+calendar panel and the on-screen keyboard. Not every one of those flows was
+repeated on the final JiuXiao 1.0.1 binary; the later changes were verified by
+tests and visual inspection of the specific changed screens.
+
+The VM window is left running and visible for the project owner to inspect.
+Helper scripts, VM disks and serial logs live in the ignored `.research/` and
+`.toolchains/` directories; they are not part of the repository or a fresh
+checkout.
 
 ## CLI end-to-end smoke test
 
-Run on the host with the `rust-sdk` template, the generated project outside the
-repository (under `H:\target\cli-smoke\smoke-app`):
+Run earlier on the host (2026-12-27) with the pre-rename Harmony CLI. The
+JiuXiao CLI has the same code after renaming and passes its 5 host tests, but
+the full CLI smoke sequence was not repeated after the rename. Commands as the
+current binary is named:
 
 ```sh
-harmony templates
-harmony create "Smoke App" --template rust-sdk --dir H:\target\cli-smoke\smoke-app
-harmony doctor H:\target\cli-smoke\smoke-app
-harmony build  H:\target\cli-smoke\smoke-app
-harmony run    H:\target\cli-smoke\smoke-app
-harmony package H:\target\cli-smoke\smoke-app --prepare-only
+jiuxiao templates
+jiuxiao create "Smoke App" --template rust-sdk --dir <temp-dir>
+jiuxiao doctor <temp-dir>
+jiuxiao build  <temp-dir>
+jiuxiao run    <temp-dir>
+jiuxiao package <temp-dir> --prepare-only
 ```
 
-Observed:
+Observed in that earlier run:
 
 - `create`, `doctor`, `build`, `run`, and `package --prepare-only` all exited 0.
 - `run` printed the application metadata, SDK/API versions, theme, and
   lifecycle events.
 - `package --prepare-only` staged `dist/arch/app`, `app.desktop`, and a
-  generated `PKGBUILD` containing real SHA-256 checksums for the staged files
-  (not `SKIP`); the generated package was inspected after the checksum change.
-- During the first attempt `harmony_root` leaked a Windows verbatim path
-  (`//?/E:/...`) into the generated `Cargo.toml`. This was fixed in the CLI
-  (`clean_path`) and the smoke test was repeated from `create`; the second run
-  produced `E:/HarmoneyOS Dessktop Linux/sdk/harmony-sdk`.
+  generated `PKGBUILD` with real SHA-256 checksums.
+- Logs are retained in `docs/test-reports/` (the older files use the former
+  binary and crate names).
 
-The `examples/hello-sdk` project was also built and run with Cargo: exit 0.
+Additional template smoke tests:
 
-Additional template smoke tests on the same host:
-
-- `system-integrated` (template): `harmony create`, `build`, and `run` all
-  exited 0. The program printed that `system_info` and `notify` are
-  unavailable, which is the intended behaviour of `UnavailableIntegration` —
-  it demonstrates explicit failure, not working notifications.
-- `rust-qt-qml`: after rendering the template into a temporary project,
-  `cargo build --release --manifest-path core/Cargo.toml` exited 0 and produced
-  `librq_app_core.a`. This validates only the Rust static library and its C
-  ABI symbol; the CMake/Qt bridge was not configured or linked.
+- `system-integrated`: `create`, `build`, and `run` exited 0. The program
+  explicitly reported that `system_info` and `notify` are unavailable, which is
+  the intended `UnavailableIntegration` behavior, not working notifications.
+- `rust-qt-qml`: the Rust static library built; the CMake/Qt half was not
+  configured or linked.
 
 ### Not smoke-tested
 
-- Qt/QML, file-manager, and settings templates, and the Qt half of
+- Qt/QML, file-manager and settings templates, and the Qt half of
   `rust-qt-qml` (Qt 6 and CMake/Qt runtime are not installed on the host).
-  QML was reviewed by inspection only; one definite bug (`padding` on a
-  `Label` in the file-manager footer) was found and replaced with a Rectangle
-  footer. Other QML/C++ issues may remain.
-- `harmony install` (needs `pacman`).
-- `harmony package` without `--prepare-only` (needs `makepkg`).
-- Arch packaging for Harmony Desktop itself.
+- `jiuxiao install` (needs `pacman`).
+- `jiuxiao package` without `--prepare-only` (needs `makepkg`).
+- Arch packaging for JiuXiao OS itself.
 
 ## Formatting and lint status
 
 `cargo fmt --all -- --check` could not run because the installed toolchain has
 no `cargo-fmt.exe` (`rustfmt` component is not installed). `cargo clippy` was
-not run either. No formatting or lint claim is made for this milestone.
-
-## Reproducing the tests
-
-```sh
-cargo test --workspace --exclude harmony-compositor
-cargo check --target x86_64-unknown-linux-gnu -p harmony-compositor
-```
-
-The second command needs the Linux target installed
-(`rustup target add x86_64-unknown-linux-gnu`). Include the log files in any
-report that cites them; do not cite test counts from memory.
+not run either. No formatting or lint claim is made.
 
 ## What is missing from the test strategy
 
-- No automated Wayland client tests or virtual-output/headless compositor
-  tests yet.
-- No runtime test under Linux for focus, pointer/keyboard routing,
-  move/resize, maximize/fullscreen/minimize, popups, clipboard, or launching
-  from the shell.
-- No Qt/Electron/GTK compatibility matrix executed.
-- No visual-regression metric. The preview renders verify determinism only
-  indirectly; see [`design/COMPARISON_REPORTS/README.md`](design/COMPARISON_REPORTS/README.md).
-- No fuzzing of `.desktop` parsing, config decoding, or protocol input.
-- No packaging test (`makepkg`, install, uninstall, upgrade).
+- File Manager filesystem unit tests exist, but end-to-end window interaction
+  tests (drag-and-drop, clipboard, external clients) do not.
+- Automated Wayland client or virtual-output tests for window lifecycle and
+  input routing.
+- Automated coverage for taskbar drag-to-reorder, multi-window flows and live
+  language switching across all clients.
+- A real GTK/Qt/Electron compatibility matrix.
+- A visual-regression threshold or pixel-similarity gate. Current UI checks are
+  geometry/token tests and manual inspection against supplied references.
+- Fuzzing of `.desktop` parsing, config decoding, or protocol input.
+- Packaging tests (`makepkg`, install, uninstall, upgrade).
+- Sound volume/mute was implemented through `wpctl`; the PulseAudio fallback
+  and a machine with no audio server remain untested.
+- Background-application detection in the tray chevron reads `/proc` and
+  matches program names; false positives/negatives are not yet tested broadly.

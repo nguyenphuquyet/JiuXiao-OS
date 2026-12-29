@@ -11,7 +11,7 @@
 #  - Generated Rust projects need the SDK checkout. An installed CLI has no
 #    packaged SDK/workspace layout yet; see README.md.
 
-pkgname=harmony-desktop
+pkgname=jiuxiao-os
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="Independent Wayland desktop environment (development build)"
@@ -29,28 +29,31 @@ backup=()
 options=('!strip')
 install=
 changelog=
-source=("harmony-desktop-$pkgver.tar.gz")   # PLACEHOLDER: create with `git archive`
+source=("jiuxiao-os-$pkgver.tar.gz")   # PLACEHOLDER: create with `git archive`
 noextract=()
 sha256sums=('SKIP')                          # PLACEHOLDER: replace with the real SHA-256
 validpgpkeys=()
 
 build() {
-    cd "$srcdir/harmony-desktop-$pkgver"
-    cargo build --release --locked -p harmony-compositor -p harmony-cli
+    cd "$srcdir/jiuxiao-os-$pkgver"
+    cargo build --release --locked -p jiuxiao-compositor -p jiuxiao-cli -p jiuxiao-settings
 }
 
 package() {
-    cd "$srcdir/harmony-desktop-$pkgver"
-    install -Dm755 target/release/harmony-compositor "$pkgdir/usr/bin/harmony-compositor"
-    install -Dm755 target/release/harmony "$pkgdir/usr/bin/harmony"
+    cd "$srcdir/jiuxiao-os-$pkgver"
+    install -Dm755 target/release/jiuxiao-compositor "$pkgdir/usr/bin/jiuxiao-compositor"
+    install -Dm755 target/release/jiuxiao "$pkgdir/usr/bin/jiuxiao"
+    install -Dm755 target/release/jiuxiao-settings "$pkgdir/usr/bin/jiuxiao-settings"
+    install -Dm644 applications/settings/org.jiuxiao.settings.desktop \
+      "$pkgdir/usr/share/applications/org.jiuxiao.settings.desktop"
 
-    install -Dm644 packaging/arch/harmony.desktop \
-        "$pkgdir/usr/share/wayland-sessions/harmony.desktop"
-    install -Dm644 packaging/arch/harmony-compositor.service \
-        "$pkgdir/usr/lib/systemd/user/harmony-compositor.service"
+    install -Dm644 packaging/arch/jiuxiao.desktop \
+        "$pkgdir/usr/share/wayland-sessions/jiuxiao.desktop"
+    install -Dm644 packaging/arch/jiuxiao-compositor.service \
+        "$pkgdir/usr/lib/systemd/user/jiuxiao-compositor.service"
 
-    install -d "$pkgdir/usr/share/harmony/templates"
-    cp -r templates/. "$pkgdir/usr/share/harmony/templates/"
+    install -d "$pkgdir/usr/share/jiuxiao/templates"
+    cp -r templates/. "$pkgdir/usr/share/jiuxiao/templates/"
 
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 THIRD_PARTY.md "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY.md"

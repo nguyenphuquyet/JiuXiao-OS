@@ -8,8 +8,8 @@ needs Linux/Wayland system libraries.
 
 ```sh
 cargo test                       # core, UI, SDK, runtime, CLI
-cargo build -p harmony-cli       # produces target/debug/harmony (harmony.exe on Windows)
-cargo run -p harmony-ui --example render_preview -- docs/screenshots
+cargo build -p jiuxiao-cli       # produces target/debug/jiuxiao (jiuxiao.exe on Windows)
+cargo run -p jiuxiao-ui --example render_preview -- docs/screenshots
 cargo run --manifest-path examples/hello-sdk/Cargo.toml
 ```
 
@@ -27,42 +27,46 @@ requirement.
 
 ## Compositor on Linux
 
-`compositor/harmony-compositor` uses Smithay `=0.7.1` with only
+`compositor/jiuxiao-compositor` uses Smithay `=0.7.1` with only
 `backend_winit`, `wayland_frontend`, and `desktop` features enabled. The winit
 backend requires a running Wayland or X11 session on the target machine.
 
 Install the Rust toolchain and the native libraries needed by the winit
-backend. On Arch Linux the following are the expected packages; **this list has
-not yet been validated by a successful Linux link in this workspace**:
+backend. On Arch Linux the following packages are the baseline used by the
+development VM; QEMU validation also needs Weston and a seat manager:
 
 ```sh
 sudo pacman -S --needed rust cargo pkgconf wayland wayland-protocols \
     libxkbcommon mesa libglvnd libx11 libxcursor libxi libxrandr
 ```
 
+For the visible VM display path add `weston` and `seatd` (and a QEMU build
+with GTK display support on the host).
+
 Then:
 
 ```sh
-cargo build --release -p harmony-compositor
-cargo test -p harmony-core -p harmony-ui -p harmony-sdk -p harmony-runtime -p harmony-cli
+cargo build --release -p jiuxiao-compositor
+cargo build -p jiuxiao-file-manager
+cargo test -p jiuxiao-core -p jiuxiao-ui -p jiuxiao-sdk -p jiuxiao-runtime -p jiuxiao-cli
 ```
 
-The first command fails with a linker error if a system library is missing;
-adjust the package list against the linker message. This is the expected
-first piece of real Linux validation, and it is still outstanding.
+The Linux binaries have been linked and launched inside the Arch QEMU guest.
+The File Manager is displayed on the guest's Weston DRM output; the nested
+JiuXiao compositor reaches its ready state but its visible session is not yet
+fully validated. If a native library is missing, adjust the package list
+against the linker message.
 
 ### Cross-checking from a non-Linux host
 
 With the Linux target installed:
 
 ```sh
-cargo check --target x86_64-unknown-linux-gnu -p harmony-compositor
+cargo check --target x86_64-unknown-linux-gnu -p jiuxiao-compositor -p jiuxiao-file-manager --tests
 ```
 
-This is the only check performed so far for the compositor. It exits 0 with no
-warnings as recorded in
-[`test-reports/2026-12-27-linux-check.log`](test-reports/2026-12-27-linux-check.log).
-It does not link and does not run.
+This exits 0 (the File Manager still has two dead-code warnings). It proves
+type-checking only; linking and runtime behavior require the Linux guest.
 
 ## Qt templates
 

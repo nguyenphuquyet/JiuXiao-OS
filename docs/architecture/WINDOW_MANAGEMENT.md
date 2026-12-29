@@ -32,7 +32,7 @@
 
 The taskbar groups windows by matching the Wayland `app_id` against the
 application catalog (desktop-entry ID / startup class matching in
-`harmony-core`). Windows with an unmatched app ID are still mapped and managed
+`jiuxiao-core`). Windows with an unmatched app ID are still mapped and managed
 but may not receive a taskbar tile, a label, or minimize-to-taskbar restore.
 There is no PID-based fallback.
 

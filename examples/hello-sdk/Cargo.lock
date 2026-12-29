@@ -9,24 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
-name = "harmony-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "thiserror",
- "toml",
-]
-
-[[package]]
-name = "harmony-sdk"
-version = "0.1.0"
-dependencies = [
- "harmony-core",
- "serde",
- "thiserror",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -36,7 +18,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 name = "hello-sdk"
 version = "0.1.0"
 dependencies = [
- "harmony-sdk",
+ "jiuxiao-sdk",
 ]
 
 [[package]]
@@ -47,6 +29,24 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
+]
+
+[[package]]
+name = "jiuxiao-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "jiuxiao-sdk"
+version = "0.1.0"
+dependencies = [
+ "jiuxiao-core",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]

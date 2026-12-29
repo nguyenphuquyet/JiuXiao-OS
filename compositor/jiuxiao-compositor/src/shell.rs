@@ -1,0 +1,979 @@
+//! Shell host: owns the persisted configuration, the application catalog and
+//! the software-rendered taskbar/overlay buffers used by the compositor.
+//!
+//! This module deliberately contains no Wayland protocol state. Window
+//! activation, focus and the minimized-window list remain in `JiuXiaoState`.
+
+use crate::{background, taskbar_drag::move_item};
+use jiuxiao_core::i18n::{set_language, tr, trf};
+use std::{
+    collections::HashSet,
+    ffi::OsString,
+    fs,
+    path::PathBuf,
+    time::SystemTime,
+};
+
+use chrono::{Datelike, Local, Timelike};
+use jiuxiao_core::{
+    config::{
+        load_or_default, save_atomic, ConfigError, JiuXiaoConfig, TaskbarPosition, ThemeMode,
+    },
+    apps::{ApplicationCatalog, DesktopEntry},
+    data_dirs, default_config_path,
+    theme::apply_desktop_theme,
+};
+use jiuxiao_runtime::{ApplicationRuntime, RuntimeEnvironment};
+use jiuxiao_ui::{
+    components::taskbar::pinned_ids, hit_test, themes::parse_hex, AppView, Flyout, HitRegion, LauncherView, OverlayKind, OverlayPanel,
+    PreviewThumbnail, QuickView, ShellAction, ShellSnapshot, ShellUi,
+};
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::element::memory::MemoryRenderBuffer,
+    },
+    utils::Transform,
+};
+use tiny_skia::Pixmap;
+use tracing::{info, warn};
+
+pub struct ShellBuffers {
+    pub width: i32,
+    pub height: i32,
+    pub wallpaper: MemoryRenderBuffer,
+    pub taskbar: MemoryRenderBuffer,
+    pub taskbar_tint: MemoryRenderBuffer,
+    pub overlay: Option<MemoryRenderBuffer>,
+    pub taskbar_y: i32,
+    /// Top of the cropped overlay band. Overlays never include the taskbar.
+    pub overlay_y: i32,
+    pub taskbar_hits: Vec<HitRegion>,
+    pub overlay_hits: Vec<HitRegion>,
+    pub overlay_kind: Option<OverlayKind>,
+    /// Rounded panel bounds for the compositor's frosted-glass pass.
+    pub overlay_panel: Option<OverlayPanel>,
+    pub preview_thumbs: Vec<PreviewThumbnail>,
+    pub revision: u64,
+}
+
+pub struct ShellHost {
+    pub ui: ShellUi,
+    pub config: JiuXiaoConfig,
+    pub config_path: PathBuf,
+    pub runtime: ApplicationRuntime,
+    pub snapshot: ShellSnapshot,
+    pub buffers: Option<ShellBuffers>,
+    revision: u64,
+    /// Wayland socket of this session, used to tell its processes apart.
+    socket_name: OsString,
+    /// Modification time of the configuration this host last read or wrote.
+    config_seen: Option<SystemTime>,
+    /// Partial scroll distance collected from touchpads.
+    launcher_scroll: f64,
+    /// Running windows without a desktop entry; listed while they are open.
+    transient: HashSet<String>,
+    /// Pointer is holding an auto-hidden taskbar open.
+    revealed: bool,
+}
+
+/// Export the resolved theme to apps launched from the shell and publish it
+/// through the toolkit settings that already-running apps observe.
+fn publish_system_theme(dark: bool) {
+    std::env::set_var("JIUXIAO_DARK", if dark { "1" } else { "0" });
+    std::env::set_var("QT_QPA_PLATFORMTHEME", "gtk3");
+    if let Err(error) = apply_desktop_theme(dark) {
+        warn!(%error, "could not publish system theme to external applications");
+    }
+}
+
+/// First-party apps shipped next to the compositor. They appear in the
+/// launcher even before their desktop entries are installed system-wide.
+const FIRST_PARTY: [(&str, &str, &str); 2] = [
+    (
+        "org.jiuxiao.files.desktop",
+        "jiuxiao-file-manager",
+        include_str!("../../../applications/file-manager/org.jiuxiao.files.desktop"),
+    ),
+    (
+        "org.jiuxiao.settings.desktop",
+        "jiuxiao-settings",
+        include_str!("../../../applications/settings/org.jiuxiao.settings.desktop"),
+    ),
+];
+
+fn discover_catalog() -> ApplicationCatalog {
+    let mut entries = ApplicationCatalog::discover().entries().to_vec();
+    let bin_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from));
+    if let Some(bin_dir) = bin_dir {
+        for (id, program, text) in FIRST_PARTY {
+            let path = bin_dir.join(program);
+            if !path.is_file() || entries.iter().any(|entry| entry.id == id) {
+                continue;
+            }
+            if let Ok(mut entry) = DesktopEntry::parse(id, &path, text) {
+                // Quoted so that a build directory containing spaces works.
+                let quoted = path
+                    .display()
+                    .to_string()
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('%', "%%");
+                entry.exec = format!("\"{quoted}\"");
+                entries.push(entry);
+            }
+        }
+    }
+    ApplicationCatalog::from_entries(entries)
+}
+
+/// Give first-party apps names in the interface language.
+fn display_name(id: &str, name: &str) -> String {
+    match id {
+        "org.jiuxiao.files.desktop" => tr("文件管理").into(),
+        "org.jiuxiao.settings.desktop" => tr("设置").into(),
+        _ => name.into(),
+    }
+}
+
+fn modified_time(path: &std::path::Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|meta| meta.modified()).ok()
+}
+
+fn current_user_name() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .ok()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "User".into())
+}
+
+impl ShellHost {
+    pub fn new(socket_name: OsString) -> Self {
+        let config_path = default_config_path();
+        let (mut config, outcome) = load_or_default(&config_path);
+        if let Err(error) = config.validate() {
+            warn!(%error, "configuration failed validation; using defaults");
+            config = JiuXiaoConfig::default();
+        }
+        info!(?outcome, path = %config_path.display(), "loaded shell configuration");
+        // Before any label is built below.
+        set_language(config.appearance.language);
+
+        let runtime = ApplicationRuntime::new(
+            discover_catalog(),
+            RuntimeEnvironment::for_compositor(socket_name.clone()),
+        );
+        let apps = runtime
+            .catalog()
+            .entries()
+            .iter()
+            .map(|entry| AppView {
+                id: entry.id.clone(),
+                name: display_name(&entry.id, &entry.name),
+                icon: entry.icon.clone(),
+                running: 0,
+                active: false,
+            })
+            .collect::<Vec<_>>();
+        let results = apps.iter().map(|app| app.id.clone()).collect::<Vec<_>>();
+        let now = Local::now();
+        let dark = config.dark_mode(false);
+        let snapshot = ShellSnapshot {
+            apps,
+            pinned: config.taskbar.pinned.clone(),
+            active_app: None,
+            time: format!("{:02}:{:02}", now.hour(), now.minute()),
+            date: trf("{0}月{1}日", &[&now.month(), &now.day()]),
+            user_name: current_user_name(),
+            dark,
+            dnd: config.notifications.do_not_disturb,
+            accent: parse_hex(&config.appearance.accent, [59, 130, 246]),
+            launcher: LauncherView {
+                results,
+                ..LauncherView::default()
+            },
+            quick: QuickView::default(),
+            power: Default::default(),
+            preview: Default::default(),
+            columns: config.launcher.columns,
+            rows: config.launcher.rows,
+            icon_size: config.taskbar.icon_size,
+            taskbar_height: config.taskbar.height,
+            taskbar_position: config.taskbar.position,
+            auto_hide: config.taskbar.auto_hide,
+            taskbar_opacity: config.taskbar.opacity,
+            battery_present: battery_present(),
+            show_search: config.taskbar.show_search,
+            reduce_motion: config.appearance.reduce_motion,
+            text_scale: config.appearance.text_scale,
+            hovered_app: None,
+            hover_launcher: false,
+            hover_launcher_ring: false,
+            hover_search: false,
+            hover_task_view: false,
+            hover_tray: jiuxiao_ui::TrayHover::None,
+            hover_power: Default::default(),
+            hover_overflow: false,
+            taskbar_overflow_open: false,
+            taskbar_overflow_page: 0,
+            flyout: None,
+            flyout_hover: None,
+            input_layout: Default::default(),
+            calendar_expanded: false,
+            today: (now.year(), now.month(), now.day()),
+            battery_percent: battery_percent(),
+            osk_shift: false,
+            osk_ctrl: false,
+            osk_alt: false,
+            background_apps: Vec::new(),
+        };
+
+        publish_system_theme(dark);
+        let config_seen = modified_time(&config_path);
+        let mut ui = ShellUi::new(data_dirs());
+        ui.set_wallpaper(&config.appearance.wallpaper);
+        Self {
+            socket_name,
+            config_seen,
+            launcher_scroll: 0.0,
+            ui,
+            config,
+            config_path,
+            runtime,
+            snapshot,
+            buffers: None,
+            revision: 0,
+            transient: HashSet::new(),
+            revealed: false,
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn persist(&mut self) {
+        if let Err(error) = save_atomic(&self.config_path, &self.config) {
+            warn!(%error, path = %self.config_path.display(), "could not save shell configuration");
+        } else {
+            info!(path = %self.config_path.display(), "saved shell configuration");
+        }
+        self.config_seen = modified_time(&self.config_path);
+    }
+
+    /// Apply changes another process (the Settings app) saved to disk. Without
+    /// this the next shell toggle would overwrite them with stale values.
+    pub fn reload_config_if_changed(&mut self) -> bool {
+        let seen = modified_time(&self.config_path);
+        if seen.is_none() || seen == self.config_seen {
+            return false;
+        }
+        self.config_seen = seen;
+        let (mut config, outcome) = load_or_default(&self.config_path);
+        if let Err(error) = config.validate() {
+            warn!(%error, ?outcome, "ignoring invalid configuration change");
+            return false;
+        }
+        let dark = config.dark_mode(false);
+        if dark != self.snapshot.dark {
+            publish_system_theme(dark);
+        }
+        self.snapshot.dark = dark;
+        self.snapshot.dnd = config.notifications.do_not_disturb;
+        self.snapshot.accent = parse_hex(&config.appearance.accent, [59, 130, 246]);
+        self.snapshot.pinned = config.taskbar.pinned.clone();
+        self.snapshot.columns = config.launcher.columns;
+        self.snapshot.rows = config.launcher.rows;
+        self.snapshot.icon_size = config.taskbar.icon_size;
+        self.snapshot.taskbar_height = config.taskbar.height;
+        self.snapshot.taskbar_position = config.taskbar.position;
+        self.snapshot.auto_hide = config.taskbar.auto_hide;
+        self.snapshot.taskbar_opacity = config.taskbar.opacity;
+        self.snapshot.show_search = config.taskbar.show_search;
+        self.snapshot.reduce_motion = config.appearance.reduce_motion;
+        self.snapshot.text_scale = config.appearance.text_scale;
+        self.ui.set_wallpaper(&config.appearance.wallpaper);
+        if set_language(config.appearance.language) {
+            self.relabel();
+        }
+        self.config = config;
+        self.invalidate();
+        true
+    }
+
+    /// Rebuild the text cached in the snapshot after a language change.
+    fn relabel(&mut self) {
+        for app in &mut self.snapshot.apps {
+            if let Some(entry) = self.runtime.catalog().entries().iter().find(|entry| entry.id == app.id) {
+                app.name = display_name(&entry.id, &entry.name);
+            }
+        }
+        let now = Local::now();
+        self.snapshot.date = trf("{0}月{1}日", &[&now.month(), &now.day()]);
+    }
+
+    pub fn save_config(&mut self) -> Result<(), ConfigError> {
+        save_atomic(&self.config_path, &self.config)
+    }
+
+    /// Refresh the clock text and invalidate only when the visible text changes.
+    pub fn refresh_clock(&mut self) -> bool {
+        let now = Local::now();
+        let time = format!("{:02}:{:02}", now.hour(), now.minute());
+        let date = trf("{0}月{1}日", &[&now.month(), &now.day()]);
+        if self.snapshot.time != time || self.snapshot.date != date {
+            self.snapshot.today = (now.year(), now.month(), now.day());
+            self.snapshot.battery_percent = battery_percent();
+            self.snapshot.time = time;
+            self.snapshot.date = date;
+            self.invalidate();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Sync real window state into the taskbar. `running` holds catalog IDs of
+    /// open windows; `active` is the catalog ID of the focused window, if any.
+    pub fn sync_windows(&mut self, running: &[String], active: Option<&str>) {
+        let mut changed = false;
+        // A window with no desktop entry still needs a taskbar button,
+        // otherwise it cannot be restored once minimized.
+        for id in running {
+            if !self.snapshot.apps.iter().any(|app| &app.id == id) {
+                self.transient.insert(id.clone());
+                self.snapshot.apps.push(AppView {
+                    id: id.clone(),
+                    name: id.clone(),
+                    icon: Some(id.clone()),
+                    running: 0,
+                    active: false,
+                });
+                changed = true;
+            }
+        }
+        let transient = &mut self.transient;
+        self.snapshot.apps.retain(|app| {
+            let gone = transient.contains(&app.id) && !running.contains(&app.id);
+            if gone {
+                transient.remove(&app.id);
+                changed = true;
+            }
+            !gone
+        });
+        for app in &mut self.snapshot.apps {
+            let count = running.iter().filter(|id| id.as_str() == app.id).count();
+            let is_active = active == Some(app.id.as_str());
+            if app.running != count || app.active != is_active {
+                app.running = count;
+                app.active = is_active;
+                changed = true;
+            }
+        }
+        if self.snapshot.active_app.as_deref() != active {
+            self.snapshot.active_app = active.map(str::to_string);
+            changed = true;
+        }
+        if changed {
+            self.invalidate();
+        }
+    }
+
+    fn recompute_results(&mut self) {
+        let query = self.snapshot.launcher.query.trim().to_lowercase();
+        let results = if query.is_empty() {
+            self.snapshot
+                .apps
+                .iter()
+                .filter(|app| !self.transient.contains(&app.id))
+                .map(|app| app.id.clone())
+                .collect::<Vec<_>>()
+        } else {
+            self.runtime
+                .catalog()
+                .search(&query)
+                .into_iter()
+                .map(|entry| entry.id.clone())
+                .collect::<Vec<_>>()
+        };
+        self.snapshot.launcher.results = results;
+        self.snapshot.launcher.selected = 0;
+        self.snapshot.launcher.page = 0;
+        self.snapshot.launcher.keyboard_nav = false;
+        self.invalidate();
+    }
+
+    pub fn open_launcher(&mut self) {
+        self.snapshot.quick.open = false;
+        self.snapshot.power.open = false;
+        self.snapshot.preview.open = false;
+        self.snapshot.taskbar_overflow_open = false;
+        self.snapshot.flyout = None;
+        self.snapshot.launcher.open = true;
+        self.snapshot.launcher.hovered = None;
+        self.launcher_scroll = 0.0;
+        self.snapshot.launcher.query.clear();
+        self.snapshot.launcher.selected = 0;
+        self.snapshot.launcher.page = 0;
+        self.recompute_results();
+    }
+
+    pub fn toggle_quick_settings(&mut self) {
+        let open = !self.snapshot.quick.open;
+        self.snapshot.launcher.open = false;
+        self.snapshot.power.open = false;
+        self.snapshot.preview.open = false;
+        self.snapshot.taskbar_overflow_open = false;
+        self.snapshot.flyout = None;
+        self.snapshot.quick.open = open;
+        self.invalidate();
+    }
+
+    pub fn close_overlays(&mut self) {
+        if self.snapshot.launcher.open
+            || self.snapshot.quick.open
+            || self.snapshot.power.open
+            || self.snapshot.preview.open
+            || self.snapshot.taskbar_overflow_open
+            || self.snapshot.flyout.is_some()
+        {
+            self.snapshot.flyout = None;
+            self.snapshot.launcher.open = false;
+            self.snapshot.quick.open = false;
+            self.snapshot.power.open = false;
+            self.snapshot.preview.open = false;
+            self.snapshot.taskbar_overflow_open = false;
+            self.invalidate();
+        }
+    }
+
+    pub fn any_overlay_open(&self) -> bool {
+        self.snapshot.launcher.open
+            || self.snapshot.quick.open
+            || self.snapshot.power.open
+            || self.snapshot.preview.open
+            || self.snapshot.taskbar_overflow_open
+            || self.modal_flyout_open()
+    }
+
+    /// Menus and the calendar own input; the on-screen keyboard does not.
+    pub fn modal_flyout_open(&self) -> bool {
+        self.snapshot
+            .flyout
+            .as_ref()
+            .is_some_and(|flyout| *flyout != Flyout::Keyboard)
+    }
+
+    /// Open a flyout, or close it when the same kind is already showing.
+    pub fn toggle_flyout(&mut self, flyout: Flyout) {
+        let same = self.snapshot.flyout.as_ref().is_some_and(|current| {
+            std::mem::discriminant(current) == std::mem::discriminant(&flyout)
+        });
+        // Right-clicking another target moves the menu instead of closing it.
+        let same = same && !matches!(flyout, Flyout::AppMenu { .. } | Flyout::BarMenu { .. });
+        self.close_overlays();
+        if !same {
+            self.snapshot.flyout = Some(flyout);
+            self.snapshot.flyout_hover = None;
+        }
+        self.invalidate();
+    }
+
+    /// Look for applications running without a window.
+    pub fn refresh_background_apps(&mut self) {
+        let processes = background::session_processes(&self.socket_name);
+        let open: Vec<&str> = self
+            .snapshot
+            .apps
+            .iter()
+            .filter(|app| app.running > 0)
+            .map(|app| app.id.as_str())
+            .collect();
+        let found: Vec<String> = self
+            .runtime
+            .catalog()
+            .entries()
+            .iter()
+            .filter(|entry| !entry.no_display && !entry.hidden && !entry.terminal)
+            // An open window may carry an app ID the catalog did not resolve.
+            .filter(|entry| !open.iter().any(|id| *id == entry.id || entry.matches_app_id(id)))
+            .filter(|entry| {
+                entry
+                    .launch_plan()
+                    .is_ok_and(|plan| background::is_running(&plan.program, &processes))
+            })
+            .map(|entry| entry.id.clone())
+            .collect();
+        self.snapshot.background_apps = found;
+    }
+
+    pub fn is_installed(&self, id: &str) -> bool {
+        self.runtime.catalog().get(id).is_some()
+    }
+
+    fn store_pins(&mut self, pins: Vec<String>) {
+        self.snapshot.pinned = pins.clone();
+        self.config.taskbar.pinned = pins;
+        self.persist();
+        self.invalidate();
+    }
+
+    pub fn pin_app(&mut self, id: &str) {
+        let mut pins = pinned_ids(&self.snapshot);
+        if !pins.iter().any(|pin| pin == id) {
+            pins.push(id.to_string());
+            self.store_pins(pins);
+        }
+    }
+
+    pub fn unpin_app(&mut self, id: &str) {
+        let mut pins = pinned_ids(&self.snapshot);
+        pins.retain(|pin| pin != id);
+        if !pins.is_empty() {
+            self.store_pins(pins);
+        }
+    }
+
+    pub fn move_pin(&mut self, id: &str, delta: i32) {
+        let mut pins = pinned_ids(&self.snapshot);
+        let Some(index) = pins.iter().position(|pin| pin == id) else {
+            return;
+        };
+        let target = (index as i32 + delta).clamp(0, pins.len() as i32 - 1) as usize;
+        pins.swap(index, target);
+        self.store_pins(pins);
+    }
+
+    /// Move the dragged button to where `target` is. Pinned buttons reorder
+    /// among themselves, as do open unpinned ones; the groups do not mix.
+    pub fn drag_app(&mut self, id: &str, target: &str) {
+        let mut pins = pinned_ids(&self.snapshot);
+        let from = pins.iter().position(|pin| pin == id);
+        let to = pins.iter().position(|pin| pin == target);
+        match (from, to) {
+            (Some(from), Some(to)) => {
+                move_item(&mut pins, from, to);
+                self.snapshot.pinned = pins.clone();
+                self.config.taskbar.pinned = pins;
+            }
+            (None, None) => {
+                let apps = &mut self.snapshot.apps;
+                let from = apps.iter().position(|app| app.id == id);
+                let to = apps.iter().position(|app| app.id == target);
+                if let (Some(from), Some(to)) = (from, to) {
+                    move_item(apps, from, to);
+                }
+            }
+            _ => return,
+        }
+        self.invalidate();
+    }
+
+    /// Save the pin order once, when the button is dropped.
+    pub fn finish_app_drag(&mut self) {
+        self.persist();
+        self.snapshot.hovered_app = None;
+        self.invalidate();
+    }
+
+    pub fn toggle_auto_hide(&mut self) {
+        self.config.taskbar.auto_hide = !self.config.taskbar.auto_hide;
+        self.snapshot.auto_hide = self.config.taskbar.auto_hide;
+        // Stay visible until the pointer leaves.
+        self.revealed = true;
+        self.persist();
+        self.invalidate();
+    }
+
+    /// Show an auto-hidden taskbar while the pointer is at its screen edge or
+    /// over it.
+    pub fn update_reveal(&mut self, y: f64) {
+        let Some(height) = self.buffers.as_ref().map(|buffers| f64::from(buffers.height)) else {
+            return;
+        };
+        let bar = f64::from(self.snapshot.taskbar_height.clamp(40, 96));
+        let reach = if self.revealed { bar } else { 2.0 };
+        let revealed = match self.snapshot.taskbar_position {
+            TaskbarPosition::Top => y < reach,
+            TaskbarPosition::Bottom => y >= height - reach,
+        };
+        if revealed != self.revealed {
+            self.revealed = revealed;
+            if self.snapshot.auto_hide {
+                self.invalidate();
+            }
+        }
+    }
+
+    pub fn toggle_search_box(&mut self) {
+        self.config.taskbar.show_search = !self.config.taskbar.show_search;
+        self.snapshot.show_search = self.config.taskbar.show_search;
+        self.persist();
+        self.invalidate();
+    }
+
+    /// True when a non-preview overlay owns the screen. The preview flyout is
+    /// hover-driven and must never appear over the launcher, power menu or
+    /// Control Center.
+    pub fn other_overlay_open(&self) -> bool {
+        self.snapshot.launcher.open
+            || self.snapshot.quick.open
+            || self.snapshot.power.open
+            || self.snapshot.taskbar_overflow_open
+            || self.snapshot.flyout.is_some()
+    }
+
+    pub fn toggle_power_menu(&mut self) {
+        let open = !self.snapshot.power.open;
+        self.snapshot.launcher.open = false;
+        self.snapshot.quick.open = false;
+        self.snapshot.preview.open = false;
+        self.snapshot.taskbar_overflow_open = false;
+        self.snapshot.flyout = None;
+        self.snapshot.power.open = open;
+        self.invalidate();
+    }
+
+    pub fn toggle_taskbar_overflow(&mut self) {
+        let open = !self.snapshot.taskbar_overflow_open;
+        self.snapshot.launcher.open = false;
+        self.snapshot.quick.open = false;
+        self.snapshot.power.open = false;
+        self.snapshot.preview.open = false;
+        self.snapshot.flyout = None;
+        self.snapshot.taskbar_overflow_open = open;
+        self.snapshot.taskbar_overflow_page = 0;
+        self.invalidate();
+    }
+
+    pub fn taskbar_overflow_page_delta(&mut self, delta: i32) {
+        if !self.snapshot.taskbar_overflow_open {
+            return;
+        }
+        let width = self.buffers.as_ref().map(|buffers| buffers.width).unwrap_or(1280);
+        let total = jiuxiao_ui::components::taskbar_layout(&self.snapshot, width)
+            .hidden_apps
+            .len();
+        let pages = total.max(1).div_ceil(30);
+        let page = (self.snapshot.taskbar_overflow_page as i32 + delta)
+            .clamp(0, pages.saturating_sub(1) as i32);
+        if page as usize != self.snapshot.taskbar_overflow_page {
+            self.snapshot.taskbar_overflow_page = page as usize;
+            self.invalidate();
+        }
+    }
+
+    pub fn toggle_dark_mode(&mut self) {
+        let now_dark = !self.snapshot.dark;
+        self.config.appearance.theme = if now_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        self.snapshot.dark = now_dark;
+        self.persist();
+        publish_system_theme(now_dark);
+        self.invalidate();
+    }
+
+    pub fn toggle_dnd(&mut self) {
+        self.config.notifications.do_not_disturb = !self.config.notifications.do_not_disturb;
+        self.snapshot.dnd = self.config.notifications.do_not_disturb;
+        self.persist();
+        self.invalidate();
+    }
+
+    pub fn toggle_taskbar_position(&mut self) {
+        self.config.taskbar.position = match self.config.taskbar.position {
+            TaskbarPosition::Bottom => TaskbarPosition::Top,
+            TaskbarPosition::Top => TaskbarPosition::Bottom,
+        };
+        self.snapshot.taskbar_position = self.config.taskbar.position;
+        self.persist();
+        self.invalidate();
+    }
+
+    fn launcher_grid(&self) -> jiuxiao_ui::LauncherGrid {
+        let (width, height) = self
+            .buffers
+            .as_ref()
+            .map(|buffers| (buffers.width, buffers.height))
+            .unwrap_or((1280, 800));
+        jiuxiao_ui::launcher_grid(
+            width,
+            height,
+            self.snapshot.taskbar_height,
+            self.snapshot.columns,
+            self.snapshot.rows,
+            self.snapshot.text_scale,
+        )
+    }
+
+    pub fn launcher_page_delta(&mut self, delta: i32) {
+        let per_page = self.launcher_grid().page_size().max(1);
+        let results = self.snapshot.launcher.results.len();
+        let max_page = (results.saturating_sub(1) / per_page) as i32;
+        let current = (self.snapshot.launcher.page as i32).min(max_page);
+        let page = (current + delta).clamp(0, max_page) as usize;
+        if page != self.snapshot.launcher.page {
+            self.snapshot.launcher.page = page;
+            // The selection is an index into all results, not into the page.
+            self.snapshot.launcher.selected = page * per_page;
+            self.invalidate();
+        }
+    }
+
+    /// Turn wheel or touchpad movement into page turns. One wheel notch is 15.
+    pub fn launcher_scroll(&mut self, amount: f64) {
+        self.launcher_scroll += amount;
+        if self.launcher_scroll.abs() >= 15.0 {
+            let delta = if self.launcher_scroll > 0.0 { 1 } else { -1 };
+            self.launcher_scroll = 0.0;
+            self.launcher_page_delta(delta);
+        }
+    }
+
+    /// Append typed text to the launcher query and refresh matching.
+    pub fn launcher_type(&mut self, text: &str) {
+        if !self.snapshot.launcher.open
+            || text.is_empty()
+            || text.chars().any(char::is_control)
+            || self.snapshot.launcher.query.chars().count() >= 128
+        {
+            return;
+        }
+        self.snapshot.launcher.query.push_str(text);
+        self.recompute_results();
+    }
+
+    pub fn launcher_backspace(&mut self) {
+        if !self.snapshot.launcher.open {
+            return;
+        }
+        if self.snapshot.launcher.query.pop().is_some() {
+            self.recompute_results();
+        }
+    }
+
+    pub fn launcher_clear(&mut self) {
+        if self.snapshot.launcher.open && !self.snapshot.launcher.query.is_empty() {
+            self.snapshot.launcher.query.clear();
+            self.recompute_results();
+        }
+    }
+
+    pub fn launcher_move(&mut self, dx: i32, dy: i32) {
+        let results = self.snapshot.launcher.results.len();
+        if !self.snapshot.launcher.open || results == 0 {
+            return;
+        }
+        let grid = self.launcher_grid();
+        // The first arrow press only reveals the highlight.
+        let visible = self.snapshot.launcher.keyboard_nav
+            || !self.snapshot.launcher.query.is_empty();
+        self.snapshot.launcher.keyboard_nav = true;
+        if visible {
+            let step = i64::from(dx) + i64::from(dy) * grid.columns as i64;
+            let current = self.snapshot.launcher.selected.min(results - 1) as i64;
+            let index = (current + step).clamp(0, results as i64 - 1) as usize;
+            self.snapshot.launcher.selected = index;
+            self.snapshot.launcher.page = index / grid.page_size().max(1);
+        }
+        self.invalidate();
+    }
+
+    /// Return the selected application ID and close the launcher.
+    pub fn take_launcher_selection(&mut self) -> Option<String> {
+        if !self.snapshot.launcher.open {
+            return None;
+        }
+        let selected = self
+            .snapshot
+            .launcher
+            .results
+            .get(self.snapshot.launcher.selected)
+            .cloned()?;
+        self.close_overlays();
+        Some(selected)
+    }
+
+    /// Absolute y coordinate of the taskbar within the output.
+    pub fn taskbar_y(&self, height: i32) -> i32 {
+        let taskbar_height = self.snapshot.taskbar_height.clamp(40, 96);
+        // A hidden bar sits just outside the output.
+        let hidden = self.snapshot.auto_hide && !self.revealed && !self.any_overlay_open()
+            && self.snapshot.flyout.is_none();
+        match self.snapshot.taskbar_position {
+            TaskbarPosition::Top if hidden => -taskbar_height,
+            TaskbarPosition::Top => 0,
+            TaskbarPosition::Bottom if hidden => height,
+            TaskbarPosition::Bottom => (height - taskbar_height).max(0),
+        }
+    }
+
+    /// Rasterize the Task View layer drawn above the live thumbnails.
+    pub fn task_view_buffer(
+        &mut self,
+        items: &[jiuxiao_ui::TaskViewItem],
+        cards: &[jiuxiao_ui::TaskViewCard],
+        width: i32,
+        height: i32,
+    ) -> Option<MemoryRenderBuffer> {
+        let dark = self.snapshot.dark;
+        let pixmap = self.ui.render_task_view(items, cards, width, height, dark)?;
+        buffer_from_pixmap(&pixmap)
+    }
+
+    /// Ensure shell buffers match the current output and scene revision.
+    pub fn ensure_buffers(&mut self, width: i32, height: i32) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        if let Some(buffers) = &self.buffers {
+            if buffers.width == width && buffers.height == height && buffers.revision == self.revision {
+                return;
+            }
+        }
+        self.refresh_clock();
+
+        let Some(wallpaper) = self
+            .ui
+            .render_wallpaper(width, height, self.snapshot.dark)
+        else {
+            warn!("could not allocate shell wallpaper");
+            return;
+        };
+        let Some(taskbar) = self.ui.render_taskbar(&self.snapshot, width) else {
+            warn!("could not allocate shell taskbar");
+            return;
+        };
+        let overlay = self.ui.render_overlay(&self.snapshot, width, height);
+        let taskbar_y = self.taskbar_y(height);
+        let overlay_y = match self.snapshot.taskbar_position {
+            jiuxiao_core::config::TaskbarPosition::Top => {
+                self.snapshot.taskbar_height.clamp(40, 96)
+            }
+            jiuxiao_core::config::TaskbarPosition::Bottom => 0,
+        };
+        let taskbar_hits = taskbar.hits;
+        let overlay_hits = overlay.as_ref().map(|frame| frame.hits.clone()).unwrap_or_default();
+        let overlay_kind = overlay.as_ref().map(|frame| frame.kind);
+        let overlay_panel = overlay.as_ref().and_then(|frame| frame.panel);
+        let preview_thumbs = overlay
+            .as_ref()
+            .map(|frame| frame.preview_thumbs.clone())
+            .unwrap_or_default();
+
+        let Some(wallpaper_buffer) = buffer_from_pixmap(&wallpaper) else {
+            return;
+        };
+        let Some(taskbar_buffer) = buffer_from_pixmap(&taskbar.pixmap) else {
+            return;
+        };
+        let Some(taskbar_tint_buffer) = buffer_from_pixmap(&taskbar.glass_tint) else {
+            return;
+        };
+        let overlay_buffer = overlay.and_then(|frame| buffer_from_pixmap(&frame.pixmap));
+        self.buffers = Some(ShellBuffers {
+            width,
+            height,
+            wallpaper: wallpaper_buffer,
+            taskbar: taskbar_buffer,
+            taskbar_tint: taskbar_tint_buffer,
+            overlay: overlay_buffer,
+            taskbar_y,
+            overlay_y,
+            taskbar_hits,
+            overlay_hits,
+            overlay_kind,
+            overlay_panel,
+            preview_thumbs,
+            revision: self.revision,
+        });
+    }
+
+    /// Resolve a click at output coordinates. Taskbar wins over the overlay
+    /// because the compositor draws it above the overlay.
+    pub fn hit_test(&self, x: f64, y: f64) -> Option<ShellAction> {
+        let buffers = self.buffers.as_ref()?;
+        let local_y = y - f64::from(buffers.taskbar_y);
+        if local_y >= 0.0 {
+            if let Some(action) = hit_test(&buffers.taskbar_hits, x, local_y) {
+                return Some(action);
+            }
+        }
+        hit_test(&buffers.overlay_hits, x, y)
+    }
+
+    /// True when the point lies on the taskbar strip itself.
+    pub fn on_taskbar(&self, y: f64) -> bool {
+        self.buffers.as_ref().is_some_and(|buffers| {
+            let height = self.snapshot.taskbar_height.clamp(40, 96);
+            y >= f64::from(buffers.taskbar_y) && y < f64::from(buffers.taskbar_y + height)
+        })
+    }
+
+    /// True when shell chrome owns this point, even if no interactive hit
+    /// region was emitted there. Input must not fall through to windows.
+    pub fn covers(&self, x: f64, y: f64) -> bool {
+        if self.any_overlay_open() {
+            return true;
+        }
+        let Some(buffers) = &self.buffers else {
+            return false;
+        };
+        let taskbar_height = self.snapshot.taskbar_height.clamp(40, 96);
+        let on_bar = y >= f64::from(buffers.taskbar_y)
+            && y < f64::from(buffers.taskbar_y + taskbar_height);
+        on_bar
+            || (self.snapshot.flyout == Some(Flyout::Keyboard)
+                && hit_test(&buffers.overlay_hits, x, y).is_some())
+    }
+}
+
+fn battery_percent() -> Option<u8> {
+    fs::read_dir("/sys/class/power_supply")
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            fs::read_to_string(entry.path().join("capacity"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        })
+}
+
+/// Probe the kernel's power-supply class instead of showing a battery glyph
+/// unconditionally. A laptop with a battery reports `Type: Battery`; desktops
+/// and most VMs report only AC or have no power-supply entries at all.
+fn battery_present() -> bool {
+    let Ok(entries) = fs::read_dir("/sys/class/power_supply") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        fs::read_to_string(entry.path().join("type"))
+            .is_ok_and(|kind| kind.trim().eq_ignore_ascii_case("Battery"))
+    })
+}
+
+fn buffer_from_pixmap(pixmap: &Pixmap) -> Option<MemoryRenderBuffer> {
+    let width = pixmap.width() as i32;
+    let height = pixmap.height() as i32;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(MemoryRenderBuffer::from_slice(
+        pixmap.data(),
+        // tiny-skia stores premultiplied RGBA bytes.
+        Fourcc::Abgr8888,
+        (width, height),
+        1,
+        Transform::Normal,
+        None,
+    ))
+}

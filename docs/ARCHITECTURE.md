@@ -1,23 +1,23 @@
 # Architecture
 
-Harmony Desktop is a small Rust workspace. Each crate has one job, and the
+JiuXiao OS is a small Rust workspace. Each crate has one job, and the
 public SDK is deliberately independent of compositor internals.
 
 ## Layers
 
 ```text
-                      first-party applications (planned)
-                                │  harmony-sdk contract
+          first-party applications (File Manager today; others planned)
+                                │  jiuxiao-sdk contract
                                 ▼
   ┌──────────────────────────────────────────────────────────────┐
-  │ harmony-compositor (Smithay, nested winit backend today)     │
+  │ jiuxiao-compositor (Smithay, nested winit backend today)     │
   │  wayland protocols · window management · input · rendering   │
   │  ShellHost: config + catalog + software shell buffers        │
   └───────────────┬───────────────────────────┬──────────────────┘
                   │ uses                      │ spawns through
                   ▼                           ▼
         ┌──────────────────┐        ┌─────────────────────┐
-        │ harmony-ui       │        │ harmony-runtime     │
+        │ jiuxiao-ui       │        │ jiuxiao-runtime     │
         │ software scenes  │        │ catalog + launch    │
         │ tokens/themes    │        │ environment/argv    │
         └────────┬─────────┘        └──────────┬──────────┘
@@ -25,35 +25,36 @@ public SDK is deliberately independent of compositor internals.
                  └───────────┬─────────────────┘
                              ▼
                     ┌──────────────────┐
-                    │ harmony-core     │
+                    │ jiuxiao-core     │
                     │ config, .desktop │
                     │ tokens, icons    │
                     └──────────────────┘
 
-  harmony-cli (harmony) ── creates/builds/runs/packages projects, validates
-  manifests through harmony-sdk and copies templates.
+  jiuxiao-cli (jiuxiao) ── creates/builds/runs/packages projects, validates
+  manifests through jiuxiao-sdk and copies templates.
 ```
 
 ## Crates and responsibilities
 
 | Crate / directory | Responsibility | What it does not do |
 |---|---|---|
-| `crates/harmony-core` | Config schema, migration, validation, atomic save; XDG `.desktop` parsing/discovery; no-shell launch plans; motion/material tokens; icon lookup | No rendering or Wayland state |
-| `framework/harmony-ui` | Software-rasterized RGBA scenes for taskbar, launcher, Control Center, wallpaper; palette, typography, icons; navigation helpers; decoration policy tokens | No Wayland connection; not a retained-mode application toolkit; no blur |
-| `sdk/harmony-sdk` | Versioned public data types and the `DesktopIntegration` trait; permission and API validation | No runtime implementation of privileged services |
-| `runtime/harmony-runtime` | `ApplicationRuntime`: catalog + environment, argv construction, terminal wrapping, controlled environment, spawning | No shell invocation, no DBus activation, no sandbox, no permission mediation |
-| `compositor/harmony-compositor` | Wayland compositor, window management, input routing, shell state and rendering integration | No DRM/KMS, no XWayland, no session management |
-| `tools/harmony-cli` | `harmony create/build/run/package/install/doctor/templates` | Does not install itself; packaging is cargo-only today |
+| `crates/jiuxiao-core` | Config schema, migration, validation, atomic save; XDG `.desktop` parsing/discovery; no-shell launch plans; motion/material tokens; icon lookup | No rendering or Wayland state |
+| `framework/jiuxiao-ui` | Software-rasterized RGBA scenes for taskbar, launcher, Control Center, wallpaper, window chrome and File Manager; palette, typography, official HMSymbol catalog and first-party app artwork; navigation helpers; decoration policy tokens | No Wayland connection; not a retained-mode application toolkit; no blur |
+| `sdk/jiuxiao-sdk` | Versioned public data types and the `DesktopIntegration` trait; permission and API validation | No runtime implementation of privileged services |
+| `runtime/jiuxiao-runtime` | `ApplicationRuntime`: catalog + environment, argv construction, terminal wrapping, controlled environment, spawning | No shell invocation, no DBus activation, no sandbox, no permission mediation |
+| `compositor/jiuxiao-compositor` | Wayland compositor, window management, input routing, shell state and rendering integration | No DRM/KMS, no XWayland, no session management |
+| `applications/file-manager` | Native Wayland File Manager with XDG locations, tabs/history, search, sorted list/grid views, clipboard operations, trash/delete, previews, recent files and desktop entry | No SDK service integration, sandbox, removable-media abstraction or translation layer yet |
+| `tools/jiuxiao-cli` | `jiuxiao create/build/run/package/install/doctor/templates` | Does not install itself; packaging is cargo-only today |
 
 ## Compositor startup (nested backend)
 
 1. `main` creates a calloop `EventLoop` and a wayland-server `Display`.
-2. `HarmonyState::new` registers the Wayland globals listed in
+2. `JiuXiaoState::new` registers the Wayland globals listed in
    [`architecture/IPC.md`](architecture/IPC.md), creates the seat and keyboard,
    binds a `WAYLAND_DISPLAY` socket, sets `WAYLAND_DISPLAY` and (before catalog
-   discovery) `XDG_CURRENT_DESKTOP=Harmony`.
-3. `ShellHost::new` loads `$XDG_CONFIG_HOME/harmony-desktop/config.toml`
-   (default `~/.config/harmony-desktop/config.toml`, or defaults),
+   discovery) `XDG_CURRENT_DESKTOP=JiuXiao`.
+3. `ShellHost::new` loads `$XDG_CONFIG_HOME/jiuxiao-os/config.toml`
+   (default `~/.config/jiuxiao-os/config.toml`, or defaults),
    validates it, discovers `.desktop` entries for this session, and builds the
    initial `ShellSnapshot`.
 4. `init_winit` initialises Smithay's winit backend with a GLES renderer,
@@ -71,15 +72,15 @@ unprivileged child processes with no handle to compositor memory.
 
 ## Shell state and data flow
 
-- **Config:** `harmony-core` reads/writes the TOML file atomically
+- **Config:** `jiuxiao-core` reads/writes the TOML file atomically
   (temporary file + rename where supported by the OS). Shell quick actions
   mutate `ShellHost.config` and persist it.
-- **Catalog:** `harmony-core::apps::ApplicationCatalog` discovers entries from
-  XDG data directories, filtered for the current desktop. `harmony-runtime`
+- **Catalog:** `jiuxiao-core::apps::ApplicationCatalog` discovers entries from
+  XDG data directories, filtered for the current desktop. `jiuxiao-runtime`
   turns an entry into argv/environment without a shell.
 - **Snapshot:** `ShellSnapshot` is the plain-data view of apps, pinned/running
   state, clock, palette, DND, launcher/quick-settings state, and layout
-  parameters. `harmony-ui` renders it; it never reads config or the catalog.
+  parameters. `jiuxiao-ui` renders it; it never reads config or the catalog.
 - **Rendering:** `ShellUi` returns `Pixmap`s and hit regions. `ShellHost`
   converts them to Smithay `MemoryRenderBuffer`s, which are uploaded by the
   GLES renderer. See [`architecture/RENDERING.md`](architecture/RENDERING.md).
@@ -92,11 +93,17 @@ unprivileged child processes with no handle to compositor memory.
 
 ## Application and SDK boundary
 
-`harmony-sdk` is the public Rust contract: metadata, permissions, theme
+`jiuxiao-sdk` is the public Rust contract: metadata, permissions, theme
 snapshot, lifecycle events, and `DesktopIntegration` request types. The
 `UnavailableIntegration` implementation returns explicit errors for every
 unimplemented service. No first-party application uses a private compositor
 API, and no fake success path exists in the SDK.
+
+The native File Manager is the first application outside the SDK-only plan. It
+is a normal xdg-shell client that links `jiuxiao-ui` for shared window chrome
+and the central symbol catalog, and uses its own Wayland client event loop for
+its client-side window. It does not call private compositor internals and does
+not yet use an SDK desktop-service layer.
 
 There is **no application-to-runtime IPC channel yet**. Applications launched
 by the compositor receive a controlled environment and a `WAYLAND_DISPLAY`
@@ -110,7 +117,7 @@ or another mechanism) is still to be designed; see
   It is in-process state rendered to memory buffers. Layer-shell is implemented
   for external clients, including rendering and pointer hit-testing.
 - No session manager, systemd unit, lock screen, login, or shutdown flow is
-  integrated. `harmony-compositor` is nested and stops when its winit window
+  integrated. `jiuxiao-compositor` is nested and stops when its winit window
   closes.
 - Only one output exists. Multi-output/hotplug is not modeled in this
   milestone.

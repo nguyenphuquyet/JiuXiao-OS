@@ -1,0 +1,18 @@
+[package]
+name = "jiuxiao-ui"
+description = "Software-rasterized JiuXiao shell scenes consumed by the compositor's GPU renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fontdue.workspace = true
+jiuxiao-core = { path = "../../crates/jiuxiao-core" }
+image.workspace = true
+resvg.workspace = true
+thiserror.workspace = true
+tiny-skia.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

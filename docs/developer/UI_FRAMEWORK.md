@@ -1,6 +1,6 @@
-# UI framework (`harmony-ui`)
+# UI framework (`jiuxiao-ui`)
 
-`framework/harmony-ui` renders Harmony Desktop's **shell** and provides
+`framework/jiuxiao-ui` renders JiuXiao OS's **shell** and provides
 reusable drawing primitives. It is a software rasterizer: it produces
 premultiplied RGBA `tiny_skia::Pixmap`s that the compositor uploads as
 textures. It does not open a Wayland connection, create windows, or capture
@@ -13,12 +13,12 @@ Qt templates use stock Qt styles.
 ## Module layout
 
 ```text
-framework/harmony-ui/src/
+framework/jiuxiao-ui/src/
 ├── components/   shell scenes: wallpaper, taskbar, launcher, Control Center
 ├── controls/     vector glyphs, drawing helpers, icon cache
 ├── themes/       light/dark palettes, accent parsing, taskbar tint
 ├── typography/   embedded Inter faces, measuring, fitting, drawing
-├── tokens/       spacing/radius/motion facade over harmony-core
+├── tokens/       spacing/radius/motion facade over jiuxiao-core
 ├── window/       decoration policy and chrome tokens
 ├── navigation/   clamped list/grid focus movement
 └── dialogs/      placeholder contract only (no dialog UI yet)
@@ -27,7 +27,7 @@ framework/harmony-ui/src/
 ## Quick use
 
 ```rust
-use harmony_ui::{ShellSnapshot, ShellUi};
+use jiuxiao_ui::{ShellSnapshot, ShellUi};
 
 let mut ui = ShellUi::new(Vec::new());          // XDG data dirs for icons
 let snapshot = ShellSnapshot::sample(false);    // explicit sample data
@@ -89,8 +89,8 @@ services explicitly rather than drawing dead controls.
   tile, and an information card listing services not connected in this build.
 - **Wallpaper:** original gradient with colour blobs; light and dark variants.
 
-Tokens for spacing, radius, motion and material live in `harmony-core`; palettes
-and typography in `harmony-ui`. The shell uses Inter Regular/Medium/SemiBold
+Tokens for spacing, radius, motion and material live in `jiuxiao-core`; palettes
+and typography in `jiuxiao-ui`. The shell uses Inter Regular/Medium/SemiBold
 (OFL) as a substitute for the reference's proprietary typeface. Icons come
 from XDG icon lookup (PNG/SVG via `resvg`) with a deterministic monogram
 fallback; the preview images therefore show letter tiles for most sample apps.
@@ -117,7 +117,7 @@ dialog, or permission prompt UI exists.
 ## Preview and tests
 
 ```sh
-cargo run -p harmony-ui --example render_preview -- docs/screenshots
+cargo run -p jiuxiao-ui --example render_preview -- docs/screenshots
 ```
 
 This writes four fixed 1440×900 scenes. They are **offline software renders**,

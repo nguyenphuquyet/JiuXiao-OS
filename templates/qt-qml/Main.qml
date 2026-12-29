@@ -36,7 +36,7 @@ ApplicationWindow {
             Layout.alignment: Qt.AlignHCenter
         }
         Label {
-            text: "Created with harmony create"
+            text: "Created with jiuxiao create"
             color: "#5b6472"
             Layout.alignment: Qt.AlignHCenter
         }

@@ -1,0 +1,15 @@
+[application]
+id = "{{id}}"
+name = "{{name}}"
+version = "0.1.0"
+description = "A system-integrated JiuXiao SDK scaffold with explicit permissions"
+api = 1
+categories = ["Utility", "System"]
+permissions = ["notifications", "system-info"]
+license = "MIT"
+
+[build]
+tool = "cargo"
+manifest = "Cargo.toml"
+artifact = "target/release/{{slug}}"
+

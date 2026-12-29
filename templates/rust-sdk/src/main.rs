@@ -1,4 +1,4 @@
-use harmony_sdk::{
+use jiuxiao_sdk::{
     ensure_api_compatible, AppMetadata, ThemeSnapshot, API_LEVEL, SDK_VERSION,
 };
 
@@ -7,7 +7,7 @@ fn main() {
         id: "{{id}}".into(),
         name: "{{name}}".into(),
         version: "0.1.0".into(),
-        description: "{{name}} — a Harmony SDK application".into(),
+        description: "{{name}} — a JiuXiao SDK application".into(),
         icon: None,
         categories: vec!["Utility".into()],
         permissions: vec![],

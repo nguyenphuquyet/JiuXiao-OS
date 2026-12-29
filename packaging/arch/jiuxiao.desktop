@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=JiuXiao OS
+Comment=Independent Wayland desktop environment (nested development build)
+Exec=jiuxiao-compositor
+TryExec=jiuxiao-compositor
+Type=Application
+DesktopNames=JiuXiao
+
+# UNTESTED SCAFFOLD: the current compositor uses Smithay's nested winit backend
+# and requires an existing Wayland or X11 session. Starting this entry from a
+# display manager without such a host session will not produce a working
+# desktop. It exists as the future packaging location for a DRM/KMS session.

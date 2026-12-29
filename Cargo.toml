@@ -1,19 +1,21 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/harmony-core",
-    "framework/harmony-ui",
-    "sdk/harmony-sdk",
-    "runtime/harmony-runtime",
-    "tools/harmony-cli",
-    "compositor/harmony-compositor",
+    "crates/jiuxiao-core",
+    "framework/jiuxiao-ui",
+    "sdk/jiuxiao-sdk",
+    "runtime/jiuxiao-runtime",
+    "tools/jiuxiao-cli",
+    "compositor/jiuxiao-compositor",
+    "applications/file-manager",
+    "applications/settings",
 ]
 default-members = [
-    "crates/harmony-core",
-    "framework/harmony-ui",
-    "sdk/harmony-sdk",
-    "runtime/harmony-runtime",
-    "tools/harmony-cli",
+    "crates/jiuxiao-core",
+    "framework/jiuxiao-ui",
+    "sdk/jiuxiao-sdk",
+    "runtime/jiuxiao-runtime",
+    "tools/jiuxiao-cli",
 ]
 
 [workspace.package]

@@ -3,7 +3,7 @@
 ## Pipeline
 
 ```text
-harmony-ui (tiny-skia + fontdue + resvg)
+jiuxiao-ui (tiny-skia + fontdue + resvg)
         │  premultiplied RGBA pixmap
         ▼
 MemoryRenderBuffer::from_slice (Fourcc::Abgr8888)
@@ -18,7 +18,7 @@ winit nested surface (EGL/GLES)
 Client windows are rendered by Smithay's `WaylandSurfaceRenderElement` through
 `space_render_elements`; layer-shell surfaces use `AsRenderElements` for
 `LayerSurface`. Shell memory elements are uploaded from the pixmaps produced
-by `harmony-ui`.
+by `jiuxiao-ui`.
 
 ## Element order
 
@@ -35,12 +35,12 @@ frame; damage tracking is wired but not yet exploited for partial updates.
 
 ## Shell materials
 
-The taskbar tint is `harmony_core::material`-derived and alpha-blended with the
+The taskbar tint is `jiuxiao_core::material`-derived and alpha-blended with the
 configured opacity. The launcher scrim is a translucent dark gradient over the
 wallpaper; it is **not** a backdrop blur. The Control Center panel is an opaque
 near-white/near-dark rounded rectangle with a drawn drop shadow. Palette,
-alpha, radius, and spacing values live in `harmony-ui` themes/tokens and
-`harmony-core` material tokens.
+alpha, radius, and spacing values live in `jiuxiao-ui` themes/tokens and
+`jiuxiao-core` material tokens.
 
 Fonts are embedded Inter Regular/Medium/SemiBold loaded from `assets/fonts/`.
 The references use a proprietary system typeface, so text shape and metrics
@@ -59,7 +59,7 @@ are intentionally different. Icons are resolved from XDG icon directories
 
 ## Wallpaper
 
-`harmony-ui::render_wallpaper` generates an opaque gradient with radial colour
+`jiuxiao-ui::render_wallpaper` generates an opaque gradient with radial colour
 blobs and a top sheen, in light and dark variants. The config schema has a
 `wallpaper` field, but this milestone has no image loader; the generated
 wallpaper is always used.

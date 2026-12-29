@@ -1,0 +1,25 @@
+[package]
+name = "jiuxiao-file-manager"
+description = "Native HarmonyOS-style File Manager built on jiuxiao-ui window chrome"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "jiuxiao-file-manager"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+jiuxiao-core = { path = "../../crates/jiuxiao-core" }
+jiuxiao-ui = { path = "../../framework/jiuxiao-ui" }
+image.workspace = true
+tempfile.workspace = true
+tiny-skia.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+xkbcommon = "0.8"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

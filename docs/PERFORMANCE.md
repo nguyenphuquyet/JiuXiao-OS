@@ -1,9 +1,26 @@
 # Performance
 
-No performance measurement of Harmony Desktop exists yet. The compositor has
-not been run, so there is no frame time, latency, CPU, memory, or power data.
-This page records the budgets and the measurement plan instead of inventing
-numbers.
+## Measured baseline (nested winit backend, software rendering)
+
+Measured 2026-12-29 on the Arch Linux development VM (VMware Workstation,
+4 vCPU, 1280x800): a debug build running nested inside Weston kiosk
+(`--renderer=pixman`). VMware rejects the host GPU for 3D acceleration, so the
+compositor's EGL/GLES renderer runs on Mesa `llvmpipe` (CPU rasterization).
+
+| Workload | Result |
+|---|---:|
+| Idle desktop, no client windows | ~0.25% CPU (2 CPU ticks over 8 s at 100 Hz) |
+| Same workload before on-demand redraw | ~96% CPU (`ps` %CPU), continuous 60 Hz repaint |
+
+These are compositor-process figures from one VM, not frame-time budgets for
+a DRM/KMS or GPU-backed session. CPU load rises with rendered frames: every
+frame is still a full-output composite, so on `llvmpipe` pointer motion over
+animating UI remains CPU-bound and can feel laggy even when idle is quiet.
+
+The compositor renders a frame when Wayland clients commit or otherwise
+dispatch requests, on input, on resize, and from a timer that polls the clock,
+configuration and preview hide deadline (100 ms idle, 16 ms while a hover
+preview is about to close). It no longer requests a redraw after every frame.
 
 ## Frame budgets
 
@@ -21,27 +38,28 @@ must be measured before any target is claimed.
 
 ## What the current implementation does
 
-- The shell is rendered by `harmony-ui` into RGBA pixmaps with `tiny-skia`,
+- The shell is rendered by `jiuxiao-ui` into RGBA pixmaps with `tiny-skia`,
   `fontdue`, and `resvg`. It is not a GPU widget toolkit.
 - The compositor uploads shell pixmaps as memory render buffers and composites
   them with the EGL/GLES renderer alongside client surfaces.
 - The taskbar, launcher, and Control Center scenes are rebuilt in software
-  when the snapshot changes; the compositor also requests a redraw each winit
-  iteration. The Nested winit path is a development backend, so its pacing is
-  not representative of a future DRM/KMS presentation path.
-- A damage tracker is wired into the redraw path, but no occlusion culling,
-  blur, cached layer effects, or animation scheduler exists.
-- Wallpaper is a generated gradient, not a decoded photograph. The
-  configuration schema has a `wallpaper` path field, but no image loader is
-  implemented in this milestone, so the generated wallpaper is always used
-  (in previews and in the compositor).
+  when the snapshot changes; the compositor repaints only on demand. The
+  nested winit path is a development backend, so its pacing is not
+  representative of a future DRM/KMS presentation path.
+- Each repaint submits the whole output as damage. There is no occlusion
+  culling or dirty-region scheduling yet. Backdrop blur is cached and used only
+  behind the launcher and window previews; window-preview thumbnails reuse one
+  scene snapshot.
+- Wallpaper uses a bundled image (or a configured path) with a generated
+  gradient fallback.
 
-## Measurement plan (not yet executed)
+## Further measurement plan
 
-1. Build release on Linux: `cargo build --release -p harmony-compositor`.
+1. Build release on Linux: `cargo build --release -p jiuxiao-compositor`.
 2. Record frame pacing from presentation feedback and compositor timestamps
    with real GTK/Qt/Electron/Wayland test clients.
-3. Measure idle CPU when nothing changes, and memory after a fixed workload.
+3. Repeat the idle CPU and memory measurements on release builds for named
+   hardware and drivers (the nested VM figures above are only a starting point).
 4. Profile shell redraws (taskbar hover, launcher search, Control Center
    toggles) separately from client composition.
 5. Add regression thresholds only after stable baselines exist on named
@@ -49,7 +67,7 @@ must be measured before any target is claimed.
 
 ## Software preview generation
 
-`cargo run -p harmony-ui --example render_preview -- docs/screenshots` is an
+`cargo run -p jiuxiao-ui --example render_preview -- docs/screenshots` is an
 offline render of four fixed scenes. It is used for design review, not as a
 performance or frame-rate measurement, and it does not exercise the
 compositor.

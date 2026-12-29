@@ -3,7 +3,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 
-extern "C" const char *harmony_greeting();
+extern "C" const char *jiuxiao_greeting();
 
 class RustBridge final : public QObject
 {
@@ -15,7 +15,7 @@ public:
 
     QString greeting() const
     {
-        return QString::fromUtf8(harmony_greeting());
+        return QString::fromUtf8(jiuxiao_greeting());
     }
 };
 
@@ -29,7 +29,7 @@ int main(int argc, char *argv[])
     RustBridge bridge;
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("rust"), &bridge);
-    engine.loadFromModule(QStringLiteral("HarmonyApp"), QStringLiteral("Main"));
+    engine.loadFromModule(QStringLiteral("JiuXiaoApp"), QStringLiteral("Main"));
     if (engine.rootObjects().isEmpty())
         return 1;
     return app.exec();

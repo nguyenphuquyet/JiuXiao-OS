@@ -1,6 +1,6 @@
 # Packaging
 
-This directory contains an **untested scaffold** for packaging Harmony Desktop
+This directory contains an **untested scaffold** for packaging JiuXiao OS
 itself on Arch Linux. It is not part of the verified milestone and must not be
 presented as installable or production-ready.
 
@@ -9,5 +9,5 @@ presented as installable or production-ready.
 - [`arch/README.md`](arch/README.md) — exact status, regeneration steps, and
   the unresolved gaps.
 
-For packaging *generated applications*, use `harmony package` and read
+For packaging *generated applications*, use `jiuxiao package` and read
 [`../docs/developer/PACKAGING.md`](../docs/developer/PACKAGING.md).

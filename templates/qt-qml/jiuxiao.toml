@@ -1,0 +1,16 @@
+[application]
+id = "{{id}}"
+name = "{{name}}"
+version = "0.1.0"
+description = "A Qt 6 / QML application for JiuXiao OS"
+api = 1
+categories = ["Utility"]
+permissions = []
+license = "MIT"
+
+[build]
+tool = "cmake"
+source_dir = "."
+build_dir = "build"
+artifact = "build/bin/{{slug}}"
+

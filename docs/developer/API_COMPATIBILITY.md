@@ -3,12 +3,12 @@
 ## Current contract
 
 ```text
-SDK crate:         harmony-sdk 0.1.0
+SDK crate:         jiuxiao-sdk 0.1.0
 API_LEVEL:         1
 MIN_SUPPORTED:     1
 ```
 
-`harmony-sdk` is pre-1.0. The API level is an integer negotiated through
+`jiuxiao-sdk` is pre-1.0. The API level is an integer negotiated through
 `AppMetadata::sdk_api` and `ensure_api_compatible`. The CLI rejects project
 manifests targeting an API level outside the supported range.
 

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[zh_CN]=设置
+GenericName=System Settings
+Comment=Configure the JiuXiao OS
+Comment[zh_CN]=配置 JiuXiao 桌面
+Exec=jiuxiao-settings
+Icon=org.jiuxiao.settings
+Terminal=false
+Categories=Settings;System;
+StartupNotify=true
+StartupWMClass=org.jiuxiao.settings
+Keywords=settings;preferences;theme;display;taskbar;设置;显示;主题;

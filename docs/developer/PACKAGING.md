@@ -2,7 +2,7 @@
 
 ## Decision
 
-Harmony Desktop uses **Arch Linux packages** (`.pkg.tar.zst` via `makepkg` and
+JiuXiao OS uses **Arch Linux packages** (`.pkg.tar.zst` via `makepkg` and
 `pacman`) rather than inventing a parallel package format. This follows the
 project owner's order and Arch's existing dependency/transaction tooling. If a
 custom format is ever evaluated, it should only be because it provides a
@@ -10,17 +10,17 @@ concrete technical advantage over Arch packages.
 
 Two different things are packaged:
 
-1. **Generated applications** — what `harmony package` does today.
-2. **Harmony Desktop itself** (compositor, CLI, templates, session entry) — a
+1. **Generated applications** — what `jiuxiao package` does today.
+2. **JiuXiao OS itself** (compositor, CLI, templates, session entry) — a
    scaffold exists in [`../../packaging/arch/`](../../packaging/arch/) but is
    untested.
 
 ## Packaging a generated application
 
 ```sh
-harmony package [project-dir] --prepare-only   # stage only, any OS
-harmony package [project-dir]                  # stage + makepkg on Linux
-harmony install [project-dir]                  # pacman -U the newest package
+jiuxiao package [project-dir] --prepare-only   # stage only, any OS
+jiuxiao package [project-dir]                  # stage + makepkg on Linux
+jiuxiao install [project-dir]                  # pacman -U the newest package
 ```
 
 Currently only `tool = "cargo"` projects are supported. CMake/Qt packaging is
@@ -40,7 +40,7 @@ Under `dist/arch/`:
 
 The generated `PKGBUILD`:
 
-- `pkgname='harmony-<slug>'`, `pkgver` from the manifest, `pkgrel=1`,
+- `pkgname='jiuxiao-<slug>'`, `pkgver` from the manifest, `pkgrel=1`,
   `arch=('x86_64')`, `license` from the manifest, and `depends=('glibc' 'gcc-libs')`
   (deliberately minimal; a Qt app would need its own runtime dependencies,
   which is one reason Qt packaging is not implemented);
@@ -59,12 +59,12 @@ Verified on the Windows host: `--prepare-only` staging, valid `PKGBUILD`
 content, real checksums, and generated `app.desktop`.
 
 **Not verified:** running `makepkg -f`, installing with `pacman -U`, the
-installed application starting under Harmony Desktop, dependency closure for
-any real application, and `harmony install` (it intentionally refuses on
+installed application starting under JiuXiao OS, dependency closure for
+any real application, and `jiuxiao install` (it intentionally refuses on
 non-Arch hosts). A Windows-staged `app` is a PE binary; staging on Windows is
 for inspection only and produces a package that cannot run on Arch.
 
-## Packaging Harmony Desktop itself
+## Packaging JiuXiao OS itself
 
 The scaffold in [`../../packaging/arch/`](../../packaging/arch/) contains a
 PKGBUILD, a Wayland session desktop entry, a systemd user unit for a future
@@ -84,5 +84,5 @@ units, and testing `pacman -U`, upgrade, and uninstall.
   sources still trusts whoever prepared the staging directory.
 - The CLI has no signing key, reproducible-build guarantee, or provenance
   attestation. Do not describe its output as production-ready.
-- `harmony install` invokes `pacman -U --noconfirm`. It does not call `sudo`
+- `jiuxiao install` invokes `pacman -U --noconfirm`. It does not call `sudo`
   and must be run with appropriate privileges by the user.

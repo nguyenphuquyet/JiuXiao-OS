@@ -1,0 +1,96 @@
+//! Read-only host facts. Anything unreadable is reported as unavailable.
+use jiuxiao_ui::components::settings::{BatteryInfo, NetworkInterface, SettingsAction, SystemInfo};
+use std::{env, fs, path::Path, process::Command};
+
+const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+
+/// PipeWire output volume via `wpctl`; `None` when it is not available.
+pub fn volume() -> Option<(u32, bool)> {
+    let out = Command::new("wpctl").args(["get-volume", SINK]).output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let level: f32 = text.split_whitespace().nth(1)?.parse().ok()?;
+    Some(((level * 100.0).round() as u32, text.contains("MUTED")))
+}
+
+pub fn set_volume(action: SettingsAction) {
+    let args = match action {
+        SettingsAction::AdjustVolume(step) if step > 0 => ["set-volume", SINK, "5%+"],
+        SettingsAction::AdjustVolume(_) => ["set-volume", SINK, "5%-"],
+        SettingsAction::ToggleMute => ["set-mute", SINK, "toggle"],
+        _ => return,
+    };
+    // A failure shows as an unchanged value on the next read.
+    let mut command = Command::new("wpctl");
+    command.args(args);
+    if args[0] == "set-volume" {
+        command.args(["--limit", "1.0"]);
+    }
+    let _ = command.status();
+}
+
+fn read(path: impl AsRef<Path>) -> Option<String> {
+    fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn field(path: &str, key: &str, sep: char) -> Option<String> {
+    read(path)?.lines().find_map(|line| {
+        let (k, v) = line.split_once(sep)?;
+        (k.trim() == key).then(|| v.trim().trim_matches('"').to_string())
+    })
+}
+
+fn storage() -> Option<(u64, u64)> {
+    // SAFETY: statvfs only writes into the zeroed struct we pass.
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c"/".as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    let unit = s.f_frsize as u64;
+    Some((s.f_bavail as u64 * unit, s.f_blocks as u64 * unit))
+}
+
+fn entries(dir: &str) -> Vec<(String, std::path::PathBuf)> {
+    let mut list: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    list.sort();
+    list
+}
+
+pub fn gather(resolution: Option<(i32, i32)>) -> SystemInfo {
+    SystemInfo {
+        device_name: read("/proc/sys/kernel/hostname").unwrap_or_default(),
+        user_name: env::var("USER").unwrap_or_default(),
+        os_name: field("/etc/os-release", "PRETTY_NAME", '='),
+        kernel: read("/proc/sys/kernel/osrelease"),
+        processor: field("/proc/cpuinfo", "model name", ':'),
+        memory_bytes: field("/proc/meminfo", "MemTotal", ':')
+            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+            .map(|kib| kib * 1024),
+        storage: storage(),
+        resolution,
+        volume: volume(),
+        interfaces: entries("/sys/class/net")
+            .into_iter()
+            .filter(|(name, _)| name != "lo")
+            .map(|(name, path)| NetworkInterface {
+                wireless: path.join("wireless").exists(),
+                up: read(path.join("operstate")).as_deref() == Some("up"),
+                mac: read(path.join("address")),
+                name,
+            })
+            .collect(),
+        batteries: entries("/sys/class/power_supply")
+            .into_iter()
+            .filter(|(_, path)| read(path.join("type")).as_deref() == Some("Battery"))
+            .map(|(name, path)| BatteryInfo {
+                percent: read(path.join("capacity")).and_then(|v| v.parse().ok()),
+                charging: read(path.join("status")).as_deref() == Some("Charging"),
+                name,
+            })
+            .collect(),
+    }
+}

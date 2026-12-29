@@ -1,9 +1,9 @@
 # Visual reference inventory
 
 This inventory covers all **14 image files** supplied as visual direction for
-Harmony Desktop. They are design references only. They contain third-party
+JiuXiao OS. They are design references only. They contain third-party
 brands, icons, wallpapers, and a proprietary system typeface that this project
-does not ship. No image here was produced by Harmony Desktop.
+does not ship. No image here was produced by JiuXiao OS.
 
 ## Method and caveats
 
@@ -33,7 +33,7 @@ does not ship. No image here was produced by Harmony Desktop.
 | 3 | [Pc8zBrUtDYW…](<../references/Pc8zBrUtDYWYJXs9x0J4lT8M6zywZJz8_hc0gSK8_PkAo_1tkwaHkpNwfz0V9DlJm-ZwlktrrY7wjdm_US4ma1Tlay1N3cYV0Jm_slGt1Gzy7TjqroglDfa1P_4qe1wY3FusyL1vVmPKSuO2pT9CHnAl2AaFsWT4fR03YMBqAhvkTaLSsKJuzuUZNhzhprZM.jpg>) | 1920×1186 | Light laptop product shot; right-side Control Center open above the light taskbar. Primary Control Center and light-taskbar reference. |
 | 4 | [YqMXLPdaKHsv…](<../references/YqMXLPdaKHsvyICDC6Mk2mSSjq51kp6-LpKNzHYEOprcU93ypkxvMsrUoliUqXAcWw7pJIh-tcErykryhxcg756wC5-RvzKuQQhZQLUb-bGRFlsrc6ld9umKgoPRmnhrJg6KOl3YWUS9c640qK86o2D2DGZJgbKUSoFkvBBWnR5cFlQj4MZGYiZM6tPgxUQs.jpg>) | 1733×1200 | Laptop product shot with a taskbar; composition/scale reference, not a UI close-up. |
 | 5 | [I077dN0F47v8…](<../references/I077dN0F47v8ahD5IuVcyAeru9vVU9_P6NEp9QvDNKL4cSuq1YVNCIFm4H13C7lghR-5pHh4DwRNX1J20vdXC3A5K_J9FENjq1rntlx5Vd7Tgx3zParILkuaRtCWHWgHJOepO2eXqxsRRZlM7tVxY4VK6HmUA7i4kEWCEpJrAMlicetCBEuW7HANkjxyvP4u.jpg>) | 1378×912 | Dark desktop with a light File Explorer window and dark taskbar; Explorer layout reference. |
-| 6 | [t9cAUWv6YObG…](<../references/t9cAUWv6YObGnJES460iMHS3GdzL8ofKO0_7TRJl2-Ei6zi6m_Q4ULyiBSbV27dlyQ8l_yA-FLGNY5f0314H6epk-1MVDQ8xk1HdmIFiO0qfPWJ9kCpjQKks2Rbif4jic7CvPxcB42OJD1EfQ6ap5IUn3qy_uDoPrcH0YY3uK2uIzqZktTluw59MJY57Q6un.jpg>) | 1312×888 | Light Settings/About-style window alongside a “HarmonyUI” demo app; settings/typography reference. |
+| 6 | [t9cAUWv6YObG…](<../references/t9cAUWv6YObGnJES460iMHS3GdzL8ofKO0_7TRJl2-Ei6zi6m_Q4ULyiBSbV27dlyQ8l_yA-FLGNY5f0314H6epk-1MVDQ8xk1HdmIFiO0qfPWJ9kCpjQKks2Rbif4jic7CvPxcB42OJD1EfQ6ap5IUn3qy_uDoPrcH0YY3uK2uIzqZktTluw59MJY57Q6un.jpg>) | 1312×888 | Light Settings/About-style window alongside a “JiuXiaoUI” demo app; settings/typography reference. |
 | 7 | [fIuOlNLwaXUH…](<../references/fIuOlNLwaXUHfliNl8IgSEyoxq8wCoUvGhwpnapt-rIyKDhdDIl-l5ZZv247TUwW3eEWU_IVslev2jd_NP8UzxPG4mnaTA00wwMIKXz7J3Mtu_ZAwXEMU94lZETWV2ikoH7kn1vZYggS06dWVZk3GgJoiBwcvHk8Vrc9Il1NtZYHr7eV55sk7-hq2AdShlez.jpg>) | 2000×1413 | Light laptop with three overlapping windows; window chrome, rounded corners, and shadow reference. |
 | 8 | [5AE2opJVHZkp…](<../references/5AE2opJVHZkpejSqY0w9Alb6kzjuNxLV_lgxI4oiod3qjBhtrwE1A11BlEaEwciZTz84ln71vqJqUt1y-8qrOXOTiir4bINUmlRuGlTTGpjkRsNJbdNBCjolNrg7yY0Cmy99LCVDft750Gi81HxI0WsrWfkTdQvJ3zVNIDhgmW5Wfk-n5ud1qmecvlk_CwAy.jpg>) | 1879×1200 | Light desktop with widget cards (weather/calendar/media style); widget geometry reference. |
 | 9 | [2OR4Y7vVwTe…](<../references/2OR4Y7vVwTe-75Ccp1qUs07sQ9_HLmURfjlqWfFZEOx2INSOjv5QS9sbcqrPVpeR-_vMieyiK4oEzC-rG4iicKcS3rdtfd2wcILVi7vPM5GQmxObV1VsM7Gg_8e5HdSTEL77zZ843lKORFndb51ie_6-cFUOB7XC5AoG0Wmc-7th5fh0jCQ4sjKFYEYIXIHC.jpg>) | 939×535 | Small laptop screenshot; overall composition/scale reference. |
@@ -79,7 +79,7 @@ does not ship. No image here was produced by Harmony Desktop.
 ## Launcher (reference 2)
 
 - A full-screen dark scrim/dimmed-blurred wallpaper with the taskbar still
-  visible. The reference background appears blurred; Harmony Desktop currently
+  visible. The reference background appears blurred; JiuXiao OS currently
   uses a translucent scrim because there is no blur pass.
 - A **wide centred search pill** near the top: approximately 23–25 % of frame
   width, ~3 % of frame height, fully rounded, dark grey fill, magnifier on the
@@ -92,7 +92,7 @@ does not ship. No image here was produced by Harmony Desktop.
 - Side chevrons appear vertically centred at the far left/right (≈3.5 % and
   ≈96.5 % width). Page dots sit near the bottom above the taskbar; the active
   dot is an elongated white pill and inactive dots are small and dim.
-- App labels are mostly CJK one-liners; the grid is full (40 icons). Harmony
+- App labels are mostly CJK one-liners; the grid is full (40 icons). JiuXiao
   Desktop's preview sample has only 12 apps (2 rows used) and shows page
   arrows/dots only when the real result count needs multiple pages.
 
@@ -145,7 +145,7 @@ does not ship. No image here was produced by Harmony Desktop.
 
 - References use a geometric/humanist sans-serif with medium/semibold weights
   for headings and time, regular for body/captions. Chinese glyphs appear
-  throughout. Harmony Desktop ships no CJK font and does not yet localize the
+  throughout. JiuXiao OS ships no CJK font and does not yet localize the
   shell; labels are English with Inter.
 - Approximate apparent sizes in the launcher reference (downscaled frame):
   labels ~12 px, search placeholder ~12–13 px; time ~14 px and date ~10 px in

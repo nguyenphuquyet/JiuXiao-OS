@@ -9,7 +9,7 @@ use std::ffi::c_char;
 static GREETING: &[u8] = b"Hello from the Rust core\0";
 
 #[no_mangle]
-pub extern "C" fn harmony_greeting() -> *const c_char {
+pub extern "C" fn jiuxiao_greeting() -> *const c_char {
     GREETING.as_ptr().cast()
 }
 

@@ -1,0 +1,381 @@
+//! `wl_data_device` support: drag files out, drop files in, and share the
+//! file clipboard with other applications.
+//!
+//! Nothing here deletes files on behalf of another application. Dragging out
+//! never removes the source, and dropping in always copies.
+
+use jiuxiao_core::i18n::tr;
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::fd::{AsFd, FromRawFd, OwnedFd},
+    path::PathBuf,
+    sync::{
+        mpsc::{self, Receiver, TryRecvError},
+        Mutex,
+    },
+};
+
+use wayland_client::{
+    delegate_noop,
+    protocol::{wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source},
+    Connection, Dispatch, Proxy, QueueHandle,
+};
+
+use crate::{
+    app::UiAction,
+    fs::{file_uri, parse_uri_list},
+    State,
+};
+
+const URI_LIST: &str = "text/uri-list";
+const GNOME_FILES: &str = "x-special/gnome-copied-files";
+const PLAIN_TEXT: &str = "text/plain;charset=utf-8";
+/// Marks a clipboard offer as our own, so it is not read back.
+const OWN_MARKER: &str = "application/x-jiuxiao-file-manager";
+/// Upper bound on a received file list.
+const MAX_LIST: u64 = 4 * 1024 * 1024;
+
+/// MIME types announced by one offer.
+type Mimes = Mutex<Vec<String>>;
+
+pub struct SourceData {
+    paths: Vec<PathBuf>,
+    cut: bool,
+}
+
+/// The drag started by this window, if one is in flight.
+pub struct OutgoingDrag {
+    source: wl_data_source::WlDataSource,
+    over_self: bool,
+}
+
+enum Purpose {
+    Clipboard,
+    Drop(PathBuf),
+}
+
+/// A file list another application is still sending us.
+pub struct Incoming {
+    data: Receiver<Vec<u8>>,
+    offer: wl_data_offer::WlDataOffer,
+    purpose: Purpose,
+}
+
+fn offers(offer: &wl_data_offer::WlDataOffer, mime: &str) -> bool {
+    offer.data::<Mimes>().is_some_and(|mimes| {
+        mimes.lock().is_ok_and(|mimes| mimes.iter().any(|item| item == mime))
+    })
+}
+
+/// Ask the offering client for `mime` and collect it off the main thread.
+fn receive(offer: &wl_data_offer::WlDataOffer, mime: &str) -> Option<Receiver<Vec<u8>>> {
+    let mut fds = [0; 2];
+    // SAFETY: `fds` has room for the two descriptors pipe2 writes.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return None;
+    }
+    // SAFETY: both descriptors are fresh and owned by nothing else.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    offer.receive(mime.to_string(), write.as_fd());
+    drop(write);
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if File::from(read).take(MAX_LIST).read_to_end(&mut bytes).is_ok() {
+            let _ = sender.send(bytes);
+        }
+    });
+    Some(receiver)
+}
+
+impl State {
+    pub(crate) fn start_file_drag(&mut self, qh: &QueueHandle<Self>) {
+        let (Some(manager), Some(device), Some(surface)) =
+            (&self.data_manager, &self.data_device, &self.surface)
+        else {
+            return;
+        };
+        let Some(paths) = self.app.drag_sources() else {
+            return;
+        };
+        let source = manager.create_data_source(qh, SourceData { paths, cut: false });
+        source.offer(URI_LIST.into());
+        source.offer(PLAIN_TEXT.into());
+        if source.version() >= 3 {
+            use wl_data_device_manager::DndAction;
+            source.set_actions(DndAction::Copy | DndAction::Move);
+        }
+        device.start_drag(Some(&source), surface, None, self.press_serial);
+        self.outgoing = Some(OutgoingDrag { source, over_self: false });
+    }
+
+    /// Forget the drag and release its protocol object.
+    pub(crate) fn end_file_drag(&mut self) {
+        if let Some(drag) = self.outgoing.take() {
+            drag.source.destroy();
+        }
+    }
+
+    /// Put the internal file clipboard on the system clipboard.
+    pub(crate) fn publish_clipboard(&mut self, qh: &QueueHandle<Self>) {
+        if !std::mem::take(&mut self.app.clipboard_dirty) {
+            return;
+        }
+        let (Some(manager), Some(device)) = (&self.data_manager, &self.data_device) else {
+            return;
+        };
+        let data = SourceData {
+            paths: self.app.clipboard.clone(),
+            cut: self.app.clipboard_cut,
+        };
+        let source = manager.create_data_source(qh, data);
+        for mime in [GNOME_FILES, URI_LIST, PLAIN_TEXT, OWN_MARKER] {
+            source.offer(mime.into());
+        }
+        device.set_selection(Some(&source), self.input_serial);
+        if let Some(old) = self.selection_source.replace(source) {
+            old.destroy();
+        }
+    }
+
+    /// Returns after applying every file list that has fully arrived.
+    pub(crate) fn poll_incoming(&mut self) {
+        let mut index = 0;
+        while index < self.incoming.len() {
+            let result = self.incoming[index].data.try_recv();
+            if matches!(result, Err(TryRecvError::Empty)) {
+                index += 1;
+                continue;
+            }
+            let item = self.incoming.remove(index);
+            if let Ok(bytes) = result {
+                let (paths, cut) = parse_uri_list(&String::from_utf8_lossy(&bytes));
+                match item.purpose {
+                    Purpose::Clipboard => self.app.set_external_clipboard(paths, cut),
+                    Purpose::Drop(directory) => {
+                        if item.offer.version() >= 3 {
+                            item.offer.finish();
+                        }
+                        self.app.accept_dropped(paths, directory);
+                    }
+                }
+                self.needs_redraw = true;
+            }
+            item.offer.destroy();
+        }
+    }
+
+    fn destroy_offer(&mut self) {
+        if let Some(offer) = self.offer.take() {
+            offer.destroy();
+        }
+    }
+
+    /// Folder that a drop at the current pointer position would copy into.
+    fn drop_directory(&self) -> Option<PathBuf> {
+        let (x, y) = self.pointer_pos;
+        let hit = self.ui_hits.iter().rev().find(|hit| hit.rect.contains(x, y));
+        match hit.map(|hit| &hit.action) {
+            Some(UiAction::Entry { index, .. }) => {
+                match self.app.visible_entries().get(*index) {
+                    Some(entry) if entry.is_dir => Some(entry.path.clone()),
+                    _ => self.app.active_directory_for_write(),
+                }
+            }
+            Some(UiAction::QuickAccess(path) | UiAction::QuickTile(path) | UiAction::Drive(path)) => {
+                Some(path.clone())
+            }
+            _ => self.app.active_directory_for_write(),
+        }
+    }
+
+    fn read_clipboard_offer(&mut self, offer: wl_data_offer::WlDataOffer) {
+        if offers(&offer, OWN_MARKER) {
+            offer.destroy();
+            return;
+        }
+        // Only the newest clipboard matters.
+        self.incoming.retain(|item| {
+            let stale = matches!(item.purpose, Purpose::Clipboard);
+            if stale {
+                item.offer.destroy();
+            }
+            !stale
+        });
+        let mime = [GNOME_FILES, URI_LIST].into_iter().find(|mime| offers(&offer, mime));
+        match mime.and_then(|mime| receive(&offer, mime)) {
+            Some(data) => self.incoming.push(Incoming { data, offer, purpose: Purpose::Clipboard }),
+            None => {
+                // Something that is not a file replaced the clipboard.
+                self.app.set_external_clipboard(Vec::new(), false);
+                self.needs_redraw = true;
+                offer.destroy();
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_device::Event::Enter { serial, surface, x, y, id } => {
+                state.destroy_offer();
+                let own_surface = state.surface.as_ref() == Some(&surface);
+                let own_drag = state.outgoing.is_some();
+                if let Some(drag) = &mut state.outgoing {
+                    drag.over_self = own_surface;
+                }
+                if let Some(offer) = id {
+                    let usable = own_surface && offers(&offer, URI_LIST);
+                    offer.accept(serial, usable.then(|| URI_LIST.to_string()));
+                    if usable && offer.version() >= 3 {
+                        use wl_data_device_manager::DndAction;
+                        if own_drag {
+                            offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Move);
+                        } else {
+                            offer.set_actions(DndAction::Copy, DndAction::Copy);
+                        }
+                    }
+                    state.offer = Some(offer);
+                }
+                if own_surface {
+                    state.pointer_pos = (x as f32, y as f32);
+                    state.update_hover();
+                }
+            }
+            wl_data_device::Event::Motion { x, y, .. } => {
+                if state.offer.is_some() {
+                    state.pointer_pos = (x as f32, y as f32);
+                    state.update_hover();
+                }
+            }
+            wl_data_device::Event::Leave => {
+                if let Some(drag) = &mut state.outgoing {
+                    drag.over_self = false;
+                }
+                state.destroy_offer();
+                state.app.hover = None;
+                state.needs_redraw = true;
+            }
+            wl_data_device::Event::Drop => {
+                if state.outgoing.as_ref().is_some_and(|drag| drag.over_self) {
+                    let (x, y) = state.pointer_pos;
+                    let mods = state.modifiers();
+                    state.app.release(x, y, &state.ui_hits, mods);
+                    state.destroy_offer();
+                    state.end_file_drag();
+                } else if let Some(offer) = state.offer.take() {
+                    let directory = state.drop_directory();
+                    match directory.zip(receive(&offer, URI_LIST)) {
+                        Some((directory, data)) => state.incoming.push(Incoming {
+                            data,
+                            offer,
+                            purpose: Purpose::Drop(directory),
+                        }),
+                        None => {
+                            state.app.toast = Some(tr("无法放到此位置").into());
+                            offer.destroy();
+                        }
+                    }
+                }
+                state.app.hover = None;
+                state.needs_redraw = true;
+            }
+            wl_data_device::Event::Selection { id: Some(offer) } => {
+                state.read_clipboard_offer(offer);
+            }
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(State, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, Mimes::default()),
+    ]);
+}
+
+impl Dispatch<wl_data_offer::WlDataOffer, Mimes> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_data_offer::WlDataOffer,
+        event: wl_data_offer::Event,
+        mimes: &Mimes,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_offer::Event::Offer { mime_type } = event {
+            if let Ok(mut mimes) = mimes.lock() {
+                mimes.push(mime_type);
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
+    fn event(
+        state: &mut Self,
+        source: &wl_data_source::WlDataSource,
+        event: wl_data_source::Event,
+        data: &SourceData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let dragging = state.outgoing.as_ref().is_some_and(|drag| drag.source == *source);
+        match event {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                let uris = || data.paths.iter().map(|path| file_uri(path)).collect::<Vec<_>>();
+                let payload = match mime_type.as_str() {
+                    URI_LIST => uris().iter().map(|uri| format!("{uri}\r\n")).collect::<String>(),
+                    GNOME_FILES => format!(
+                        "{}\n{}",
+                        if data.cut { "cut" } else { "copy" },
+                        uris().join("\n")
+                    ),
+                    _ => data
+                        .paths
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                };
+                // A slow reader must not freeze the window.
+                std::thread::spawn(move || {
+                    let _ = File::from(fd).write_all(payload.as_bytes());
+                });
+            }
+            wl_data_source::Event::DndDropPerformed if dragging => {
+                state.app.end_drag();
+                state.needs_redraw = true;
+            }
+            wl_data_source::Event::Cancelled if dragging => {
+                state.app.end_drag();
+                state.end_file_drag();
+                state.needs_redraw = true;
+            }
+            // Another application took the clipboard over.
+            wl_data_source::Event::Cancelled => {
+                if state.selection_source.as_ref() == Some(source) {
+                    state.selection_source = None;
+                }
+                source.destroy();
+            }
+            wl_data_source::Event::DndFinished if dragging => {
+                state.app.end_drag();
+                state.end_file_drag();
+                state.app.reload_active();
+                state.app.refresh_chrome();
+                state.needs_redraw = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(State: ignore wl_data_device_manager::WlDataDeviceManager);

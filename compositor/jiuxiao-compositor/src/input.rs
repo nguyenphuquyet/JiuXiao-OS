@@ -1,0 +1,630 @@
+//! Input routing: shell interactions first, then real client surfaces.
+
+use crate::taskbar_drag::TaskbarDrag;
+use smithay::{
+    backend::input::{
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+    },
+    desktop::Window,
+    input::{
+        keyboard::{keysyms as xkb, FilterResult},
+        pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData as PointerGrabStartData, MotionEvent},
+    },
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
+    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
+};
+use std::time::{Duration, Instant};
+
+use crate::{
+    decorations::TitlebarButton,
+    grabs::{ResizeEdge, ResizeSurfaceGrab},
+    state::JiuXiaoState,
+};
+use winit::window::CursorIcon;
+
+/// How far inside a window edge the resize hit zone reaches, in logical px.
+const RESIZE_BAND: f64 = 7.0;
+const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
+/// XKB key codes are evdev codes shifted by 8.
+const XKB_OFFSET: u32 = 8;
+
+/// Hit-test a window rectangle against its edges and corners. The position
+/// must be inside the window; the returned edge is non-empty for points in
+/// the outer band. Corners take precedence because both flags are set.
+fn hit_resize_edges(
+    rect: Rectangle<i32, Logical>,
+    pos: Point<f64, Logical>,
+    band: f64,
+) -> Option<ResizeEdge> {
+    let left = rect.loc.x as f64;
+    let top = rect.loc.y as f64;
+    let right = left + rect.size.w as f64;
+    let bottom = top + rect.size.h as f64;
+    if pos.x < left || pos.x >= right || pos.y < top || pos.y >= bottom {
+        return None;
+    }
+
+    let mut edges = ResizeEdge::empty();
+    if pos.x - left <= band {
+        edges |= ResizeEdge::LEFT;
+    } else if right - pos.x <= band {
+        edges |= ResizeEdge::RIGHT;
+    }
+    if pos.y - top <= band {
+        edges |= ResizeEdge::TOP;
+    } else if bottom - pos.y <= band {
+        edges |= ResizeEdge::BOTTOM;
+    }
+    (!edges.is_empty()).then_some(edges)
+}
+
+fn cursor_icon_for_edges(edges: ResizeEdge) -> CursorIcon {
+    match edges {
+        ResizeEdge::TOP_LEFT | ResizeEdge::BOTTOM_RIGHT => CursorIcon::NwseResize,
+        ResizeEdge::TOP_RIGHT | ResizeEdge::BOTTOM_LEFT => CursorIcon::NeswResize,
+        edges if edges.intersects(ResizeEdge::LEFT | ResizeEdge::RIGHT) => CursorIcon::EwResize,
+        edges if edges.intersects(ResizeEdge::TOP | ResizeEdge::BOTTOM) => CursorIcon::NsResize,
+        _ => CursorIcon::Default,
+    }
+}
+
+impl JiuXiaoState {
+    /// Topmost window under `pos` plus the edge/corner zone at that point.
+    fn edge_resize_target(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(Window, ResizeEdge)> {
+        // Use the decorated rectangle: for SSD windows the top edge lives
+        // `titlebar_h` pixels above the client surface.
+        let (window, rect) = self.window_at_decorated(pos)?;
+        if window.toplevel().is_none() || self.fullscreen.as_ref() == Some(&window) {
+            return None;
+        }
+        let edges = hit_resize_edges(rect, pos, RESIZE_BAND)?;
+        Some((window, edges))
+    }
+
+    /// Resize from a compositor hit-tested edge. Works for client-side
+    /// decorated windows (File Manager included), which never send
+    /// `xdg_toplevel.resize` themselves. A maximized/fullscreen window is
+    /// restored first so the drag immediately resizes it.
+    fn start_edge_resize(
+        &mut self,
+        window: Window,
+        edges: ResizeEdge,
+        pos: Point<f64, Logical>,
+        serial: Serial,
+    ) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        self.focus_window(Some(window.clone()), serial, true);
+        let current = toplevel.current_state();
+        if current
+            .states
+            .contains(xdg_toplevel::State::Maximized)
+        {
+            self.unmaximize_window(&window);
+        } else if current
+            .states
+            .contains(xdg_toplevel::State::Fullscreen)
+        {
+            self.unfullscreen_window(&window);
+        }
+        let Some(initial_rect) = self.space.element_geometry(&window) else {
+            return;
+        };
+        toplevel.with_pending_state(|state| {
+            state.states.set(xdg_toplevel::State::Resizing);
+            state.size = Some(initial_rect.size);
+        });
+        toplevel.send_pending_configure();
+        let start_data = PointerGrabStartData {
+            focus: None,
+            button: BTN_LEFT,
+            location: pos,
+        };
+        let grab = ResizeSurfaceGrab::start(start_data, window, edges, initial_rect);
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.set_grab(self, grab, serial, Focus::Clear);
+        }
+    }
+
+    /// Refresh the edge/corner cursor. While a grab is active the cursor is
+    /// kept as-is (resize drags) or reset on release by the button handler.
+    pub(crate) fn update_pointer_cursor(&mut self, pos: Point<f64, Logical>) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if pointer.is_grabbed() || self.taskbar_drag.as_ref().is_some_and(|drag| drag.active) {
+            return;
+        }
+        self.cursor_icon = if self.task_view_open || self.fullscreen.is_some() || self.shell.covers(pos.x, pos.y) {
+            CursorIcon::Default
+        } else {
+            self.edge_resize_target(pos)
+                .map(|(_, edges)| cursor_icon_for_edges(edges))
+                .unwrap_or(CursorIcon::Default)
+        };
+    }
+
+    pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        match event {
+            InputEvent::Keyboard { event, .. } => {
+                let serial = SERIAL_COUNTER.next_serial();
+                let time = Event::time_msec(&event);
+                self.process_keyboard(event.key_code(), event.state(), serial, time);
+            }
+            InputEvent::PointerMotionAbsolute { event, .. } => {
+                let Some(output) = self.output.clone() else {
+                    return;
+                };
+                let Some(output_geo) = self.space.output_geometry(&output) else {
+                    return;
+                };
+                let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
+                let serial = SERIAL_COUNTER.next_serial();
+                let pointer = self.seat.get_pointer().unwrap();
+                let under = if self.task_view_open
+                    || (self.fullscreen.is_none() && self.shell.covers(pos.x, pos.y))
+                {
+                    None
+                } else {
+                    self.surface_under(pos)
+                };
+                pointer.motion(
+                    self,
+                    under,
+                    &MotionEvent {
+                        location: pos,
+                        serial,
+                        time: event.time_msec(),
+                    },
+                );
+                pointer.frame(self);
+                self.drag_taskbar_app(pos.x, pos.y);
+                self.update_shell_hover(pos.x, pos.y);
+                self.update_pointer_cursor(pos);
+                self.update_titlebar_hover(pos);
+            }
+            InputEvent::PointerButton { event, .. } => {
+                let pointer = self.seat.get_pointer().unwrap();
+                let serial = SERIAL_COUNTER.next_serial();
+                let button = event.button_code();
+                let button_state = event.state();
+                let pos = pointer.current_location();
+
+                if button_state == ButtonState::Pressed && !pointer.is_grabbed() && self.taskbar_drag.is_none() {
+                    if self.task_view_open && !self.shell.covers(pos.x, pos.y) {
+                        self.shell_pointer_capture = true;
+                        if button == BTN_LEFT {
+                            self.click_task_view(pos);
+                        }
+                        return;
+                    }
+                    if self.fullscreen.is_none() && self.shell.covers(pos.x, pos.y) {
+                        self.shell_pointer_capture = true;
+                        let action = self.shell.hit_test(pos.x, pos.y);
+                        match button {
+                            BTN_LEFT => match action {
+                                // Acts on release, so the button can be dragged.
+                                Some(jiuxiao_ui::ShellAction::ActivateApp(id))
+                                    if self.shell.on_taskbar(pos.y) =>
+                                {
+                                    self.taskbar_drag = Some(TaskbarDrag::new(id, pos.x));
+                                }
+                                Some(action) => self.handle_shell_action(action),
+                                None => {}
+                            },
+                            BTN_RIGHT => self.open_context_menu(pos.x, pos.y),
+                            BTN_MIDDLE => {
+                                if let Some(jiuxiao_ui::ShellAction::ActivateApp(id)) = action {
+                                    self.handle_shell_action(
+                                        jiuxiao_ui::ShellAction::OpenNewWindow(id),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                        self.refresh_shell_hover();
+                        return;
+                    }
+
+                    if button == BTN_LEFT {
+                        if let Some((window, edges)) = self.edge_resize_target(pos) {
+                            self.start_edge_resize(window, edges, pos, serial);
+                        } else if let Some((window, title_button)) = self.titlebar_hit(pos) {
+                            self.focus_window(Some(window.clone()), serial, true);
+                            match title_button {
+                                Some(TitlebarButton::Close) => {
+                                    if let Some(toplevel) = window.toplevel() {
+                                        toplevel.send_close();
+                                    }
+                                    self.titlebar_hover = None;
+                                    return;
+                                }
+                                Some(TitlebarButton::Minimize) => {
+                                    self.minimize_window(&window);
+                                    self.titlebar_hover = None;
+                                    self.update_shell_hover(pos.x, pos.y);
+                                    return;
+                                }
+                                Some(TitlebarButton::Maximize) => {
+                                    self.toggle_maximize(&window);
+                                    self.titlebar_hover = None;
+                                    self.update_shell_hover(pos.x, pos.y);
+                                    return;
+                                }
+                                None => {
+                                    // Empty titlebar area: focus/raise above,
+                                    // double-click toggles maximize, a single
+                                    // press starts a MoveSurfaceGrab.
+                                    let Some(toplevel) = window.toplevel() else {
+                                        return;
+                                    };
+                                    let surface = toplevel.wl_surface().clone();
+                                    let now = Instant::now();
+                                    let double_click = self
+                                        .last_titlebar_press
+                                        .as_ref()
+                                        .is_some_and(|(last_surface, last_time)| {
+                                            last_surface == &surface
+                                                && now.duration_since(*last_time)
+                                                    <= Duration::from_millis(400)
+                                        });
+                                    self.last_titlebar_press = Some((surface, now));
+                                    if double_click {
+                                        self.last_titlebar_press = None;
+                                        self.toggle_maximize(&window);
+                                        self.titlebar_hover = None;
+                                        return;
+                                    }
+                                    self.begin_titlebar_move(&window, pos, serial);
+                                    // Fall through so the grab sees the press.
+                                }
+                            }
+                        } else if let Some(window) =
+                            self.space.element_under(pos).map(|(window, _)| window.clone())
+                        {
+                            self.focus_window(Some(window), serial, true);
+                        } else {
+                            self.focus_window(None, serial, false);
+                        }
+                    } else if let Some(window) = self
+                        .space
+                        .element_under(pos)
+                        .map(|(window, _)| window.clone())
+                    {
+                        self.focus_window(Some(window), serial, true);
+                    }
+                }
+
+                // Other buttons do nothing while a taskbar button is held.
+                if self.taskbar_drag.is_some() && button != BTN_LEFT {
+                    return;
+                }
+
+                if button_state == ButtonState::Released && self.shell_pointer_capture {
+                    self.shell_pointer_capture = false;
+                    self.finish_taskbar_drag();
+                    self.update_shell_hover(pos.x, pos.y);
+                    self.update_pointer_cursor(pos);
+                    return;
+                }
+
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button,
+                        state: button_state,
+                        serial,
+                        time: event.time_msec(),
+                    },
+                );
+                pointer.frame(self);
+                if button_state == ButtonState::Released {
+                    self.update_pointer_cursor(pos);
+                    self.update_titlebar_hover(pos);
+                }
+            }
+            InputEvent::PointerAxis { event, .. } => {
+                if self.task_view_open {
+                    return;
+                }
+                let source = event.source();
+                let horizontal_amount = event.amount(Axis::Horizontal).unwrap_or_else(|| {
+                    event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.0
+                });
+                let vertical_amount = event.amount(Axis::Vertical).unwrap_or_else(|| {
+                    event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.0
+                });
+                let horizontal_amount_discrete = event.amount_v120(Axis::Horizontal);
+                let vertical_amount_discrete = event.amount_v120(Axis::Vertical);
+
+                // Wheel over the taskbar: volume on the status group, window
+                // cycling on an app button.
+                let location = self.seat.get_pointer().unwrap().current_location();
+                if self.fullscreen.is_none() && self.shell.on_taskbar(location.y) {
+                    if vertical_amount != 0.0 {
+                        match self.shell.hit_test(location.x, location.y) {
+                            Some(jiuxiao_ui::ShellAction::OpenTrayStatus) => {
+                                self.change_volume(vertical_amount < 0.0)
+                            }
+                            Some(jiuxiao_ui::ShellAction::ActivateApp(id)) => {
+                                self.cycle_app(&id, vertical_amount > 0.0)
+                            }
+                            _ => {}
+                        }
+                    }
+                    return;
+                }
+
+                // Shell overlays own the wheel; it must not scroll the window
+                // hidden behind them. In the launcher it turns pages.
+                if self.shell.any_overlay_open() {
+                    if self.shell.snapshot.launcher.open {
+                        let amount = if vertical_amount != 0.0 {
+                            vertical_amount
+                        } else {
+                            horizontal_amount
+                        };
+                        self.shell.launcher_scroll(amount);
+                    }
+                    return;
+                }
+
+                let mut frame = AxisFrame::new(event.time_msec()).source(source);
+                if horizontal_amount != 0.0 {
+                    frame = frame.value(Axis::Horizontal, horizontal_amount);
+                    if let Some(discrete) = horizontal_amount_discrete {
+                        frame = frame.v120(Axis::Horizontal, discrete as i32);
+                    }
+                }
+                if vertical_amount != 0.0 {
+                    frame = frame.value(Axis::Vertical, vertical_amount);
+                    if let Some(discrete) = vertical_amount_discrete {
+                        frame = frame.v120(Axis::Vertical, discrete as i32);
+                    }
+                }
+                if source == AxisSource::Finger {
+                    if event.amount(Axis::Horizontal) == Some(0.0) {
+                        frame = frame.stop(Axis::Horizontal);
+                    }
+                    if event.amount(Axis::Vertical) == Some(0.0) {
+                        frame = frame.stop(Axis::Vertical);
+                    }
+                }
+
+                let pointer = self.seat.get_pointer().unwrap();
+                pointer.axis(self, frame);
+                pointer.frame(self);
+            }
+            _ => {}
+        }
+    }
+
+    /// Press or release a key on behalf of the on-screen keyboard.
+    pub(crate) fn send_evdev_key(&mut self, code: u32, pressed: bool) {
+        let time = self.start_time.elapsed().as_millis() as u32;
+        let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+        self.process_keyboard(
+            (code + XKB_OFFSET).into(),
+            state,
+            SERIAL_COUNTER.next_serial(),
+            time,
+        );
+    }
+
+    /// Super shortcuts, matched on the physical key so they work in every
+    /// layout. Returns true when the key was used.
+    fn super_shortcut(&mut self, code: u32) -> bool {
+        match code.saturating_sub(XKB_OFFSET) {
+            // 1 … 9
+            key @ 2..=10 => self.activate_taskbar_index(key as usize - 2),
+            // D
+            32 => {
+                self.shell.close_overlays();
+                self.show_desktop();
+            }
+            // Space
+            57 => {
+                self.shell.close_overlays();
+                self.set_input_layout(self.shell.snapshot.input_layout.next());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn process_keyboard(
+        &mut self,
+        keycode: smithay::input::keyboard::Keycode,
+        key_state: KeyState,
+        serial: smithay::utils::Serial,
+        time: u32,
+    ) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+
+        keyboard.input::<(), _>(
+            self,
+            keycode,
+            key_state,
+            serial,
+            time,
+            |state, modifiers, handle| {
+                let keysym = handle.modified_sym();
+                let pressed = key_state == KeyState::Pressed;
+
+                if state.task_view_open {
+                    if pressed
+                        && [xkb::KEY_Escape, xkb::KEY_Super_L, xkb::KEY_Super_R]
+                            .contains(&keysym.raw())
+                    {
+                        state.close_task_view();
+                    }
+                    return FilterResult::Intercept(());
+                }
+
+                // Pressing Super opens the launcher, so these chords arrive
+                // while it is showing.
+                if pressed && modifiers.logo && state.super_shortcut(handle.raw_code().raw()) {
+                    return FilterResult::Intercept(());
+                }
+
+                if state.shell.snapshot.launcher.open {
+                    if pressed {
+                        match keysym.raw() {
+                            xkb::KEY_Escape | xkb::KEY_Super_L | xkb::KEY_Super_R => {
+                                state.shell.close_overlays()
+                            }
+                            xkb::KEY_Return | xkb::KEY_KP_Enter => {
+                                // Same path as a click, so a closed app starts.
+                                if let Some(id) = state.shell.take_launcher_selection() {
+                                    state.handle_shell_action(
+                                        jiuxiao_ui::ShellAction::LaunchApp(id),
+                                    );
+                                }
+                            }
+                            xkb::KEY_BackSpace => state.shell.launcher_backspace(),
+                            xkb::KEY_Left => state.shell.launcher_move(-1, 0),
+                            xkb::KEY_Right => state.shell.launcher_move(1, 0),
+                            xkb::KEY_Up => state.shell.launcher_move(0, -1),
+                            xkb::KEY_Down => state.shell.launcher_move(0, 1),
+                            xkb::KEY_Page_Up => state.shell.launcher_page_delta(-1),
+                            xkb::KEY_Page_Down => state.shell.launcher_page_delta(1),
+                            // Super alone opened the launcher; Super+Tab moves on.
+                            xkb::KEY_Tab if modifiers.logo => state.toggle_task_view(),
+                            xkb::KEY_Tab => state.shell.launcher_move(1, 0),
+                            _ if !modifiers.ctrl && !modifiers.alt && !modifiers.logo => {
+                                let text = xkbcommon::xkb::keysym_to_utf8(keysym);
+                                state.shell.launcher_type(&text);
+                            }
+                            _ => {}
+                        }
+                    }
+                    return FilterResult::Intercept(());
+                }
+
+                if state.shell.snapshot.quick.open
+                    || state.shell.snapshot.power.open
+                    || state.shell.snapshot.preview.open
+                    || state.shell.modal_flyout_open()
+                {
+                    if pressed && keysym.raw() == xkb::KEY_Escape {
+                        state.shell.close_overlays();
+                    }
+                    return FilterResult::Intercept(());
+                }
+
+                // Compositor shortcuts. These are intercepted before clients
+                // can see them; releases of the same keys are also withheld
+                // while their action is active.
+                if keysym.raw() == xkb::KEY_Super_L || keysym.raw() == xkb::KEY_Super_R {
+                    if pressed && !state.shell.any_overlay_open() {
+                        state.shell.open_launcher();
+                    }
+                    return FilterResult::Intercept(());
+                }
+                if pressed && modifiers.alt && keysym.raw() == xkb::KEY_F4 {
+                    if let Some(window) = state.focused.clone() {
+                        if let Some(toplevel) = window.toplevel() {
+                            toplevel.send_close();
+                        }
+                    }
+                    return FilterResult::Intercept(());
+                }
+
+                FilterResult::Forward
+            },
+        );
+    }
+
+    /// Recompute shell hover after overlay changes or pointer clicks.
+    pub fn refresh_shell_hover(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let location = pointer.current_location();
+        self.update_shell_hover(location.x, location.y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::utils::Size;
+
+    fn window_rect() -> Rectangle<i32, Logical> {
+        Rectangle::new(Point::from((100, 50)), Size::from((400, 300)))
+    }
+
+    #[test]
+    fn edge_and_corner_zones_map_to_resize_edges() {
+        let rect = window_rect();
+        let band = RESIZE_BAND;
+        assert_eq!(
+            hit_resize_edges(rect, Point::from((103.0, 200.0)), band),
+            Some(ResizeEdge::LEFT)
+        );
+        assert_eq!(
+            hit_resize_edges(rect, Point::from((497.0, 200.0)), band),
+            Some(ResizeEdge::RIGHT)
+        );
+        assert_eq!(
+            hit_resize_edges(rect, Point::from((300.0, 52.0)), band),
+            Some(ResizeEdge::TOP)
+        );
+        assert_eq!(
+            hit_resize_edges(rect, Point::from((300.0, 348.0)), band),
+            Some(ResizeEdge::BOTTOM)
+        );
+        assert_eq!(
+            hit_resize_edges(rect, Point::from((102.0, 52.0)), band),
+            Some(ResizeEdge::TOP_LEFT)
+        );
+        assert_eq!(
+            hit_resize_edges(rect, Point::from((498.0, 349.0)), band),
+            Some(ResizeEdge::BOTTOM_RIGHT)
+        );
+        assert_eq!(
+            hit_resize_edges(rect, Point::from((300.0, 200.0)), band),
+            None
+        );
+        assert_eq!(
+            hit_resize_edges(rect, Point::from((99.0, 200.0)), band),
+            None
+        );
+    }
+
+    #[test]
+    fn resize_cursor_matches_edge_direction() {
+        assert_eq!(cursor_icon_for_edges(ResizeEdge::LEFT), CursorIcon::EwResize);
+        assert_eq!(cursor_icon_for_edges(ResizeEdge::RIGHT), CursorIcon::EwResize);
+        assert_eq!(cursor_icon_for_edges(ResizeEdge::TOP), CursorIcon::NsResize);
+        assert_eq!(
+            cursor_icon_for_edges(ResizeEdge::BOTTOM),
+            CursorIcon::NsResize
+        );
+        assert_eq!(
+            cursor_icon_for_edges(ResizeEdge::TOP_LEFT),
+            CursorIcon::NwseResize
+        );
+        assert_eq!(
+            cursor_icon_for_edges(ResizeEdge::BOTTOM_RIGHT),
+            CursorIcon::NwseResize
+        );
+        assert_eq!(
+            cursor_icon_for_edges(ResizeEdge::TOP_RIGHT),
+            CursorIcon::NeswResize
+        );
+        assert_eq!(
+            cursor_icon_for_edges(ResizeEdge::BOTTOM_LEFT),
+            CursorIcon::NeswResize
+        );
+    }
+}

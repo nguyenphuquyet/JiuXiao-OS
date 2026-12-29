@@ -31,7 +31,7 @@ add_custom_target(rust_core ALL DEPENDS "${RUST_LIBRARY}")
 
 qt_add_executable({{slug}} main.cpp)
 qt_add_qml_module({{slug}}
-    URI HarmonyApp
+    URI JiuXiaoApp
     VERSION 1.0
     QML_FILES Main.qml
 )

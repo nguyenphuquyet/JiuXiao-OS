@@ -1,7 +1,7 @@
-# Harmony Desktop applications
+# JiuXiao OS applications
 
-This directory contains the first-party applications planned for Harmony
-Desktop. The delivery order is defined in
+This directory contains the first-party applications planned for JiuXiao
+OS. The delivery order is defined in
 [`docs/ROADMAP.md`](../docs/ROADMAP.md).
 
 Each directory currently contains a scope note only. There is no placeholder
@@ -23,7 +23,7 @@ code pretending to be a working application.
 | Archive Manager | [`archive-manager/`](archive-manager/README.md) | 8 |
 | Terminal | [`terminal/`](terminal/README.md) | 8 |
 
-Applications must use the shared Harmony UI components where that does not
+Applications must use the shared JiuXiao UI components where that does not
 compromise toolkit compatibility, and must not require KDE libraries or
 services.
 

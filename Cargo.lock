@@ -632,75 +632,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harmony-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "harmony-sdk",
- "serde",
- "sha2",
- "toml",
-]
-
-[[package]]
-name = "harmony-compositor"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bitflags 2.13.2",
- "chrono",
- "harmony-core",
- "harmony-runtime",
- "harmony-ui",
- "smithay",
- "tiny-skia",
- "tracing",
- "tracing-subscriber",
- "xkbcommon",
-]
-
-[[package]]
-name = "harmony-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "tempfile",
- "thiserror 2.0.24",
- "toml",
-]
-
-[[package]]
-name = "harmony-runtime"
-version = "0.1.0"
-dependencies = [
- "harmony-core",
- "tempfile",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "harmony-sdk"
-version = "0.1.0"
-dependencies = [
- "harmony-core",
- "serde",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "harmony-ui"
-version = "0.1.0"
-dependencies = [
- "fontdue",
- "harmony-core",
- "image",
- "resvg",
- "tempfile",
- "thiserror 2.0.24",
- "tiny-skia",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -784,6 +715,104 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
+]
+
+[[package]]
+name = "jiuxiao-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jiuxiao-sdk",
+ "serde",
+ "sha2",
+ "toml",
+]
+
+[[package]]
+name = "jiuxiao-compositor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitflags 2.13.2",
+ "chrono",
+ "jiuxiao-core",
+ "jiuxiao-runtime",
+ "jiuxiao-ui",
+ "smithay",
+ "tiny-skia",
+ "tracing",
+ "tracing-subscriber",
+ "winit",
+ "xkbcommon",
+]
+
+[[package]]
+name = "jiuxiao-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "thiserror 2.0.24",
+ "toml",
+]
+
+[[package]]
+name = "jiuxiao-file-manager"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "image",
+ "jiuxiao-core",
+ "jiuxiao-ui",
+ "libc",
+ "tempfile",
+ "tiny-skia",
+ "wayland-client",
+ "wayland-protocols",
+ "xkbcommon",
+]
+
+[[package]]
+name = "jiuxiao-runtime"
+version = "0.1.0"
+dependencies = [
+ "jiuxiao-core",
+ "tempfile",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "jiuxiao-sdk"
+version = "0.1.0"
+dependencies = [
+ "jiuxiao-core",
+ "serde",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "jiuxiao-settings"
+version = "0.1.0"
+dependencies = [
+ "jiuxiao-core",
+ "jiuxiao-ui",
+ "libc",
+ "tempfile",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
+name = "jiuxiao-ui"
+version = "0.1.0"
+dependencies = [
+ "fontdue",
+ "image",
+ "jiuxiao-core",
+ "resvg",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tiny-skia",
 ]
 
 [[package]]

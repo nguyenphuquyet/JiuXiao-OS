@@ -3,7 +3,7 @@
 #include <algorithm>
 
 SettingsBackend::SettingsBackend(QObject *parent)
-    : QObject(parent), m_settings(QStringLiteral("Harmony"), QStringLiteral("{{slug}}"))
+    : QObject(parent), m_settings(QStringLiteral("JiuXiao"), QStringLiteral("{{slug}}"))
 {
 }
 

@@ -2,15 +2,15 @@
 
 ## How the built-in shell is hosted
 
-`compositor/harmony-compositor/src/shell.rs` defines `ShellHost`. It owns:
+`compositor/jiuxiao-compositor/src/shell.rs` defines `ShellHost`. It owns:
 
-- the loaded `HarmonyConfig`,
+- the loaded `JiuXiaoConfig`,
 - the `ApplicationRuntime` and its catalog,
 - a `ShellSnapshot` built from the catalog, config, clock, and window state,
 - `ShellUi` (fonts/icon cache) and the latest rendered buffers and hit regions.
 
 `ShellHost` contains no Wayland protocol state. On each redraw,
-`HarmonyState::sync_shell_windows()` copies running/active app IDs into the
+`JiuXiaoState::sync_shell_windows()` copies running/active app IDs into the
 snapshot, `refresh_clock()` updates time/date, and `ensure_buffers()` re-renders
 when the output size or a shell revision changes.
 
@@ -80,12 +80,12 @@ this code is extended.
 
 ## Configuration and app launch path
 
-`harmony-core` parses and validates TOML. The shell quick actions call
+`jiuxiao-core` parses and validates TOML. The shell quick actions call
 `ShellHost` methods that update both the live config and the snapshot, then
 `save_atomic()`. Launches go through `ApplicationRuntime::build_command` /
 `launch`, which use parsed `.desktop` argv (no shell) and set
-`WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=Harmony`,
-`XDG_SESSION_DESKTOP=harmony`, and `HARMONY_DESKTOP=1`.
+`WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=JiuXiao`,
+`XDG_SESSION_DESKTOP=jiuxiao`, and `JIUXIAO_OS=1`.
 
 Unknown window app IDs may not match a catalog entry. Such windows remain
 managed and visible but may not appear correctly grouped or labelled on the

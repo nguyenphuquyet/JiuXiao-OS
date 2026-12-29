@@ -9,12 +9,12 @@ QuickControls2, and a Unix-like target. The template targets Linux and does not
 claim Windows support.
 
 ```sh
-harmony doctor
-harmony build
-harmony run
+jiuxiao doctor
+jiuxiao build
+jiuxiao run
 ```
 
-`harmony package` does not package this CMake/Qt template yet. The manual C ABI
+`jiuxiao package` does not package this CMake/Qt template yet. The manual C ABI
 is deliberate and minimal; replace it with a typed generator such as CXX-Qt
 when the application's interface grows.
 

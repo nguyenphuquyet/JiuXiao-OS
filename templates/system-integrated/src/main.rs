@@ -5,7 +5,7 @@
 //! declares only the permissions it intends to use and demonstrates that an
 //! unavailable runtime returns an explicit error rather than fake success.
 
-use harmony_sdk::{
+use jiuxiao_sdk::{
     AppMetadata, DesktopIntegration, NotificationRequest, NotificationUrgency, Permission,
     ThemeSnapshot, UnavailableIntegration, API_LEVEL, SDK_VERSION,
 };
@@ -15,7 +15,7 @@ fn main() {
         id: "{{id}}".into(),
         name: "{{name}}".into(),
         version: env!("CARGO_PKG_VERSION").into(),
-        description: "System-integrated Harmony SDK scaffold".into(),
+        description: "System-integrated JiuXiao SDK scaffold".into(),
         icon: None,
         categories: vec!["Utility".into(), "System".into()],
         permissions: vec![Permission::Notifications, Permission::SystemInfo],

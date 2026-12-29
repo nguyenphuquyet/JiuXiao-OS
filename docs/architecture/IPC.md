@@ -2,7 +2,7 @@
 
 ## Wayland globals registered
 
-The compositor's `HarmonyState::new` and delegates currently provide:
+The compositor's `JiuXiaoState::new` and delegates currently provide:
 
 | Protocol | State |
 |---|---|
@@ -27,7 +27,7 @@ exist on a client compatibility checklist.
 
 The only cross-process integration today is standard Wayland plus the
 environment contract described in [`../developer/APP_RUNTIME.md`](../developer/APP_RUNTIME.md).
-Applications depend on `harmony-sdk` for types, but there is **no live IPC**
+Applications depend on `jiuxiao-sdk` for types, but there is **no live IPC**
 that resolves `DesktopIntegration` calls: the only implementation shipped is
 `UnavailableIntegration`, which returns `IntegrationError::Unavailable(...)`.
 Notifications, file dialogs, clipboard requests, media controls, and settings
@@ -42,11 +42,11 @@ If a runtime daemon or D-Bus interface is added, it must:
 - report denied/unavailable operations as errors, never as fake success;
 - avoid exposing compositor internals (window objects, raw config paths) to
   untrusted applications;
-- keep the public request/response types in `harmony-sdk` versioned by API
+- keep the public request/response types in `jiuxiao-sdk` versioned by API
   level.
 
 No candidate protocol (D-Bus vs. another socket design) is finalized. No
-invented "Harmony IPC" is claimed.
+invented "JiuXiao IPC" is claimed.
 
 ## Compositor-side data flows
 

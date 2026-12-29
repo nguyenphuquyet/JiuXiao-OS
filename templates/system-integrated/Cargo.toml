@@ -6,7 +6,7 @@ rust-version = "1.85"
 license = "MIT"
 
 [dependencies]
-harmony-sdk = { path = "{{harmony_root}}/sdk/harmony-sdk" }
+jiuxiao-sdk = { path = "{{jiuxiao_root}}/sdk/jiuxiao-sdk" }
 
 [workspace]
 

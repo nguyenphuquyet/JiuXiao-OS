@@ -1,6 +1,6 @@
 # Developer platform
 
-Harmony Desktop currently offers a working **build-time** developer platform:
+JiuXiao OS currently offers a working **build-time** developer platform:
 a public SDK contract crate, a project CLI, six templates, and an application
 runtime that discovers `.desktop` entries and launches them without a shell.
 The desktop services behind the SDK (notifications, settings writes, file
@@ -13,13 +13,13 @@ each piece is listed below.
 
 | Piece | Verified on the development host | Not verified |
 |---|---|---|
-| `harmony` CLI | `cargo test -p harmony-cli`: 5 tests pass; `create → doctor → build → run → package --prepare-only` smoke-tested for `rust-sdk`; `system-integrated` create/build/run tested | `install`, non-`--prepare-only` packaging, Linux behavior of the CLI itself |
-| `rust-sdk` template | Generated project built and ran (release) | Running inside Harmony Desktop's session |
+| `jiuxiao` CLI | `cargo test -p jiuxiao-cli`: 5 tests pass; `create → doctor → build → run → package --prepare-only` smoke-tested for `rust-sdk`; `system-integrated` create/build/run tested | `install`, non-`--prepare-only` packaging, Linux behavior of the CLI itself |
+| `rust-sdk` template | Generated project built and ran (release) | Running inside JiuXiao OS's session |
 | `system-integrated` template | Built and ran; prints explicit "unavailable" errors | Real notifications/system info (intentionally absent) |
 | `rust-qt-qml` template | Rust core built as a static library | CMake configure, Qt bridge, QML at runtime |
 | `qt-qml`, `file-manager`, `settings` templates | Manifest validation and inspection only | Compilation, QML runtime, Qt behavior everywhere |
-| `harmony-sdk` | 6 unit tests | A runtime that satisfies `DesktopIntegration` |
-| `harmony-runtime` | 3 unit tests | Launching from a real compositor session |
+| `jiuxiao-sdk` | 6 unit tests | A runtime that satisfies `DesktopIntegration` |
+| `jiuxiao-runtime` | 3 unit tests | Launching from a real compositor session |
 
 ## Prerequisites (host)
 
@@ -34,39 +34,39 @@ each piece is listed below.
 From the repository root:
 
 ```sh
-cargo build -p harmony-cli
-./target/debug/harmony templates
-./target/debug/harmony create "My App" --template rust-sdk
+cargo build -p jiuxiao-cli
+./target/debug/jiuxiao templates
+./target/debug/jiuxiao create "My App" --template rust-sdk
 ```
 
-The binary is named `harmony` (`harmony.exe` on Windows). `cargo install
---path tools/harmony-cli` also works, but the installed binary does not carry
-the templates. It looks for them in `HARMONY_TEMPLATE_DIR`, then
-`<prefix>/share/harmony/templates`, then the Cargo build-time repository path.
-Set `HARMONY_TEMPLATE_DIR` when running an installed binary.
+The binary is named `jiuxiao` (`jiuxiao.exe` on Windows). `cargo install
+--path tools/jiuxiao-cli` also works, but the installed binary does not carry
+the templates. It looks for them in `JIUXIAO_TEMPLATE_DIR`, then
+`<prefix>/share/jiuxiao/templates`, then the Cargo build-time repository path.
+Set `JIUXIAO_TEMPLATE_DIR` when running an installed binary.
 
 Generated projects reference the SDK through an absolute path resolved at
-`harmony create` time (`HARMONY_ROOT` overrides the repository root). They are
+`jiuxiao create` time (`JIUXIAO_ROOT` overrides the repository root). They are
 standalone Cargo workspaces and do not need to live inside this checkout, but
 they do need the SDK checkout at that path.
 
 ## Command reference
 
 ```text
-harmony create <name> [--template <id>] [--id <reverse.dns.id>] [--dir <path>]
-harmony build [project-dir]
-harmony run [project-dir] [-- <args>...]
-harmony package [project-dir] [--prepare-only]
-harmony install [project-dir]
-harmony doctor [project-dir]
-harmony templates
+jiuxiao create <name> [--template <id>] [--id <reverse.dns.id>] [--dir <path>]
+jiuxiao build [project-dir]
+jiuxiao run [project-dir] [-- <args>...]
+jiuxiao package [project-dir] [--prepare-only]
+jiuxiao install [project-dir]
+jiuxiao doctor [project-dir]
+jiuxiao templates
 ```
 
 - `create` copies a template, substitutes `{{name}}`, `{{slug}}`, `{{crate}}`,
-  `{{id}}`, `{{harmony_root}}`, and refuses to overwrite a non-empty
+  `{{id}}`, `{{jiuxiao_root}}`, and refuses to overwrite a non-empty
   destination. Names are ASCII letters, digits, spaces, `.`, `-`, `_`.
 - `build` runs `cargo build --release --manifest-path ...` or CMake
-  configure/build according to `harmony.toml`.
+  configure/build according to `jiuxiao.toml`.
 - `run` builds first, locates `build.artifact` (appending `.exe` on Windows if
   needed), and executes it with arguments after `--`.
 - `package` stages an Arch package under `dist/arch/` and runs `makepkg -f` on
@@ -77,7 +77,7 @@ harmony templates
 - `doctor` prints tool versions, session environment variables, and validates
   the project manifest and required build tool.
 
-## `harmony.toml`
+## `jiuxiao.toml`
 
 ```toml
 [application]
@@ -114,7 +114,7 @@ permissions, unknown build tools, and absolute/parent-escaping paths.
 | `settings` | Qt 6/QML two-pane scaffold with local `QSettings` | Unverified; does not change desktop settings |
 
 The Qt templates use the Basic style as a neutral starting point, not the
-Harmony shell style. They do not integrate with `harmony-sdk` permissions or
+JiuXiao shell style. They do not integrate with `jiuxiao-sdk` permissions or
 runtime services. See [`../../templates/README.md`](../../templates/README.md) for
 scope notes and known gaps.
 

@@ -1,12 +1,12 @@
-# Harmony SDK
+# JiuXiao SDK
 
-`sdk/harmony-sdk` is the public, versioned Rust contract between Harmony
-Desktop and applications. It deliberately has no dependency on the
+`sdk/jiuxiao-sdk` is the public, versioned Rust contract between JiuXiao
+OS and applications. It deliberately has no dependency on the
 compositor, on Wayland, or on runtime-private types.
 
 ```toml
 [dependencies]
-harmony-sdk = { path = "<harmony-checkout>/sdk/harmony-sdk" }
+jiuxiao-sdk = { path = "<jiuxiao-checkout>/sdk/jiuxiao-sdk" }
 ```
 
 ## Versioning
@@ -32,7 +32,7 @@ in a way an old application could observe. The full policy is in
 
 ```rust
 pub struct AppMetadata {
-    pub id: String,               // reverse-DNS style: org.harmony.Files
+    pub id: String,               // reverse-DNS style: org.jiuxiao.Files
     pub name: String,
     pub version: String,          // must contain '.'
     pub description: String,
@@ -83,7 +83,7 @@ pub struct ThemeSnapshot {
 }
 ```
 
-`ThemeSnapshot::from_config(&HarmonyConfig, system_prefers_dark)` derives this
+`ThemeSnapshot::from_config(&JiuXiaoConfig, system_prefers_dark)` derives this
 from the shared config. Applications should rebuild their visual tree from
 this snapshot rather than reading config files or compositor internals.
 
@@ -171,6 +171,6 @@ explicit "unavailable" output.
   notification service or UI exists).
 - Window/decoration control beyond CSD and basic xdg behaviour.
 
-Do not claim that an app built on these types works "with Harmony Desktop"
+Do not claim that an app built on these types works "with JiuXiao OS"
 until the runtime service that implements the trait exists and has been tested
 against it.

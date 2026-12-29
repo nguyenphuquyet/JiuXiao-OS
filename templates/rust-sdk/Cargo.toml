@@ -6,9 +6,9 @@ rust-version = "1.85"
 license = "MIT"
 
 [dependencies]
-harmony-sdk = { path = "{{harmony_root}}/sdk/harmony-sdk" }
+jiuxiao-sdk = { path = "{{jiuxiao_root}}/sdk/jiuxiao-sdk" }
 
 # Standalone workspace: generated projects do not need to live inside the
-# Harmony Desktop source checkout.
+# JiuXiao OS source checkout.
 [workspace]
 

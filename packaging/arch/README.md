@@ -1,4 +1,4 @@
-# Arch packaging scaffold (Harmony Desktop itself)
+# Arch packaging scaffold (JiuXiao OS itself)
 
 **Status: unexecuted scaffold.** None of the files in this directory has been
 used to build or install a package. The compositor has never been linked or
@@ -7,7 +7,7 @@ run on Linux, and `makepkg`/`pacman` have not been invoked.
 ## Intended use (not yet validated)
 
 1. Create a source tarball whose top-level directory is
-   `harmony-desktop-$pkgver`, including the workspace, `templates/`, this
+   `jiuxiao-os-$pkgver`, including the workspace, `templates/`, this
    `packaging/` directory, `LICENSE`, `THIRD_PARTY.md`, and `README.md`.
 2. Put it next to the `PKGBUILD` and replace the placeholder `source` name and
    `sha256sums=('SKIP')` with the real checksum.
@@ -24,15 +24,15 @@ run on Linux, and `makepkg`/`pacman` have not been invoked.
   which needs an existing Wayland/X11 session. A standalone session requires
   DRM/KMS, libinput/udev, and a seat/session model.
 - **SDK/templates are not self-contained in an installed package.** Generated
-  Rust templates reference a checkout of `harmony-sdk` (and its workspace
-  metadata) at `HARMONY_ROOT`. The scaffold installs the template files, but
+  Rust templates reference a checkout of `jiuxiao-sdk` (and its workspace
+  metadata) at `JIUXIAO_ROOT`. The scaffold installs the template files, but
   does not establish a supported packaged SDK location. Until that is
   designed (publishable crates, a trimmed runtime workspace, or a separate
-  `harmony-sdk` package), `harmony create` from the installed binary needs
-  `HARMONY_ROOT` to point at a source checkout. `harmony package` is likewise
+  `jiuxiao-sdk` package), `jiuxiao create` from the installed binary needs
+  `JIUXIAO_ROOT` to point at a source checkout. `jiuxiao package` is likewise
   limited to Cargo projects.
 - **CLI packaging is not a dependency-closed SDK package.** Installing the
-  binary alone does not install templates to `<prefix>/share/harmony/templates`
+  binary alone does not install templates to `<prefix>/share/jiuxiao/templates`
   in the way the CLI searches unless the layout above is used.
 - **Checksums/signing/provenance** are not addressed beyond a placeholder.
 - **Systemd user unit** is a draft for a future session service; no service

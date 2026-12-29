@@ -15,7 +15,7 @@ int main(int argc, char *argv[])
     FileBrowser browser;
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("files"), &browser);
-    engine.loadFromModule(QStringLiteral("HarmonyApp"), QStringLiteral("Main"));
+    engine.loadFromModule(QStringLiteral("JiuXiaoApp"), QStringLiteral("Main"));
     if (engine.rootObjects().isEmpty())
         return 1;
     return app.exec();

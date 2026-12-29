@@ -4,7 +4,7 @@
 //! events. It is intentionally console-only: the SDK is a contract, and the
 //! runtime service bridge is still being built.
 
-use harmony_sdk::{
+use jiuxiao_sdk::{
     ensure_api_compatible, AppLifecycle, AppMetadata, LifecycleEvent, Permission, ThemeSnapshot,
     API_LEVEL, SDK_VERSION,
 };
@@ -21,10 +21,10 @@ impl AppLifecycle for HelloApp {
 
 fn main() {
     let metadata = AppMetadata {
-        id: "org.harmony.hello-sdk".into(),
+        id: "org.jiuxiao.hello-sdk".into(),
         name: "Hello SDK".into(),
         version: env!("CARGO_PKG_VERSION").into(),
-        description: "Sample application demonstrating the public Harmony SDK".into(),
+        description: "Sample application demonstrating the public JiuXiao SDK".into(),
         icon: None,
         categories: vec!["Utility".into(), "DeveloperTools".into()],
         permissions: vec![Permission::ClipboardRead],

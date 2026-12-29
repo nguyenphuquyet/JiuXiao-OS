@@ -15,7 +15,7 @@
 ## Remaining differences
 
 - **No media controls:** reference has album art, title/artist, and
-  previous/play-pause/next. Harmony Desktop has no media service; the tile
+  previous/play-pause/next. JiuXiao OS has no media service; the tile
   says “Media — Not available”.
 - **No brightness/volume sliders:** these require real system services. The
   preview has no sliders; a card lists the disconnected services instead.
@@ -41,5 +41,5 @@
 The preview is an offline render with `snapshot.quick.open = true` and
 `dnd = true` on a light palette. Host tests assert that only real actions are
 exposed (`quick_settings_exposes_only_real_actions`). The tiles only toggle
-persisted config flags; actual config persistence is tested in `harmony-core`
+persisted config flags; actual config persistence is tested in `jiuxiao-core`
 and covered by the compositor's shell-action code in type-check only.

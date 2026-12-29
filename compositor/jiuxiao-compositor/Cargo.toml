@@ -1,0 +1,21 @@
+[package]
+name = "jiuxiao-compositor"
+description = "JiuXiao OS's independent Smithay Wayland compositor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bitflags = "2"
+chrono.workspace = true
+jiuxiao-core = { path = "../../crates/jiuxiao-core" }
+jiuxiao-ui = { path = "../../framework/jiuxiao-ui" }
+jiuxiao-runtime = { path = "../../runtime/jiuxiao-runtime" }
+smithay = { version = "=0.7.1", default-features = false, features = ["backend_winit", "wayland_frontend", "desktop"] }
+tiny-skia.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+winit = { version = "0.30", default-features = false }
+xkbcommon = "0.8"

@@ -1,7 +1,7 @@
-# Application runtime (`harmony-runtime`)
+# Application runtime (`jiuxiao-runtime`)
 
-`runtime/harmony-runtime` is the one place that should know how to discover and
-launch applications. It wraps `harmony-core`'s catalog and launch plans with a
+`runtime/jiuxiao-runtime` is the one place that should know how to discover and
+launch applications. It wraps `jiuxiao-core`'s catalog and launch plans with a
 session environment.
 
 ## API
@@ -28,7 +28,7 @@ impl ApplicationRuntime {
 ```
 
 `RuntimeEnvironment::for_compositor(socket_name)` sets the Wayland display and
-desktop name `Harmony`. `Default` reads `WAYLAND_DISPLAY` from the process.
+desktop name `JiuXiao`. `Default` reads `WAYLAND_DISPLAY` from the process.
 `terminal` overrides `$TERMINAL`; otherwise the first available of `foot`,
 `alacritty`, `kitty`, `xterm`, `gnome-terminal` is used for
 `Terminal=true` entries.
@@ -41,14 +41,14 @@ Errors (`RuntimeError`) are: `ApplicationNotFound`, `InvalidEntry`
 
 `build_command` is public for diagnostics/tests. The resulting command:
 
-- uses the parsed `Exec` argv (from `harmony-core`; no shell, no string
+- uses the parsed `Exec` argv (from `jiuxiao-core`; no shell, no string
   re-parsing by the runtime, `%f`/`%u` style field codes resolved to empty or
   supported arguments, `TryExec` checked);
 - for `Terminal=true`, runs a terminal with its understood separator
   (`xterm`/`konsole`: `-e`; `gnome-terminal`/`kgx`: `--`; others: append argv);
 - sets `WAYLAND_DISPLAY` when provided, `XDG_SESSION_TYPE=wayland`,
-  `XDG_CURRENT_DESKTOP=<desktop_name>`, `XDG_SESSION_DESKTOP=harmony`, and
-  `HARMONY_DESKTOP=1`.
+  `XDG_CURRENT_DESKTOP=<desktop_name>`, `XDG_SESSION_DESKTOP=jiuxiao`, and
+  `JIUXIAO_OS=1`.
 
 `launch` spawns and immediately returns the `Child`. The compositor stores
 children and reaps finished ones. Window identity is matched by Wayland
@@ -58,8 +58,8 @@ to equal a window.
 ## How the compositor uses it
 
 `ShellHost` creates `ApplicationRuntime::discover(RuntimeEnvironment::for_compositor(socket))`
-after setting `XDG_CURRENT_DESKTOP=Harmony` (so session filtering sees
-Harmony, not the host desktop). `ShellHost::launch_app` resolves a catalog
+after setting `XDG_CURRENT_DESKTOP=JiuXiao` (so session filtering sees
+JiuXiao, not the host desktop). `ShellHost::launch_app` resolves a catalog
 entry and calls `launch`; failures are logged. The taskbar/launcher use the
 catalog for display and activation.
 
@@ -84,8 +84,8 @@ argv/environment behaviour is covered by 3 host tests using synthetic entries.
 ## Launching from a test or tool
 
 ```rust
-use harmony_runtime::{ApplicationRuntime, RuntimeEnvironment};
-use harmony_core::apps::ApplicationCatalog;
+use jiuxiao_runtime::{ApplicationRuntime, RuntimeEnvironment};
+use jiuxiao_core::apps::ApplicationCatalog;
 
 let runtime = ApplicationRuntime::new(
     ApplicationCatalog::discover(),

@@ -1,124 +1,165 @@
-# Harmony Desktop
+# JiuXiao OS
 
-Harmony Desktop is an independent, open-source desktop environment for Arch
+JiuXiao OS is an independent, open-source desktop environment for Arch
 Linux. It is built from scratch on Wayland with [Smithay](https://github.com/Smithay/smithay)
 and takes visual direction from the design references in
-[`docs/references/`](docs/references/). It is **not** affiliated with Huawei and
-contains no Huawei proprietary code, assets, logos, or fonts.
+[`docs/references/`](docs/references/). It is **not** affiliated with, sponsored
+by, or endorsed by Huawei. The repository contains no Huawei proprietary source
+code. It embeds the unmodified official **HarmonyOS Symbol** variable font
+under the HarmonyOS Sans Fonts License Agreement for its system iconography;
+see [`THIRD_PARTY.md`](THIRD_PARTY.md) and
+[`assets/fonts/LICENSE_HMSymbol.txt`](assets/fonts/LICENSE_HMSymbol.txt).
 
-The project is at an early, honestly-scoped milestone. The developer platform
-(core library, software UI framework, SDK contract, runtime, CLI, templates) is
-implemented and tested on the Windows development host. The compositor is
-implemented against Smithay 0.7.1 and type-checks for
-`x86_64-unknown-linux-gnu`, but it has not yet been linked or run on Linux.
-The real Settings, File Explorer, Browser, and other first-party applications
-do not exist yet.
+The project is an early prototype, not a finished desktop environment. It has
+native Rust/Wayland File Manager and Settings clients, a software-rendered
+shell (taskbar with auto-hide, pinning, drag-to-reorder, context menus and tray
+flyouts including a background-app list;
+launcher with backdrop blur; Task View; window previews; power menu; Control
+Center; calendar; on-screen keyboard and window chrome) and a nested Smithay
+compositor. The interface is available in Vietnamese, English and Chinese, and
+Settings and File Manager follow the chosen language (see
+[Interface languages](docs/I18N.md)). Settings adds nested pages for appearance,
+text size, wallpaper, taskbar, app grid, network details, volume/mute,
+accessibility and restoring defaults. The compositor, File Manager and Settings
+have been built and exercised in an Arch Linux guest VM (VMware Workstation) at
+1280x800. Browser, App Store, System Monitor and the other first-party
+applications do not exist yet.
 
 ## Status at a glance
 
-Updated 2026-12-27. "Host tests" means `cargo test` on the Windows 10
-development machine described in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
+Updated 2026-12-29. "Host tests" means `cargo test` on the Windows development
+host described in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md), with the
+compositor and File Manager excluded from the default members.
 
 | Area | State | Evidence |
 |---|---|---|
-| `harmony-core` config, `.desktop` discovery, launch plans, motion/material tokens, icons | Implemented | 31 host tests |
-| `harmony-ui` software shell scenes, tokens, themes, typography, controls, window policy | Implemented, not a full application toolkit | 25 host tests; four software previews in [`docs/screenshots/`](docs/screenshots/) |
-| `harmony-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
-| `harmony-runtime` discovery and launch environment | Implemented | 3 host tests |
-| `harmony` CLI and six project templates | Implemented | 5 host tests; generated `rust-sdk` project built and ran end to end |
-| `harmony-compositor` nested winit compositor | Type-checked for Linux; **never linked or run** | `cargo check --target x86_64-unknown-linux-gnu -p harmony-compositor` exits 0 with no warnings |
-| Shell taskbar/launcher/Control Center rendering and compositor integration | Implemented in code, unverified at runtime | Linux cross-check only |
-| Arch packaging for generated applications | Staging implemented, `makepkg`/`pacman` not run | `--prepare-only` smoke test |
-| Arch packaging for Harmony Desktop itself | Scaffold only | [`packaging/arch/`](packaging/arch/) |
-| Settings, File Explorer, Browser, App Store, System Monitor, other apps | Not implemented | Only scope notes in [`applications/`](applications/) |
-| XWayland, server-side decorations, blur, shadows, window animations, DRM/KMS, multi-output, system tray services | Not implemented | See [`docs/roadmap`](docs/ROADMAP.md) |
+| `jiuxiao-core` config, `.desktop` discovery, launch plans, motion/material tokens, icons, interface translations | Implemented | 39 host tests |
+| `jiuxiao-ui` software shell scenes, tokens, themes, typography, controls, window chrome, flyouts | Implemented; not a complete application toolkit | 76 host tests; taskbar/window-chrome preview examples |
+| `jiuxiao-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
+| `jiuxiao-runtime` discovery and launch environment | Implemented | 3 host tests |
+| `jiuxiao` CLI and six project templates | Implemented | 5 host tests; generated projects built and ran end to end |
+| `jiuxiao-compositor` nested winit compositor | Runs a nested desktop session in an Arch Linux VM | Taskbar, launcher blur, Task View, window previews, power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; idle redraw fixed (see [Performance](docs/PERFORMANCE.md)) |
+| Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; integrated with the nested compositor | 76 `jiuxiao-ui` host tests; live shell verified in the VM |
+| Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; interface localized; no dedicated end-to-end tests yet |
+| Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark), Language and nested preference pages; volume/mute uses `wpctl` when available |
+| Browser, App Store, System Monitor and other first-party apps | Not implemented | Scope notes only in [`applications/`](applications/) |
+| XWayland, window shadows, window animations, DRM/KMS, multi-output, StatusNotifier tray services | Not implemented | Blur is limited to the launcher and window previews; the tray chevron lists background applications found in `/proc`, not a real tray protocol; see [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
 What has **not** been verified:
 
-- No Linux executable has been linked, installed, or launched from this
-  workspace. Every compositor claim is limited to Linux-target type-checking.
-- Qt 6/QML, CMake, and Rust+Qt templates have never been configured or built;
-  Qt is not installed on the development host.
-- No visual-fidelity percentage is claimed. The preview images are offline
-  software renders compared against photographed reference material; exact
-  pixel matching is neither measured nor achievable without a real display
-  capture at a known scale.
-- No automatic `.desktop` launch from the compositor has been observed at
-  runtime (the launch code is type-checked, the runtime crate is host-tested).
+- The compositor has no standalone DRM/KMS login session; it runs nested inside
+  an existing Wayland compositor (Weston kiosk in the development VM).
+- No real GTK/Qt/Electron/XWayland compatibility matrix has been run.
+- No visual-fidelity percentage is claimed. Pixel measurements inform layout;
+  no automated pixel-similarity gate exists.
+- Interaction coverage is manual: window drag/resize, drag-and-drop with
+  external clients, keyboard shortcuts and multi-window flows do not yet have
+  automated end-to-end tests.
+- Background-application detection in the tray chevron matches process names
+  from `/proc`; it does not provide per-application tray icons or menus.
 
 ## Quick start
 
 ```sh
-# Test the host-side crates (compositor is excluded by default)
+# Test the default host crates (compositor and File Manager are not default members)
 cargo test
 
 # Run the SDK example (standalone workspace)
 cargo run --manifest-path examples/hello-sdk/Cargo.toml
 
 # Regenerate the software shell previews
-cargo run -p harmony-ui --example render_preview -- docs/screenshots
+cargo run -p jiuxiao-ui --example render_preview -- docs/screenshots
+cargo run -p jiuxiao-ui --example taskbar_preview -- taskbar-preview.png
+cargo run -p jiuxiao-ui --example window_chrome_preview -- window-chrome.png
 
 # Developer CLI (build first)
-cargo build -p harmony-cli
-cargo run -p harmony-cli -- templates
-cargo run -p harmony-cli -- create "My App" --template rust-sdk
+cargo build -p jiuxiao-cli
+cargo run -p jiuxiao-cli -- templates
+cargo run -p jiuxiao-cli -- create "My App" --template rust-sdk
 ```
 
-On the Linux target, after installing the dependencies listed in
+On Arch Linux, after installing the dependencies listed in
 [`docs/BUILDING.md`](docs/BUILDING.md):
 
 ```sh
-cargo build --release -p harmony-compositor -p harmony-cli
-harmony-compositor            # nested inside an existing Wayland or X11 session
+cargo build --release -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-cli
+jiuxiao-compositor                 # nested inside an existing Wayland or X11 session
+jiuxiao-file-manager               # native File Manager, e.g. on a Wayland display
+jiuxiao-settings                   # native Settings client, e.g. on a Wayland display
 ```
 
 The compositor is **not** a login session yet. It has no DRM/KMS backend and
 must be started from an existing graphical session.
 
+### VM testing display policy
+
+VM tests must use a visible VM display (for example QEMU `-display gtk` or a
+VMware Workstation window), not `-display none`/`-nographic`, so the desktop
+and its clients can be watched while a run is in progress. See
+[`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md) for the launch and guest display
+setup. Using a visible display is intentional: a successful headless run is not
+enough evidence that the UI is visible or correctly laid out.
+
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| [`crates/harmony-core/`](crates/harmony-core/) | Config schema/migration/atomic save, `.desktop` parsing and discovery, token and icon helpers |
-| [`framework/harmony-ui/`](framework/harmony-ui/) | Software-rasterized UI primitives and shell scenes |
-| [`sdk/harmony-sdk/`](sdk/harmony-sdk/) | Versioned public contract for applications |
-| [`runtime/harmony-runtime/`](runtime/harmony-runtime/) | Application discovery and launch environment |
-| [`compositor/harmony-compositor/`](compositor/harmony-compositor/) | Smithay Wayland compositor (nested winit backend) |
-| [`tools/harmony-cli/`](tools/harmony-cli/) | `harmony` project/build/run/package/diagnose tool |
+| [`crates/jiuxiao-core/`](crates/jiuxiao-core/) | Config schema/migration/atomic save, `.desktop` parsing and discovery, token and icon helpers |
+| [`framework/jiuxiao-ui/`](framework/jiuxiao-ui/) | Software-rasterized UI primitives, window chrome, taskbar/shell rendering and the central symbol catalog |
+| [`sdk/jiuxiao-sdk/`](sdk/jiuxiao-sdk/) | Versioned public contract for applications |
+| [`runtime/jiuxiao-runtime/`](runtime/jiuxiao-runtime/) | Application discovery and launch environment |
+| [`compositor/jiuxiao-compositor/`](compositor/jiuxiao-compositor/) | Smithay Wayland compositor (nested winit backend) |
+| [`applications/file-manager/`](applications/file-manager/) | Native Rust/Smithay/Wayland File Manager |
+| [`applications/settings/`](applications/settings/) | Native Rust/Smithay/Wayland Settings app |
+| [`tools/jiuxiao-cli/`](tools/jiuxiao-cli/) | `jiuxiao` project/build/run/package/diagnose tool |
 | [`templates/`](templates/) | Six project templates |
 | [`examples/hello-sdk/`](examples/hello-sdk/) | Buildable SDK sample |
-| [`applications/`](applications/) | Scope-only placeholders for first-party apps |
-| [`packaging/arch/`](packaging/arch/) | Untested scaffold for packaging Harmony Desktop itself |
+| [`assets/`](assets/) | Bundled fonts, font licenses and first-party application artwork |
+| [`packaging/arch/`](packaging/arch/) | Untested scaffold for packaging JiuXiao OS itself |
 | [`docs/`](docs/) | Environment, architecture, developer, design, and roadmap documents |
 
 ## Documentation
 
-- Project: [Environment](docs/ENVIRONMENT.md) · [Building](docs/BUILDING.md) ·
-  [Testing](docs/TESTING.md) · [Performance](docs/PERFORMANCE.md) ·
-  [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md)
-- Architecture: [Shell integration](docs/architecture/SHELL_INTEGRATION.md) ·
-  [Rendering](docs/architecture/RENDERING.md) · [IPC](docs/architecture/IPC.md) ·
+- Project: [Environment](docs/ENVIRONMENT.md) - [Building](docs/BUILDING.md) -
+  [Testing](docs/TESTING.md) - [Performance](docs/PERFORMANCE.md) -
+  [Architecture](docs/ARCHITECTURE.md) - [Roadmap](docs/ROADMAP.md) -
+  [Interface languages](docs/I18N.md)
+- Architecture: [Shell integration](docs/architecture/SHELL_INTEGRATION.md) -
+  [Rendering](docs/architecture/RENDERING.md) -
   [Window management](docs/architecture/WINDOW_MANAGEMENT.md)
-- Developer platform: [Developer docs](docs/developer/README.md) ·
-  [SDK](docs/developer/SDK.md) · [UI framework](docs/developer/UI_FRAMEWORK.md) ·
-  [App runtime](docs/developer/APP_RUNTIME.md) ·
-  [Packaging](docs/developer/PACKAGING.md) ·
+- Developer platform: [Developer docs](docs/developer/README.md) -
+  [SDK](docs/developer/SDK.md) - [UI framework](docs/developer/UI_FRAMEWORK.md) -
+  [App runtime](docs/developer/APP_RUNTIME.md) -
+  [Packaging](docs/developer/PACKAGING.md) -
   [API compatibility](docs/developer/API_COMPATIBILITY.md)
-- Design: [Reference inventory](docs/design/REFERENCE_INVENTORY.md) ·
+- Design: [Reference inventory](docs/design/REFERENCE_INVENTORY.md) -
   [Comparison reports](docs/design/COMPARISON_REPORTS/README.md)
 
-## Visual references
+## Visual references and artwork
 
-The fourteen supplied references are design inspiration only. They are
-inventoried with dimensions and observed component geometry in
+The supplied references are design inspiration only and are inventoried with
+dimensions and observed component geometry in
 [`docs/design/REFERENCE_INVENTORY.md`](docs/design/REFERENCE_INVENTORY.md).
-The current shell uses Inter (SIL Open Font License, see
-[`assets/fonts/LICENSE-Inter.txt`](assets/fonts/LICENSE-Inter.txt)) as a
-visible substitute for the proprietary system font in the references, and
-draws simple monogram icons when an XDG icon is missing. The software preview
-images are not screenshots of a running desktop.
+The File Manager and shell use these design details:
+
+- 1200 x 804 window geometry, rounded window chrome and a compact left sidebar
+  with 54 px primary row rhythm and 50 px quick-access rhythm.
+- Colored, official HMSymbol category glyphs: filled symbols for the sidebar
+  and outline symbols as amber emblems on yellow quick-access folder tiles.
+- A hand-drawn hollow teal taskbar ring, followed by search. The centered group
+  starts with the supplied Launchpad and Task View artwork, then applications;
+  the tray clusters speaker/WLAN/battery between faint separators.
+
+CJK UI text uses a Noto Sans SC subset (SIL Open Font License). Latin text uses
+Inter (SIL Open Font License); see
+[`assets/fonts/LICENSE-Inter.txt`](assets/fonts/LICENSE-Inter.txt). System,
+navigation, toolbar, taskbar and shell icons use the unmodified official
+`HMSymbolVF.ttf` font. Application buttons additionally use first-party PNG
+artwork in [`assets/icons/apps/`](assets/icons/apps/); see
+[`assets/icons/README.md`](assets/icons/README.md) and
+[`THIRD_PARTY.md`](THIRD_PARTY.md).
 
 ## License
 
 Project code is MIT licensed; see [`LICENSE`](LICENSE) and
-[`THIRD_PARTY.md`](THIRD_PARTY.md) for dependency and font notices.
+[`THIRD_PARTY.md`](THIRD_PARTY.md) for dependency, font and artwork notices.

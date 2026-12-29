@@ -21,7 +21,7 @@
   no matching installed icons; references use colourful app artwork. This is
   the largest visual difference.
 - **Status services:** the reference shows chevron, input indicator, keyboard,
-  Wi-Fi, battery, and an assistant orb. Harmony Desktop has no network, audio,
+  Wi-Fi, battery, and an assistant orb. JiuXiao OS has no network, audio,
   battery, keyboard, or assistant service, so those indicators are
   **deliberately absent** rather than faked.
 - **Grouping:** the preview shows one divider after six pinned apps plus one
@@ -39,7 +39,7 @@
 
 ## Verification status
 
-The previews come from `harmony-ui` tests/sample data. The taskbar is rendered
+The previews come from `jiuxiao-ui` tests/sample data. The taskbar is rendered
 into the compositor as a memory buffer in code, but it has never been shown in
 a Linux compositor. Hit regions are covered by host tests
 (`taskbar_has_search_apps_and_status_hit_regions`,
