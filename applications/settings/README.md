@@ -9,5 +9,7 @@ and About. System controls must use real D-Bus/system services and show
 accurate unavailable states.
 
 Status: first version (`jiuxiao-settings`): About, WLAN, Network, Display, Sound,
-Notifications, Desktop and taskbar, Storage, Power. Run `cargo build -p jiuxiao-settings`.
-
+Notifications, Desktop and taskbar, Storage, Power, Language and General >
+Keyboard (shared IME configuration, macro editor and live fcitx5 test box).
+`jiuxiao-settings --page keyboard` opens the keyboard page directly. Run
+`cargo build -p jiuxiao-settings`.

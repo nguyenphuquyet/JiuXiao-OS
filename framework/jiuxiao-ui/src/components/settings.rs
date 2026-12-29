@@ -6,6 +6,7 @@
 
 use jiuxiao_core::i18n::{current as current_language, tr, trf, Language};
 use jiuxiao_core::config::{JiuXiaoConfig, TaskbarPosition, ThemeMode};
+use jiuxiao_core::ime::{ImeConfig, ImeInputMethod, ImeShortcut, ImeToneStyle};
 use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 
 use crate::window::tokens::{
@@ -29,6 +30,7 @@ const HEADER_HEIGHT: i32 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsPage {
+    General,
     Wlan,
     Network,
     Display,
@@ -44,8 +46,9 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 11] = [
+    pub const ALL: [SettingsPage; 12] = [
         Self::About,
+        Self::General,
         Self::Wlan,
         Self::Network,
         Self::Display,
@@ -61,6 +64,7 @@ impl SettingsPage {
     pub fn title(self) -> &'static str {
         match self {
             Self::About => tr("关于本机"),
+            Self::General => tr("通用设置"),
             Self::Wlan => "WLAN",
             Self::Network => tr("网络"),
             Self::Display => tr("显示和亮度"),
@@ -77,6 +81,7 @@ impl SettingsPage {
     fn badge(self) -> (Symbol, [u8; 3]) {
         match self {
             Self::About => (Symbol::Info, [95, 108, 130]),
+            Self::General => (Symbol::Settings, [95, 108, 130]),
             Self::Wlan => (Symbol::Wifi, [20, 96, 246]),
             Self::Network => (Symbol::Hotspot, [45, 190, 96]),
             Self::Display => (Symbol::SunFill, [45, 190, 96]),
@@ -100,6 +105,7 @@ pub enum SubPage {
     Taskbar,
     AppGrid,
     Reset,
+    Keyboard,
     /// Index into [`SystemInfo::interfaces`].
     Interface(usize),
 }
@@ -113,9 +119,27 @@ impl SubPage {
             Self::Taskbar => tr("任务栏"),
             Self::AppGrid => tr("应用网格"),
             Self::Reset => tr("恢复默认设置"),
+            Self::Keyboard => tr("键盘"),
             Self::Interface(_) => tr("网络详情"),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImeField {
+    #[default]
+    None,
+    Test,
+    MacroFrom,
+    MacroTo,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ImeMacroEditor {
+    pub from: String,
+    pub to: String,
+    /// `Some(index)` when editing an existing row, `None` for a new row.
+    pub index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +163,18 @@ pub enum SettingsAction {
     SetTaskbarPosition(TaskbarPosition),
     ToggleSearch,
     ToggleDoNotDisturb,
+    ToggleImeEnabled,
+    SetImeInputMethod(ImeInputMethod),
+    SetImeToneStyle(ImeToneStyle),
+    ToggleImeAutoRestore,
+    SetImeShortcut(ImeShortcut),
+    ToggleImeShortcuts,
+    DeleteImeMacro(usize),
+    AddImeMacro,
+    EditImeMacro(usize),
+    SaveImeMacro,
+    CancelImeMacro,
+    FocusImeField(ImeField),
     AdjustIconSize(i32),
     AdjustColumns(i32),
     AdjustRows(i32),
@@ -206,6 +242,29 @@ pub fn apply(action: SettingsAction, config: &mut JiuXiaoConfig) -> bool {
     *config != before
 }
 
+/// Apply a shared IME preference. The caller persists the JSON and notifies
+/// the compositor; this function only owns the pure state transition.
+pub fn apply_ime(action: SettingsAction, ime: &mut ImeConfig) -> bool {
+    let before = ime.clone();
+    match action {
+        SettingsAction::ToggleImeEnabled => ime.enabled = !ime.enabled,
+        SettingsAction::SetImeInputMethod(method) => ime.input_method = method,
+        SettingsAction::SetImeToneStyle(style) => ime.tone_style = style,
+        SettingsAction::ToggleImeAutoRestore => {
+            ime.auto_restore_english = !ime.auto_restore_english
+        }
+        SettingsAction::SetImeShortcut(shortcut) => ime.shortcut = shortcut,
+        SettingsAction::ToggleImeShortcuts => ime.shortcuts_enabled = !ime.shortcuts_enabled,
+        SettingsAction::DeleteImeMacro(index) => {
+            if index < ime.macro_table.len() {
+                ime.macro_table.remove(index);
+            }
+        }
+        _ => {}
+    }
+    *ime != before
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkInterface {
     pub name: String,
@@ -253,6 +312,13 @@ pub struct SettingsModel {
     pub page: SettingsPage,
     pub sub: Option<SubPage>,
     pub config: JiuXiaoConfig,
+    pub ime: ImeConfig,
+    pub ime_editor: Option<ImeMacroEditor>,
+    pub ime_focus: ImeField,
+    pub ime_test: String,
+    pub ime_test_cursor: usize,
+    pub ime_macro_cursor: usize,
+    pub ime_preedit: String,
     pub system: SystemInfo,
     /// Content scroll offset in pixels.
     pub scroll: f32,
@@ -276,6 +342,8 @@ pub struct SettingsFrame {
     pub hits: Vec<SettingsHit>,
     /// Largest useful value for [`SettingsModel::scroll`].
     pub max_scroll: f32,
+    /// Window-space rectangle of the focused IME field, for candidate popups.
+    pub text_cursor_rect: Option<(i32, i32, i32, i32)>,
 }
 
 impl SettingsFrame {
@@ -304,6 +372,21 @@ enum Row {
     /// Opens a sub-page: label, current value.
     Link(String, String, SubPage),
     Button(&'static str, SettingsAction),
+    Macro { index: usize, from: String, to: String },
+    TextField {
+        label: &'static str,
+        value: String,
+        placeholder: &'static str,
+        field: ImeField,
+        focused: bool,
+        cursor: usize,
+    },
+    ImeTestBox {
+        text: String,
+        preedit: String,
+        focused: bool,
+        cursor: usize,
+    },
 }
 
 impl Row {
@@ -311,6 +394,9 @@ impl Row {
         match self {
             Self::Choice(..) => 92.0,
             Self::Accents(_) => 92.0,
+            Self::TextField { .. } => 76.0,
+            Self::ImeTestBox { .. } => 112.0,
+            Self::Macro { .. } => 50.0,
             _ => 48.0,
         }
     }
@@ -322,6 +408,13 @@ fn cards(model: &SettingsModel) -> Vec<Vec<Row>> {
     let system = &model.system;
     let unknown = || tr("不可用").to_string();
     match model.page {
+        SettingsPage::General => vec![vec![
+            Row::Link(
+                tr("键盘").into(),
+                model.ime.input_method.label().into(),
+                SubPage::Keyboard,
+            ),
+        ]],
         SettingsPage::About => vec![
             vec![Row::Info(tr("设备名称"), system.device_name.clone())],
             vec![
@@ -442,6 +535,14 @@ fn link(sub: SubPage, value: String) -> Row {
     Row::Link(sub.title().into(), value, sub)
 }
 
+fn split_at_char(text: &str, index: usize) -> (&str, &str) {
+    let byte = text
+        .char_indices()
+        .nth(index)
+        .map_or(text.len(), |(byte, _)| byte);
+    text.split_at(byte)
+}
+
 fn sub_cards(model: &SettingsModel, sub: SubPage) -> Vec<Vec<Row>> {
     use SettingsAction as A;
     let config = &model.config;
@@ -490,6 +591,91 @@ fn sub_cards(model: &SettingsModel, sub: SubPage) -> Vec<Vec<Row>> {
             Row::Note(tr("固定的应用和语言会保留").into()),
             Row::Button(tr("恢复默认设置"), A::ResetDefaults),
         ]],
+        SubPage::Keyboard => {
+            let ime = &model.ime;
+            let method = [ImeInputMethod::Telex, ImeInputMethod::Vni]
+                .map(|method| (method.label(), ime.input_method == method, A::SetImeInputMethod(method)))
+                .to_vec();
+            let tone = [
+                (ImeToneStyle::Modern, tr("现代")),
+                (ImeToneStyle::Traditional, tr("传统")),
+            ]
+            .map(|(style, label)| (label, ime.tone_style == style, A::SetImeToneStyle(style)))
+            .to_vec();
+            let shortcuts = ImeShortcut::ALL
+                .into_iter()
+                .map(|shortcut| {
+                    (
+                        shortcut.label(),
+                        ime.shortcut == shortcut,
+                        A::SetImeShortcut(shortcut),
+                    )
+                })
+                .collect();
+            let mut cards = vec![
+                vec![
+                    Row::Toggle(tr("启用输入法"), ime.enabled, A::ToggleImeEnabled),
+                    Row::Choice(tr("输入方式"), method),
+                ],
+                vec![
+                    Row::Choice(tr("声调样式"), tone),
+                    Row::Toggle(
+                        tr("自动恢复英文"),
+                        ime.auto_restore_english,
+                        A::ToggleImeAutoRestore,
+                    ),
+                    Row::Choice(tr("切换快捷键"), shortcuts),
+                    Row::Toggle(tr("启用缩写替换"), ime.shortcuts_enabled, A::ToggleImeShortcuts),
+                ],
+            ];
+            let mut macros: Vec<Row> = ime
+                .macro_table
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| Row::Macro {
+                    index,
+                    from: entry.from.clone(),
+                    to: entry.to.clone(),
+                })
+                .collect();
+            if macros.is_empty() {
+                macros.push(Row::Note(tr("暂无缩写词").into()));
+            }
+            macros.push(Row::Button(tr("添加缩写词"), A::AddImeMacro));
+            cards.push(macros);
+            if let Some(editor) = &model.ime_editor {
+                cards.push(vec![
+                    Row::TextField {
+                        label: tr("缩写"),
+                        value: editor.from.clone(),
+                        placeholder: "vn",
+                        field: ImeField::MacroFrom,
+                        focused: model.ime_focus == ImeField::MacroFrom,
+                        cursor: model.ime_macro_cursor,
+                    },
+                    Row::TextField {
+                        label: tr("替换为"),
+                        value: editor.to.clone(),
+                        placeholder: "Việt Nam",
+                        field: ImeField::MacroTo,
+                        focused: model.ime_focus == ImeField::MacroTo,
+                        cursor: model.ime_macro_cursor,
+                    },
+                    Row::Button(tr("保存"), A::SaveImeMacro),
+                    Row::Button(tr("取消"), A::CancelImeMacro),
+                ]);
+            }
+            cards.push(vec![
+                Row::ImeTestBox {
+                    text: model.ime_test.clone(),
+                    preedit: model.ime_preedit.clone(),
+                    focused: model.ime_focus == ImeField::Test,
+                    cursor: model.ime_test_cursor,
+                },
+                Row::Note(tr("在此输入文字以测试当前输入法设置").into()),
+            ]);
+            cards
+        }
         SubPage::Interface(index) => vec![match model.system.interfaces.get(index) {
             Some(item) => vec![
                 Row::Info(tr("设备名称"), item.name.clone()),
@@ -547,6 +733,7 @@ struct Canvas<'a> {
     hits: &'a mut Vec<SettingsHit>,
     fonts: &'a Fonts,
     scale: f32,
+    text_cursor_rect: Option<(f32, f32, f32, f32)>,
 }
 
 impl Canvas<'_> {
@@ -659,6 +846,129 @@ impl Canvas<'_> {
                 }
                 self.text(FontWeight::Medium, value, right - 55.0, mid, 14.0, t.text, TextAlign::Center, 48.0);
             }
+            Row::Macro { index, from, to } => {
+                let edit = SettingsAction::EditImeMacro(*index);
+                let delete = SettingsAction::DeleteImeMacro(*index);
+                let summary = format!("{from}  →  {to}");
+                self.text(FontWeight::Medium, &summary, left, mid, 13.0, t.text, TextAlign::Left, w - 190.0);
+                for (label, action, cx, color) in [
+                    (tr("编辑"), edit, right - 86.0, accent),
+                    (tr("删除"), delete, right - 26.0, rgba([229, 72, 77], 255)),
+                ] {
+                    if hover == Some(action) {
+                        self.rect(cx - 26.0, mid - 15.0, 52.0, 30.0, 8.0, t.hover);
+                    }
+                    self.text(FontWeight::Medium, label, cx, mid, 12.5, color, TextAlign::Center, 50.0);
+                    self.hit(cx - 26.0, mid - 15.0, 52.0, 30.0, action);
+                }
+            }
+            Row::TextField { label, value, placeholder, field, focused, cursor } => {
+                self.text(FontWeight::Medium, label, left, y + 19.0, 12.5, t.text, TextAlign::Left, w - 36.0);
+                let (field_y, field_h, field_w) = (y + 32.0, 32.0, w - 36.0);
+                self.rect(left, field_y, field_w, field_h, 10.0, t.control);
+                if *focused {
+                    paint::stroke_rounded_rect(
+                        self.pixmap,
+                        left + 0.75,
+                        field_y + 0.75,
+                        field_w - 1.5,
+                        field_h - 1.5,
+                        9.25,
+                        accent,
+                        1.5,
+                    );
+                    self.text_cursor_rect = Some((left, field_y, field_w, field_h));
+                }
+                let empty = value.is_empty();
+                let display = if empty { *placeholder } else { value.as_str() };
+                self.text(
+                    FontWeight::Regular,
+                    display,
+                    left + 12.0,
+                    field_y + field_h * 0.5,
+                    13.0,
+                    if empty { t.muted } else { t.text },
+                    TextAlign::Left,
+                    field_w - 24.0,
+                );
+                if *focused {
+                    let (before, _) = split_at_char(value, *cursor);
+                    let width = self
+                        .fonts
+                        .measure(FontWeight::Regular, before, 13.0 * self.scale)
+                        .min(field_w - 28.0);
+                    paint::draw_line(
+                        self.pixmap,
+                        left + 12.0 + width,
+                        field_y + 8.0,
+                        left + 12.0 + width,
+                        field_y + field_h - 8.0,
+                        accent,
+                        1.5,
+                    );
+                }
+                self.hit(x, y, w, row.height(), SettingsAction::FocusImeField(*field));
+            }
+            Row::ImeTestBox { text, preedit, focused, cursor } => {
+                self.text(FontWeight::Medium, tr("输入测试"), left, y + 16.0, 12.5, t.text, TextAlign::Left, w - 36.0);
+                let (box_y, box_h, box_w) = (y + 28.0, 72.0, w - 36.0);
+                self.rect(left, box_y, box_w, box_h, 14.0, t.control);
+                if *focused {
+                    paint::stroke_rounded_rect(
+                        self.pixmap,
+                        left + 0.75,
+                        box_y + 0.75,
+                        box_w - 1.5,
+                        box_h - 1.5,
+                        13.25,
+                        accent,
+                        1.5,
+                    );
+                    self.text_cursor_rect = Some((left, box_y, box_w, box_h));
+                }
+                let (before, after) = split_at_char(text, *cursor);
+                let display = format!("{before}{preedit}{after}");
+                if display.is_empty() {
+                    self.text(
+                        FontWeight::Regular,
+                        tr("在这里输入..."),
+                        left + 14.0,
+                        box_y + box_h * 0.5,
+                        13.5,
+                        t.muted,
+                        TextAlign::Left,
+                        box_w - 28.0,
+                    );
+                } else {
+                    self.text(
+                        FontWeight::Regular,
+                        &display,
+                        left + 14.0,
+                        box_y + box_h * 0.5,
+                        15.0,
+                        t.text,
+                        TextAlign::Left,
+                        box_w - 28.0,
+                    );
+                }
+                if *focused {
+                    let cursor_text = format!("{before}{preedit}");
+                    let width = self
+                        .fonts
+                        .measure(FontWeight::Regular, &cursor_text, 15.0 * self.scale)
+                        .min(box_w - 28.0);
+                    paint::draw_line(
+                        self.pixmap,
+                        left + 14.0 + width,
+                        box_y + 18.0,
+                        left + 14.0 + width,
+                        box_y + box_h - 18.0,
+                        accent,
+                        1.6,
+                    );
+                }
+                self.hit(x, y, w, row.height(), SettingsAction::FocusImeField(ImeField::Test));
+            }
         }
     }
 }
@@ -679,7 +989,7 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
     }
 
     let side = SIDEBAR_WIDTH as f32;
-    let mut canvas = Canvas { pixmap: &mut pixmap, hits: &mut hits, fonts, scale };
+    let mut canvas = Canvas { pixmap: &mut pixmap, hits: &mut hits, fonts, scale, text_cursor_rect: None };
     canvas.hit(0.0, 0.0, w, HEADER_HEIGHT as f32, SettingsAction::Drag);
 
     // Sidebar: window label, account card, categories.
@@ -724,8 +1034,9 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
     let card_x = 8.0;
     let card_w = (pane_w as f32 - card_x - 20.0).max(80.0);
     let content_height;
+    let pane_cursor;
     {
-        let mut body = Canvas { pixmap: &mut pane, hits: &mut pane_hits, fonts, scale };
+        let mut body = Canvas { pixmap: &mut pane, hits: &mut pane_hits, fonts, scale, text_cursor_rect: None };
         let mut y = -model.scroll;
         if model.page == SettingsPage::About && model.sub.is_none() {
             hero(&mut body, card_x, y, card_w, dark, accent);
@@ -756,6 +1067,7 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
             y += 32.0;
         }
         content_height = y + model.scroll;
+        pane_cursor = body.text_cursor_rect;
     }
     canvas.pixmap.draw_pixmap(
         SIDEBAR_WIDTH,
@@ -775,6 +1087,18 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
             canvas.hits.push(hit);
         }
     }
+    let text_cursor_rect = pane_cursor.and_then(|(x, y, field_w, field_h)| {
+        let top = y.max(0.0);
+        let bottom = (y + field_h).min(pane_h as f32);
+        (bottom > top).then(|| {
+            (
+                SIDEBAR_WIDTH + x.round() as i32,
+                HEADER_HEIGHT + top.round() as i32,
+                field_w.round() as i32,
+                (bottom - top).round() as i32,
+            )
+        })
+    });
 
     let mut title_x = side + 26.0;
     if model.sub.is_some() {
@@ -817,7 +1141,7 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
     }
 
     let max_scroll = (content_height - pane_h as f32).max(0.0);
-    Some(SettingsFrame { pixmap, hits, max_scroll })
+    Some(SettingsFrame { pixmap, hits, max_scroll, text_cursor_rect })
 }
 
 /// Soft gradient banner with the product name.
@@ -900,6 +1224,71 @@ mod tests {
         assert!(apply(SettingsAction::ResetDefaults, &mut config));
         assert!(!config.taskbar.auto_hide);
         assert_eq!(config.taskbar.pinned.len(), 1);
+    }
+
+    #[test]
+    fn general_page_links_to_the_keyboard_subpage() {
+        let fonts = Fonts::new();
+        let frame = render(&model(SettingsPage::General), 960, 640, &fonts).unwrap();
+        assert!(frame.hits.iter().any(|hit| hit.action == SettingsAction::Open(SubPage::Keyboard)));
+    }
+
+    #[test]
+    fn ime_actions_update_the_shared_preferences() {
+        let mut ime = ImeConfig::default();
+        assert!(apply_ime(SettingsAction::ToggleImeEnabled, &mut ime));
+        assert!(ime.enabled);
+        assert!(apply_ime(SettingsAction::SetImeInputMethod(ImeInputMethod::Vni), &mut ime));
+        assert_eq!(ime.input_method, ImeInputMethod::Vni);
+        assert!(apply_ime(SettingsAction::SetImeToneStyle(ImeToneStyle::Traditional), &mut ime));
+        assert!(apply_ime(SettingsAction::ToggleImeAutoRestore, &mut ime));
+        assert!(!ime.auto_restore_english);
+        assert!(apply_ime(SettingsAction::SetImeShortcut(ImeShortcut::AltZ), &mut ime));
+        assert_eq!(ime.shortcut, ImeShortcut::AltZ);
+        assert!(apply_ime(SettingsAction::ToggleImeShortcuts, &mut ime));
+        assert!(!ime.shortcuts_enabled);
+        ime.macro_table.push(jiuxiao_core::ime::ImeMacro {
+            from: "vn".into(),
+            to: "Việt Nam".into(),
+        });
+        assert!(apply_ime(SettingsAction::DeleteImeMacro(0), &mut ime));
+        assert!(ime.macro_table.is_empty());
+        ime.validate().unwrap();
+    }
+
+    #[test]
+    fn keyboard_page_renders_controls_macro_editor_and_test_box() {
+        let fonts = Fonts::new();
+        let mut m = model(SettingsPage::General);
+        m.sub = Some(SubPage::Keyboard);
+        m.ime.enabled = true;
+        m.ime.macro_table.push(jiuxiao_core::ime::ImeMacro {
+            from: "vn".into(),
+            to: "Việt Nam".into(),
+        });
+        m.ime_editor = Some(ImeMacroEditor {
+            from: "vn".into(),
+            to: "Việt Nam".into(),
+            index: Some(0),
+        });
+        m.ime_focus = ImeField::MacroFrom;
+        m.ime_test = "Tiếng Việt".into();
+        let frame = render(&m, 960, 1200, &fonts).unwrap();
+        let has = |action| frame.hits.iter().any(|hit| hit.action == action);
+        assert!(has(SettingsAction::ToggleImeEnabled));
+        assert!(has(SettingsAction::SetImeInputMethod(ImeInputMethod::Vni)));
+        assert!(has(SettingsAction::SetImeToneStyle(ImeToneStyle::Traditional)));
+        assert!(has(SettingsAction::ToggleImeAutoRestore));
+        assert!(has(SettingsAction::SetImeShortcut(ImeShortcut::SuperSpace)));
+        assert!(has(SettingsAction::ToggleImeShortcuts));
+        assert!(has(SettingsAction::AddImeMacro));
+        assert!(has(SettingsAction::EditImeMacro(0)));
+        assert!(has(SettingsAction::DeleteImeMacro(0)));
+        assert!(has(SettingsAction::SaveImeMacro));
+        assert!(has(SettingsAction::CancelImeMacro));
+        assert!(has(SettingsAction::FocusImeField(ImeField::Test)));
+        assert!(has(SettingsAction::FocusImeField(ImeField::MacroFrom)));
+        assert!(frame.text_cursor_rect.is_some());
     }
 
     #[test]

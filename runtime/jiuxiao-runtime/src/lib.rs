@@ -198,6 +198,15 @@ impl ApplicationRuntime {
         let program = command.get_program().to_string_lossy().into_owned();
         command.spawn().map_err(|source| RuntimeError::Spawn { program, source })
     }
+
+    /// Spawn an application with extra arguments appended to its desktop
+    /// entry command. Used to open Settings on a specific page.
+    pub fn launch_with_args(&self, id: &str, args: &[&str]) -> Result<Child, RuntimeError> {
+        let mut command = self.build_command(id)?;
+        command.args(args);
+        let program = command.get_program().to_string_lossy().into_owned();
+        command.spawn().map_err(|source| RuntimeError::Spawn { program, source })
+    }
 }
 
 #[cfg(test)]
@@ -294,4 +303,3 @@ mod tests {
         }
     }
 }
-

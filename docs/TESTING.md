@@ -9,12 +9,12 @@ JiuXiao OS 1.1.1.
 
 | Crate | Tests | Result | Log |
 |---|---:|---|---|
-| `jiuxiao-core` | 40 | passed | [`test-reports/2026-12-29-jiuxiao-1.1.1-host-tests.log`](test-reports/2026-12-29-jiuxiao-1.1.1-host-tests.log) |
-| `jiuxiao-ui` | 76 | passed | same |
+| `jiuxiao-core` | 46 | passed | [`test-reports/2026-12-29-jiuxiao-1.1.1-host-tests.log`](test-reports/2026-12-29-jiuxiao-1.1.1-host-tests.log) |
+| `jiuxiao-ui` | 79 | passed | same |
 | `jiuxiao-sdk` | 6 | passed | same |
 | `jiuxiao-runtime` | 3 | passed | same |
 | `jiuxiao-cli` | 5 | passed | same |
-| **Total** | **130** | **130 passed, 0 failed** | |
+| **Total** | **139** | **139 passed, 0 failed** | |
 
 Run the default workspace members with:
 
@@ -57,7 +57,10 @@ What the host tests cover:
   labels.
 - Settings: nested subpages and back navigation, scroll clipping at a 420 px
   window height, restore-defaults preserving pinned apps and language, titlebar
-  hit regions, and language selection.
+  hit regions, language selection, the **Bàn phím** subpage layout, IME
+  toggles, shortcut selection, macro validation and legacy fcitx5 import.
+- Shared IME configuration: defaults, JSON round-trip, validation, atomic save,
+  legacy fcitx5 profile/macro import, and the pure `apply_ime` action reducer.
 - SDK metadata, permissions, API-level rejection, request validation, and
   `UnavailableIntegration` returning errors instead of fake success.
 - Runtime argv construction, `WAYLAND_DISPLAY`/`XDG_*` environment, terminal
@@ -116,6 +119,15 @@ Evidence collected on 2026-12-29:
   typing works interactively in `foot`. IBus was not live-tested. An automated
   `wtype` probe typed `tieengs vieetj` literally through the virtual-keyboard
   protocol, so it was not used as evidence of composition.
+- **IME settings (1.1.1).** The shared `~/.config/harmony-desktop/ime.json`
+  was imported from the existing fcitx5 configuration. `jiuxiao-settings
+  --page keyboard` opened **Cài đặt chung > Bàn phím** with Vietnamese labels.
+  Clicking **Bật bộ gõ** changed `enabled` to `false`, switched the taskbar
+  badge to `EN` and `fcitx5-remote -n` reported `keyboard-us`; clicking again
+  restored `enabled=true`, the `VI` badge and `unikey`. The compositor log
+  showed the Settings window launched with `--page keyboard`. The macro table
+  was rendered in the design preview and covered by unit tests; typing in the
+  live test field was not captured in this run.
 - **Duplicate File Manager entry (1.1.1).** The VM still had the earlier
   Harmony `~/.local/share/applications/org.harmony.files.desktop` entry
   (`Exec=harmony-file-manager`) alongside JiuXiao's built-in

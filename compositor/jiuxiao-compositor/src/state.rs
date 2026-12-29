@@ -5,9 +5,10 @@ use std::{
     ffi::OsString,
     process::{Child, Command},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
+use jiuxiao_core::ime::{self, ImeConfig, ImeInputMethod};
 use smithay::{
     backend::renderer::damage::OutputDamageTracker,
     desktop::{
@@ -80,6 +81,66 @@ pub struct WindowPreviewRuntime {
     pub suppressed_app: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ImeFileStamp {
+    exists: bool,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn ime_file_stamp() -> ImeFileStamp {
+    match std::fs::metadata(ime::config_path()) {
+        Ok(metadata) => ImeFileStamp {
+            exists: true,
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+        },
+        Err(_) => ImeFileStamp::default(),
+    }
+}
+
+#[cfg(unix)]
+fn init_ime_socket(event_loop: &mut EventLoop<CalloopData>) {
+    use std::os::unix::net::UnixDatagram;
+
+    let path = ime::socket_path();
+    let _ = std::fs::remove_file(&path);
+    match UnixDatagram::bind(&path) {
+        Ok(socket) => {
+            if let Err(error) = socket.set_nonblocking(true) {
+                warn!(%error, "could not make the IME socket non-blocking");
+                return;
+            }
+            if let Err(error) = event_loop.handle().insert_source(
+                Generic::new(socket, Interest::READ, Mode::Level),
+                |_, socket, data| {
+                    let mut buffer = [0u8; 64];
+                    loop {
+                        match socket.recv(&mut buffer) {
+                            Ok(_) => {
+                                if data.state.reload_ime_config(true) {
+                                    if let Some(backend) = data.backend.as_ref() {
+                                        backend.window().request_redraw();
+                                    }
+                                }
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(_) => break,
+                        }
+                    }
+                    Ok(PostAction::Continue)
+                },
+            ) {
+                warn!(%error, "could not register the IME notification socket");
+            }
+        }
+        Err(error) => warn!(%error, "could not bind the IME notification socket"),
+    }
+}
+
+#[cfg(not(unix))]
+fn init_ime_socket(_event_loop: &mut EventLoop<CalloopData>) {}
+
 pub struct JiuXiaoState {
     pub start_time: Instant,
     pub socket_name: OsString,
@@ -149,6 +210,12 @@ pub struct JiuXiaoState {
     pub last_titlebar_press: Option<(WlSurface, Instant)>,
     pub window_preview: WindowPreviewRuntime,
     pub last_vietnamese: jiuxiao_ui::InputLayout,
+    pub ime_config: ImeConfig,
+    ime_stamp: Option<ImeFileStamp>,
+    /// Super is held while the configured shortcut is Super+Space, so the
+    /// launcher waits for the key release instead of stealing the chord.
+    pub super_pending: bool,
+    pub super_chord_used: bool,
     pub task_view_open: bool,
     /// Cached scene, built by the renderer while Task View is open.
     pub task_view: Option<crate::task_view::TaskView>,
@@ -187,7 +254,22 @@ impl JiuXiaoState {
         // Discover entries for the JiuXiao session, not for the host desktop
         // that happens to be running the nested compositor.
         std::env::set_var("XDG_CURRENT_DESKTOP", "JiuXiao");
-        let shell = ShellHost::new(socket_name.clone());
+        let ime_config = match ime::load_or_import_fcitx(&ime::config_path()) {
+            Ok(config) => config,
+            Err(error) => {
+                warn!(%error, "could not load the shared IME configuration");
+                ImeConfig::default()
+            }
+        };
+        let mut shell = ShellHost::new(socket_name.clone());
+        let layout = crate::ime::layout_for(&ime_config);
+        shell.snapshot.input_layout = layout;
+        let last_vietnamese = if layout == jiuxiao_ui::InputLayout::English {
+            jiuxiao_ui::InputLayout::Telex
+        } else {
+            layout
+        };
+        init_ime_socket(event_loop);
 
         Self {
             start_time: Instant::now(),
@@ -229,7 +311,11 @@ impl JiuXiaoState {
             titlebar_hover: None,
             last_titlebar_press: None,
             window_preview: WindowPreviewRuntime::default(),
-            last_vietnamese: jiuxiao_ui::InputLayout::Telex,
+            last_vietnamese,
+            ime_config,
+            ime_stamp: Some(ime_file_stamp()),
+            super_pending: false,
+            super_chord_used: false,
             task_view_open: false,
             task_view: None,
         }
@@ -721,6 +807,37 @@ impl JiuXiaoState {
         }
     }
 
+    fn launch_tool_with_args(
+        &mut self,
+        ids: &[&str],
+        fallback: &str,
+        args: &[&str],
+    ) -> bool {
+        for id in ids {
+            if self.shell.runtime.catalog().get(id).is_some() {
+                match self.shell.runtime.launch_with_args(id, args) {
+                    Ok(child) => {
+                        info!(%id, ?args, pid = child.id(), "launched application with arguments");
+                        self.children.push(child);
+                        return true;
+                    }
+                    Err(error) => warn!(%id, %error, "application launch failed"),
+                }
+            }
+        }
+        match Command::new(fallback).args(args).spawn() {
+            Ok(child) => {
+                info!(program = fallback, ?args, pid = child.id(), "started system tool");
+                self.children.push(child);
+                true
+            }
+            Err(error) => {
+                warn!(program = fallback, %error, "system tool is unavailable");
+                false
+            }
+        }
+    }
+
     fn launch_terminal_tool(&mut self, command: &str) -> bool {
         for (terminal, args) in [
             ("foot", vec!["-e", command]),
@@ -830,12 +947,45 @@ impl JiuXiaoState {
             self.last_vietnamese = current;
             jiuxiao_ui::InputLayout::English
         };
-        self.set_input_layout(next);
+        self.select_input_layout(next);
+    }
+
+    /// User-initiated switch from the taskbar or the configured shortcut.
+    /// This updates the shared JSON so Settings and the compositor agree.
+    pub fn select_input_layout(&mut self, layout: jiuxiao_ui::InputLayout) {
+        let (enabled, method) = match layout {
+            jiuxiao_ui::InputLayout::English => (false, self.ime_config.input_method),
+            jiuxiao_ui::InputLayout::Telex => (true, ImeInputMethod::Telex),
+            jiuxiao_ui::InputLayout::Vni => (true, ImeInputMethod::Vni),
+        };
+        if self.ime_config.enabled != enabled
+            || (enabled && self.ime_config.input_method != method)
+        {
+            self.ime_config.enabled = enabled;
+            if enabled {
+                self.ime_config.input_method = method;
+            }
+            self.persist_ime_config();
+        }
+        if layout != jiuxiao_ui::InputLayout::English {
+            self.last_vietnamese = layout;
+        }
+        self.set_input_layout(layout);
+    }
+
+    pub fn ime_shortcut_pressed(
+        &self,
+        ctrl: bool,
+        logo: bool,
+        alt: bool,
+        keysym: u32,
+    ) -> bool {
+        crate::ime::shortcut_matches(self.ime_config.shortcut, ctrl, logo, alt, keysym)
     }
 
     pub fn set_input_layout(&mut self, layout: jiuxiao_ui::InputLayout) {
         // With an IME the daemon composes text, over an unchanged US layout.
-        if crate::ime::switch_engine(layout) {
+        if crate::ime::switch_engine(layout, self.ime_config.clone()) {
             self.shell.snapshot.input_layout = layout;
             self.shell.invalidate();
             return;
@@ -853,6 +1003,45 @@ impl JiuXiaoState {
                 self.shell.invalidate();
             }
             Err(error) => warn!(?error, layout = layout.xkb(), "could not switch keyboard layout"),
+        }
+    }
+
+    fn persist_ime_config(&mut self) {
+        if let Err(error) = ime::save_atomic(&ime::config_path(), &self.ime_config) {
+            warn!(%error, "could not save the shared IME configuration");
+            return;
+        }
+        self.ime_stamp = Some(ime_file_stamp());
+        ime::notify_changed();
+    }
+
+    fn apply_ime_config(&mut self, config: ImeConfig) {
+        self.ime_config = config;
+        let layout = crate::ime::layout_for(&self.ime_config);
+        if layout != jiuxiao_ui::InputLayout::English {
+            self.last_vietnamese = layout;
+        }
+        self.set_input_layout(layout);
+    }
+
+    /// Reload the shared file. `force` is used by the socket notification;
+    /// normal event-loop ticks still skip work when metadata is unchanged.
+    pub fn reload_ime_config(&mut self, force: bool) -> bool {
+        let stamp = ime_file_stamp();
+        if !force && self.ime_stamp.as_ref() == Some(&stamp) {
+            return false;
+        }
+        self.ime_stamp = Some(stamp);
+        match ime::load(&ime::config_path()) {
+            Ok(config) if config != self.ime_config => {
+                self.apply_ime_config(config);
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                warn!(%error, "could not reload the shared IME configuration");
+                false
+            }
         }
     }
 
@@ -1307,7 +1496,13 @@ impl JiuXiaoState {
             ShellAction::OpenTrayIme => self.toggle_input_language(),
             ShellAction::OpenImeSettings => {
                 self.shell.close_overlays();
-                self.launch_tool(&[], "fcitx5-configtool");
+                if !self.launch_tool_with_args(
+                    &["org.jiuxiao.settings.desktop"],
+                    "jiuxiao-settings",
+                    &["--page", "keyboard"],
+                ) {
+                    self.launch_tool(&[], "fcitx5-configtool");
+                }
             }
             ShellAction::OpenTrayKeyboard => self.shell.toggle_flyout(Flyout::Keyboard),
             ShellAction::OpenTrayClock => self.shell.toggle_flyout(Flyout::Calendar(0)),
@@ -1349,7 +1544,7 @@ impl JiuXiaoState {
             }
             ShellAction::SelectInputLayout(layout) => {
                 self.shell.close_overlays();
-                self.set_input_layout(layout);
+                self.select_input_layout(layout);
             }
             ShellAction::CalendarMonth(delta) => {
                 if let Some(Flyout::Calendar(offset)) = self.shell.snapshot.flyout {

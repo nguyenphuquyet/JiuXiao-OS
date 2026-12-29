@@ -7,6 +7,7 @@
 pub mod apps;
 pub mod config;
 pub mod i18n;
+pub mod ime;
 pub mod material;
 pub mod motion;
 pub mod theme;

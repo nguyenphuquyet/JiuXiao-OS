@@ -20,9 +20,11 @@ compositor. The interface is available in Vietnamese, English and Chinese, and
 Settings and File Manager follow the chosen language (see
 [Interface languages](docs/I18N.md)). Settings adds nested pages for appearance,
 text size, wallpaper, taskbar, app grid, network details, volume/mute,
-accessibility and restoring defaults. Input-method support targets fcitx5 and
-IBus, with Telex/VNI switching from the taskbar and candidate popups (see
-[Input methods](docs/IME.md)). The compositor, File Manager and Settings
+accessibility and restoring defaults. **Cài đặt chung > Bàn phím** manages the
+shared input-method configuration (typing method, tone style, English
+auto-restore, shortcut and the macro table); input-method support targets
+fcitx5 and IBus, with Telex/VNI switching from the taskbar and candidate
+popups (see [Input methods](docs/IME.md)). The compositor, File Manager and Settings
 have been built and exercised in an Arch Linux guest VM (VMware Workstation) at
 1280x800. Browser, App Store, System Monitor and the other first-party
 applications do not exist yet.
@@ -35,15 +37,15 @@ compositor and File Manager excluded from the default members.
 
 | Area | State | Evidence |
 |---|---|---|
-| `jiuxiao-core` config, `.desktop` discovery (including user `Hidden=true` overrides), launch plans, motion/material tokens, icons, interface translations | Implemented | 40 host tests |
-| `jiuxiao-ui` software shell scenes, tokens, themes, typography, controls, window chrome, flyouts | Implemented; not a complete application toolkit | 76 host tests; taskbar/window-chrome preview examples |
+| `jiuxiao-core` config, `.desktop` discovery (including user `Hidden=true` overrides), launch plans, motion/material tokens, icons, interface translations, shared IME configuration | Implemented | 46 host tests |
+| `jiuxiao-ui` software shell scenes, tokens, themes, typography, controls, window chrome, flyouts | Implemented; not a complete application toolkit | 79 host tests; taskbar/window-chrome preview examples |
 | `jiuxiao-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
 | `jiuxiao-runtime` discovery and launch environment | Implemented | 3 host tests |
 | `jiuxiao` CLI and six project templates | Implemented | 5 host tests; generated projects built and ran end to end |
 | `jiuxiao-compositor` nested winit compositor | Runs a nested desktop session in an Arch Linux VM | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); idle redraw fixed (see [Performance](docs/PERFORMANCE.md)) |
-| Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; integrated with the nested compositor | 76 `jiuxiao-ui` host tests; live shell verified in the VM |
+| Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; integrated with the nested compositor | 79 `jiuxiao-ui` host tests; live shell verified in the VM |
 | Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; interface localized; no dedicated end-to-end tests yet |
-| Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark), Language and nested preference pages; volume/mute uses `wpctl` when available |
+| Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark), Language, **Cài đặt chung > Bàn phím** (shared IME settings, macros and live fcitx5 test box) and nested preference pages; volume/mute uses `wpctl` when available |
 | Browser, App Store, System Monitor and other first-party apps | Not implemented | Scope notes only in [`applications/`](applications/) |
 | XWayland, window shadows, window animations, DRM/KMS, multi-output, StatusNotifier tray services | Not implemented | Blur is limited to the launcher and window previews; the tray chevron lists background applications found in `/proc`, not a real tray protocol; see [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
@@ -61,7 +63,10 @@ What has **not** been verified:
   from `/proc`; it does not provide per-application tray icons or menus.
 - Input methods were verified with fcitx5 + Unikey in the VM. IBus, other
   engines, and text-input compatibility outside the tested terminal are not
-  verified.
+  verified. IBus receives only engine switching; tone style, auto-restore,
+  macros and the shortcut are synchronised to fcitx5 only. The Settings toggle
+  changed the shared file, taskbar badge and fcitx5 engine live; typing in the
+  Settings test box and each configured shortcut were not separately recorded.
 
 ## Quick start
 

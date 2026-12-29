@@ -435,10 +435,7 @@ impl JiuXiaoState {
                 self.show_desktop();
             }
             // Space
-            57 => {
-                self.shell.close_overlays();
-                self.toggle_input_language();
-            }
+            57 => return false,
             _ => return false,
         }
         true
@@ -475,15 +472,55 @@ impl JiuXiaoState {
                     return FilterResult::Intercept(());
                 }
 
-                if pressed && modifiers.ctrl && keysym.raw() == xkb::KEY_space {
+                if keysym.raw() == xkb::KEY_Super_L || keysym.raw() == xkb::KEY_Super_R {
+                    if pressed {
+                        if state.ime_config.shortcut.uses_super() {
+                            state.super_pending = true;
+                            state.super_chord_used = false;
+                            return FilterResult::Intercept(());
+                        }
+                        if !state.shell.any_overlay_open() {
+                            state.shell.open_launcher();
+                        }
+                    } else if state.super_pending {
+                        let open = !state.super_chord_used;
+                        state.super_pending = false;
+                        state.super_chord_used = false;
+                        if open && !state.shell.any_overlay_open() {
+                            state.shell.open_launcher();
+                        }
+                    }
+                    return FilterResult::Intercept(());
+                }
+
+                if pressed
+                    && state.ime_shortcut_pressed(
+                        modifiers.ctrl,
+                        modifiers.logo,
+                        modifiers.alt,
+                        keysym.raw(),
+                    )
+                {
                     state.toggle_input_language();
+                    if modifiers.logo {
+                        state.super_chord_used = true;
+                    }
                     return FilterResult::Intercept(());
                 }
 
                 // Pressing Super opens the launcher, so these chords arrive
                 // while it is showing.
                 if pressed && modifiers.logo && state.super_shortcut(handle.raw_code().raw()) {
+                    state.super_chord_used = true;
                     return FilterResult::Intercept(());
+                }
+
+                // With Super+Space selected, Super waits for its release. A
+                // different chord opens the launcher and keeps that key as
+                // launcher input, matching the usual Super+letter behaviour.
+                if pressed && modifiers.logo && state.super_pending {
+                    state.super_chord_used = true;
+                    state.shell.open_launcher();
                 }
 
                 if state.shell.snapshot.launcher.open {
@@ -534,12 +571,6 @@ impl JiuXiaoState {
                 // Compositor shortcuts. These are intercepted before clients
                 // can see them; releases of the same keys are also withheld
                 // while their action is active.
-                if keysym.raw() == xkb::KEY_Super_L || keysym.raw() == xkb::KEY_Super_R {
-                    if pressed && !state.shell.any_overlay_open() {
-                        state.shell.open_launcher();
-                    }
-                    return FilterResult::Intercept(());
-                }
                 if pressed && modifiers.alt && keysym.raw() == xkb::KEY_F4 {
                     if let Some(window) = state.focused.clone() {
                         if let Some(toplevel) = window.toplevel() {

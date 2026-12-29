@@ -220,7 +220,7 @@ fn menu_items(snapshot: &ShellSnapshot, flyout: &Flyout) -> (String, Vec<Item>) 
                     let symbol = if *layout == snapshot.input_layout { Symbol::Check } else { Symbol::Keyboard };
                     item(symbol, layout.label(), ShellAction::SelectInputLayout(*layout))
                 })
-                .chain([item(Symbol::Settings, tr("输入法设置"), ShellAction::OpenImeSettings)])
+                .chain([item(Symbol::Settings, tr("输入法设置..."), ShellAction::OpenImeSettings)])
                 .collect(),
         ),
         Flyout::Calendar(_) | Flyout::Keyboard => (String::new(), Vec::new()),

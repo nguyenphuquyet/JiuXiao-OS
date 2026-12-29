@@ -131,6 +131,7 @@ pub fn init_winit(
         |_deadline, _metadata: &mut (), data: &mut CalloopData| {
             let mut changed = data.state.shell.refresh_clock();
             changed |= data.state.shell.reload_config_if_changed();
+            changed |= data.state.reload_ime_config(false);
             if data.state.window_preview.hide_at.is_some() {
                 let was_open = data.state.shell.snapshot.preview.open;
                 data.state.tick_window_preview();

@@ -3,6 +3,7 @@
 
 use std::process::{Command, Stdio};
 
+use jiuxiao_core::ime::{ImeConfig, ImeInputMethod, ImeShortcut};
 use jiuxiao_ui::InputLayout;
 use smithay::{
     delegate_input_method_manager, delegate_text_input_manager, delegate_virtual_keyboard_manager,
@@ -14,6 +15,9 @@ use smithay::{
 use tracing::warn;
 
 use crate::state::JiuXiaoState;
+
+const KEY_SPACE: u32 = 0x0020;
+const KEY_Z: u32 = 0x007a;
 
 fn installed(program: &str) -> bool {
     std::env::var_os("PATH")
@@ -34,6 +38,33 @@ pub fn set_environment() {
     std::env::set_var("XMODIFIERS", format!("@im={module}"));
 }
 
+/// Translate the shared preference into the taskbar's three-state indicator.
+pub fn layout_for(config: &ImeConfig) -> InputLayout {
+    if !config.enabled {
+        InputLayout::English
+    } else {
+        match config.input_method {
+            ImeInputMethod::Telex => InputLayout::Telex,
+            ImeInputMethod::Vni => InputLayout::Vni,
+        }
+    }
+}
+
+/// Match a configured chord against the modifiers reported by the keyboard.
+pub fn shortcut_matches(
+    shortcut: ImeShortcut,
+    ctrl: bool,
+    logo: bool,
+    alt: bool,
+    keysym: u32,
+) -> bool {
+    match shortcut {
+        ImeShortcut::CtrlSpace => ctrl && !logo && !alt && keysym == KEY_SPACE,
+        ImeShortcut::SuperSpace => logo && !ctrl && !alt && keysym == KEY_SPACE,
+        ImeShortcut::AltZ => alt && !ctrl && !logo && keysym == KEY_Z,
+    }
+}
+
 impl JiuXiaoState {
     pub fn start_input_method(&mut self) {
         let (program, args): (&str, &[&str]) = if installed("fcitx5") {
@@ -45,7 +76,7 @@ impl JiuXiaoState {
             return;
         };
         if program == "fcitx5" {
-            if let Err(error) = prepare_fcitx() {
+            if let Err(error) = write_fcitx_config(&self.ime_config) {
                 warn!(%error, "could not prepare the fcitx5 configuration");
             }
         }
@@ -58,6 +89,9 @@ impl JiuXiaoState {
             Ok(child) => self.children.push(child),
             Err(error) => warn!(%error, program, "could not start the input method"),
         }
+        // fcitx5 can take several seconds to publish its remote interface.
+        // Reconcile the engine with the shared preference once it is ready.
+        switch_engine(layout_for(&self.ime_config), self.ime_config.clone());
     }
 
     /// Put an IME popup under the text cursor, kept on screen.
@@ -127,7 +161,7 @@ delegate_virtual_keyboard_manager!(JiuXiaoState);
 /// Ask the daemon to switch. Runs off the compositor thread because fcitx5 is
 /// also our Wayland client and waiting on it here could deadlock. Returns
 /// whether a daemon tool exists.
-pub fn switch_engine(layout: InputLayout) -> bool {
+pub fn switch_engine(layout: InputLayout, config: ImeConfig) -> bool {
     let fcitx = installed("fcitx5-remote");
     if !fcitx && !installed("ibus") {
         return false;
@@ -142,18 +176,32 @@ pub fn switch_engine(layout: InputLayout) -> bool {
         if !fcitx {
             return run("ibus", &["engine", if vietnamese { "Unikey" } else { "xkb:us::eng" }]);
         }
-        if vietnamese {
-            match set_unikey_method(if layout == InputLayout::Vni { "VNI" } else { "Telex" }) {
-                Ok(()) => run("fcitx5-remote", &["-r"]),
-                Err(error) => warn!(%error, "could not save the Unikey typing method"),
+        let mut ready = false;
+        for _ in 0..200 {
+            if Command::new("fcitx5-remote")
+                .arg("-n")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+            {
+                ready = true;
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        if !ready {
+            warn!("fcitx5 did not become ready; the configured input method was not selected");
+        }
+        if let Err(error) = write_fcitx_config(&config) {
+            warn!(%error, "could not save the fcitx5 input-method options");
+        }
+        run("fcitx5-remote", &["-r"]);
         run("fcitx5-remote", &["-s", if vietnamese { "unikey" } else { "keyboard-us" }]);
     });
     true
 }
 
-/// Change only the typing method, keeping the other Unikey options.
 fn fcitx_dir() -> std::io::Result<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
@@ -164,21 +212,47 @@ fn fcitx_dir() -> std::io::Result<std::path::PathBuf> {
     Ok(dir)
 }
 
-/// The taskbar switch is global, so fcitx5 must share its state between
-/// windows. A new user also gets English and Unikey in the input list.
-fn prepare_fcitx() -> std::io::Result<()> {
+fn bool_text(value: bool) -> &'static str {
+    if value {
+        "True"
+    } else {
+        "False"
+    }
+}
+
+fn replace_setting(lines: &mut Vec<String>, key: &str, value: &str) {
+    let prefix = format!("{key}=");
+    if let Some(line) = lines.iter_mut().find(|line| line.starts_with(&prefix)) {
+        *line = format!("{key}={value}");
+    } else {
+        lines.push(format!("{key}={value}"));
+    }
+}
+
+/// fcitx5 must share input state between windows; a new user also gets
+/// English and Unikey in the input list.
+fn write_fcitx_config(config: &ImeConfig) -> std::io::Result<()> {
     let dir = fcitx_dir()?;
     let profile = dir.join("profile");
+    let default_im = if config.enabled { "unikey" } else { "keyboard-us" };
     if !profile.exists() {
         std::fs::write(
             profile,
-            "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=unikey\n\n\
+            format!(
+                "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM={default_im}\n\n\
              [Groups/0/Items/0]\nName=keyboard-us\n\n[Groups/0/Items/1]\nName=unikey\n\n\
-             [GroupOrder]\n0=Default\n",
+             [GroupOrder]\n0=Default\n"
+            ),
         )?;
+    } else {
+        let old = std::fs::read_to_string(&profile)?;
+        let mut lines: Vec<String> = old.lines().map(String::from).collect();
+        replace_setting(&mut lines, "DefaultIM", default_im);
+        std::fs::write(profile, lines.join("\n") + "\n")?;
     }
-    let config = dir.join("config");
-    let old = std::fs::read_to_string(&config).unwrap_or_default();
+
+    let config_file = dir.join("config");
+    let old = std::fs::read_to_string(&config_file).unwrap_or_default();
     let mut lines: Vec<&str> = old.lines().filter(|l| !l.starts_with("ShareInputState=")).collect();
     let at = match lines.iter().position(|l| *l == "[Behavior]") {
         Some(index) => index + 1,
@@ -188,15 +262,31 @@ fn prepare_fcitx() -> std::io::Result<()> {
         }
     };
     lines.insert(at, "ShareInputState=All");
-    std::fs::write(config, lines.join("\n") + "\n")
-}
+    std::fs::write(config_file, lines.join("\n") + "\n")?;
 
-fn set_unikey_method(method: &str) -> std::io::Result<()> {
-    let dir = fcitx_dir()?.join("conf");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("unikey.conf");
+    let conf_dir = dir.join("conf");
+    std::fs::create_dir_all(&conf_dir)?;
+    let path = conf_dir.join("unikey.conf");
     let old = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut lines = vec![format!("InputMethod={method}")];
-    lines.extend(old.lines().filter(|l| !l.starts_with("InputMethod=")).map(String::from));
-    std::fs::write(path, lines.join("\n") + "\n")
+    let mut lines: Vec<String> = old.lines().map(String::from).collect();
+    replace_setting(&mut lines, "InputMethod", config.input_method.fcitx_name());
+    replace_setting(&mut lines, "ModernStyle", bool_text(config.tone_style.fcitx_modern()));
+    replace_setting(
+        &mut lines,
+        "AutoNonVnRestore",
+        bool_text(config.auto_restore_english),
+    );
+    replace_setting(&mut lines, "Macro", bool_text(config.shortcuts_enabled));
+    std::fs::write(path, lines.join("\n") + "\n")?;
+
+    let macro_dir = dir.join("unikey");
+    std::fs::create_dir_all(&macro_dir)?;
+    let mut macros = String::from("DO NOT DELETE THIS LINE*** version=1 ***\n");
+    for (index, entry) in config.macro_table.iter().enumerate() {
+        if index > 0 {
+            macros.push('\n');
+        }
+        macros.push_str(&format!("{}:{}", entry.from, entry.to));
+    }
+    std::fs::write(macro_dir.join("macro"), macros)
 }
