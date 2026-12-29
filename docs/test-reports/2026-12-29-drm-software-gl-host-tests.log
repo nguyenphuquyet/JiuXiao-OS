@@ -1,0 +1,194 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 2.83s
+     Running unittests src\main.rs (C:\harmony-target\debug\build\jiuxiao-cli/3d3666efd3fbe08f\out\jiuxiao-3d3666efd3fbe08f.exe)
+
+running 5 tests
+test tests::future_api_level_is_rejected ... ok
+test tests::manifest_round_trip_and_validation ... ok
+test tests::absolute_and_parent_artifacts_are_rejected ... ok
+test tests::slugs_are_usable_identifiers ... ok
+test tests::all_bundled_templates_validate ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:\harmony-target\debug\build\jiuxiao-core/f235d2d0a2c79b2d\out\jiuxiao_core-f235d2d0a2c79b2d.exe)
+
+running 46 tests
+test apps::tests::builds_argv_without_a_shell ... ok
+test apps::tests::non_application_entries_are_ignored ... ok
+test apps::tests::parses_standard_fields ... ok
+test apps::tests::percent_escape_and_icon_field_code_work ... ok
+test apps::tests::find_executable_uses_path ... ok
+test apps::tests::search_ranks_name_prefix_and_matches_all_terms ... ok
+test apps::tests::split_exec_honors_double_quotes_and_backslashes ... ok
+test apps::tests::unknown_field_code_is_rejected ... ok
+test apps::tests::unterminated_quote_is_an_error ... ok
+test apps::tests::visibility_rules_are_applied ... ok
+test apps::tests::hidden_user_override_keeps_the_system_entry_hidden ... ok
+test config::tests::defaults_are_valid ... ok
+test config::tests::invalid_accent_is_rejected ... ok
+test config::tests::future_schema_is_rejected ... ok
+test config::tests::migrates_legacy_taskbar_placement ... ok
+test apps::tests::resolves_icon_from_hicolor_theme ... ok
+test config::tests::out_of_range_values_are_clamped ... ok
+test apps::tests::discovers_entries_in_precedence_order_and_deduplicates ... ok
+test config::tests::pinned_apps_keep_their_order_without_duplicates ... ok
+test config::tests::missing_file_returns_defaults_without_creating_file ... ok
+test config::tests::theme_mode_resolution ... ok
+test i18n::tests::locales_map_to_languages ... ok
+test config::tests::invalid_config_is_backed_up_and_defaults_are_used ... ok
+test i18n::tests::lookup_falls_back_to_the_source ... ok
+test i18n::tests::table_is_complete_and_consistent ... ok
+test i18n::tests::templates_reorder_and_keep_argument_braces ... ok
+test ime::tests::defaults_match_the_shared_contract ... ok
+test ime::tests::invalid_macro_entries_are_rejected ... ok
+test ime::tests::missing_file_means_defaults_and_unknown_fields_are_ignored ... ok
+test ime::tests::paths_are_in_the_harmony_desktop_config_directory ... ok
+test material::tests::all_materials_are_in_safe_ranges ... ok
+test material::tests::defaults_respect_visual_hierarchy ... ok
+test material::tests::sanitize_clamps_unsafe_values ... ok
+test config::tests::round_trip_preserves_values ... ok
+test motion::tests::all_curves_start_and_end_at_endpoints ... ok
+test motion::tests::curves_are_monotonic_and_bounded ... ok
+test motion::tests::reduced_motion_removes_delay ... ok
+test motion::tests::standard_curve_is_fast_in_the_middle ... ok
+test motion::tests::tokens_use_expected_durations ... ok
+test tests::config_path_ends_with_expected_file ... ok
+test ime::tests::json_round_trip_uses_the_documented_names ... ok
+test tests::data_dirs_are_deduplicated ... ok
+test theme::tests::settings_key_is_inserted_inside_the_settings_section ... ok
+test ime::tests::imports_legacy_fcitx_options_and_macros ... ok
+test theme::tests::gtk_settings_are_updated_without_losing_other_keys ... ok
+test theme::tests::gtk_settings_can_switch_back_to_light ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (C:\harmony-target\debug\build\jiuxiao-runtime/26acb37b268f7dd8\out\jiuxiao_runtime-26acb37b268f7dd8.exe)
+
+running 3 tests
+test tests::missing_application_and_missing_terminal_are_explicit_errors ... ok
+test tests::terminal_entries_are_wrapped_without_a_shell ... ok
+test tests::builds_argv_and_wayland_environment ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:\harmony-target\debug\build\jiuxiao-sdk/8dc5f0d5c0049512\out\jiuxiao_sdk-8dc5f0d5c0049512.exe)
+
+running 6 tests
+test tests::future_api_level_is_rejected ... ok
+test tests::invalid_ids_versions_and_duplicate_permissions_are_rejected ... ok
+test tests::theme_snapshot_resolves_system_and_explicit_modes ... ok
+test tests::unavailable_integration_reports_errors_instead_of_faking_success ... ok
+test tests::valid_metadata_passes_and_permissions_are_explicit ... ok
+test tests::window_and_shortcut_requests_validate ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:\harmony-target\debug\build\jiuxiao-ui/31fe1d3040bdb06f\out\jiuxiao_ui-31fe1d3040bdb06f.exe)
+
+running 79 tests
+test components::flyouts::tests::calendar_math ... ok
+test components::flyouts::tests::keyboard_has_no_fullscreen_dismiss_region ... ok
+test components::launcher::tests::grid_never_reaches_the_taskbar ... ok
+test components::flyouts::tests::background_menu_lists_apps_and_opens_them ... ok
+test components::launcher::tests::reference_screen_fits_eight_by_five ... ok
+test components::flyouts::tests::arrow_expands_the_calendar ... ok
+test components::launcher::tests::launcher_hover_is_independent_of_taskbar_hover ... ok
+test components::launcher::tests::short_screens_page_by_the_rows_that_fit ... ok
+test components::settings::tests::formats_capacity ... ok
+test components::launcher::tests::top_taskbar_keeps_the_search_field_visible ... ok
+test components::flyouts::tests::app_menu_follows_pin_state ... ok
+test components::settings::tests::ime_actions_update_the_shared_preferences ... ok
+test components::settings::tests::general_page_links_to_the_keyboard_subpage ... ok
+test components::settings::tests::preferences_change_the_configuration_and_stay_valid ... ok
+test components::settings::tests::hits_stay_inside_the_window_while_scrolled ... ok
+test components::shell::tests::hit_testing_uses_topmost_region ... ok
+test components::settings::tests::keyboard_page_renders_controls_macro_editor_and_test_box ... ok
+test components::settings::tests::every_page_renders_with_window_controls_and_sidebar ... ok
+test components::settings::tests::sub_pages_render_and_reset_keeps_pinned_apps ... ok
+test components::shell::tests::launcher_paginates_and_exposes_page_actions ... ok
+test components::shell::tests::launcher_renders_cells_and_launch_actions ... ok
+test components::shell::tests::launcher_shows_empty_state_for_unmatched_query ... ok
+test components::shell::tests::no_overlay_returns_none ... ok
+test components::shell::tests::overlay_never_covers_a_top_or_bottom_taskbar ... ok
+test components::shell::tests::power_menu_matches_the_system_session_sections ... ok
+test components::shell::tests::quick_settings_exposes_only_real_actions ... ok
+test components::shell::tests::taskbar_has_search_apps_and_status_hit_regions ... ok
+test components::task_view::tests::layout_keeps_every_card_on_screen ... ok
+test components::taskbar::tests::battery_slot_is_removed_when_the_machine_has_no_battery ... ok
+test components::taskbar::tests::default_pins_are_extended_by_running_apps_without_a_cap ... ok
+test components::taskbar::tests::full_taskbar_shrinks_then_overflows ... ok
+test components::taskbar::tests::launcher_ring_and_avatar_are_hand_drawn_artwork ... ok
+test components::shell::tests::taskbar_overflow_never_draws_past_available_space ... ok
+test components::taskbar::tests::overflow_pages_fit_the_panel ... ok
+test components::taskbar::tests::reference_width_taskview_and_apps_are_centred ... ok
+test components::shell::tests::window_preview_cards_sit_above_the_app_icon_with_thumbnail_holes ... ok
+test components::taskbar::tests::only_launcher_buttons_open_the_launcher_and_only_status_opens_control_center ... ok
+test components::shell::tests::wallpaper_fills_requested_size_and_is_opaque ... ok
+test controls::icons::tests::loads_png_and_svg_icons ... ok
+test components::taskbar::tests::tray_controls_have_specific_actions_and_hover_material ... ok
+test controls::icons::tests::embedded_first_party_icons_load_without_an_xdg_theme ... ok
+test navigation::tests::grid_navigation_keeps_columns_and_handles_short_last_row ... ok
+test navigation::tests::step_clamps_at_ends ... ok
+test symbols::tests::catalog_uses_unique_official_names_and_symbol_plane ... ok
+test controls::icons::tests::missing_icon_uses_monogram_and_is_cached ... ok
+test symbols::tests::file_manager_uses_official_filled_and_quick_tile_outline_glyphs ... ok
+test themes::tests::monogram_colors_are_deterministic ... ok
+test themes::tests::palettes_have_contrasting_text_and_surfaces ... ok
+test themes::tests::parses_valid_hex ... ok
+test tokens::tests::spacing_follows_a_four_pixel_grid ... ok
+test components::taskbar::tests::system_controls_render_visible_art ... ok
+test controls::icons::tests::monogram_is_opaque_and_nonempty ... ok
+test symbols::tests::every_catalog_symbol_renders_visible_pixels ... ok
+test typography::tests::drawing_is_clipped_at_edges ... ok
+test typography::tests::cjk_fallback_measures_and_draws_mixed_strings ... ok
+test window::geometry::tests::reference_width_matches_measured_rectangles ... ok
+test window::geometry::tests::tab_overflow_shrinks_then_hides_without_losing_active_tab ... ok
+test window::header::tests::toolbar_placement_matches_reference_item_order ... ok
+test window::icons::tests::every_chrome_glyph_has_an_official_symbol_name_and_codepoint ... ok
+test typography::tests::embedded_fonts_load_and_measure ... ok
+test typography::tests::fit_adds_ellipsis_when_needed ... ok
+test typography::tests::text_actually_changes_pixels ... ok
+test window::icons::tests::official_symbols_are_available_in_the_embedded_font ... ok
+test window::render::tests::active_tab_connects_to_the_header ... ok
+test window::render::tests::chrome_hits_cover_tabs_controls_fields_and_enabled_toolbar ... ok
+test window::render::tests::contour_repaints_over_opaque_application_content ... ok
+test window::render::tests::dark_mode_changes_surfaces_without_changing_layout ... ok
+test window::render::tests::focused_field_renders_caret_and_accent_border ... ok
+test window::render::tests::hit_test_uses_topmost_region ... ok
+test window::tests::chrome_tokens_are_sane ... ok
+test window::tests::server_side_is_only_offered_when_available ... ok
+test window::tests::unsupported_server_side_falls_back_to_client_side ... ok
+test window::theme::tests::light_and_dark_text_contrast_remains_readable ... ok
+test window::theme::tests::reference_samples_match_measured_surfaces ... ok
+test window::tokens::tests::chrome_material_is_opaque_by_default ... ok
+test window::tokens::tests::measured_window_geometry_is_consistent ... ok
+test window::render::tests::maximized_windows_paint_square_corners ... ok
+test window::render::tests::render_matches_reference_surface_samples ... ok
+test window::render::tests::rounded_contour_is_visible_on_every_corner_arc ... ok
+
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.25s
+
+   Doc-tests jiuxiao_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests jiuxiao_runtime
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests jiuxiao_sdk
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests jiuxiao_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -10,7 +10,7 @@ public SDK is deliberately independent of compositor internals.
                                 │  jiuxiao-sdk contract
                                 ▼
   ┌──────────────────────────────────────────────────────────────┐
-  │ jiuxiao-compositor (Smithay, nested winit backend today)     │
+  │ jiuxiao-compositor (Smithay, winit and DRM/KMS backends)     │
   │  wayland protocols · window management · input · rendering   │
   │  ShellHost: config + catalog + software shell buffers        │
   └───────────────┬───────────────────────────┬──────────────────┘
@@ -42,11 +42,11 @@ public SDK is deliberately independent of compositor internals.
 | `framework/jiuxiao-ui` | Software-rasterized RGBA scenes for taskbar, launcher, Control Center, wallpaper, window chrome and File Manager; palette, typography, official HMSymbol catalog and first-party app artwork; navigation helpers; decoration policy tokens | No Wayland connection; not a retained-mode application toolkit; no blur |
 | `sdk/jiuxiao-sdk` | Versioned public data types and the `DesktopIntegration` trait; permission and API validation | No runtime implementation of privileged services |
 | `runtime/jiuxiao-runtime` | `ApplicationRuntime`: catalog + environment, argv construction, terminal wrapping, controlled environment, spawning | No shell invocation, no DBus activation, no sandbox, no permission mediation |
-| `compositor/jiuxiao-compositor` | Wayland compositor, window management, input routing, shell state and rendering integration | No DRM/KMS, no XWayland, no session management |
+| `compositor/jiuxiao-compositor` | Wayland compositor, window management, input routing, shell state and rendering integration; nested winit backend and a single-output Linux DRM/KMS backend (libseat, udev/libinput, GBM/EGL/GLES) | No XWayland, no multi-output session management, no hardware cursor plane or direct scan-out; the shell itself is still CPU-rasterized |
 | `applications/file-manager` | Native Wayland File Manager with XDG locations, tabs/history, search, sorted list/grid views, clipboard operations, trash/delete, previews, recent files and desktop entry | No SDK service integration, sandbox, removable-media abstraction or translation layer yet |
 | `tools/jiuxiao-cli` | `jiuxiao create/build/run/package/install/doctor/templates` | Does not install itself; packaging is cargo-only today |
 
-## Compositor startup (nested backend)
+## Compositor startup (winit and DRM/KMS backends)
 
 1. `main` creates a calloop `EventLoop` and a wayland-server `Display`.
 2. `JiuXiaoState::new` registers the Wayland globals listed in
@@ -57,15 +57,21 @@ public SDK is deliberately independent of compositor internals.
    (default `~/.config/jiuxiao-os/config.toml`, or defaults),
    validates it, discovers `.desktop` entries for this session, and builds the
    initial `ShellSnapshot`.
-4. `init_winit` initialises Smithay's winit backend with a GLES renderer,
-   creates a single output at the window size, maps it in the `Space`, and
-   installs the winit event source.
+4. `--backend auto` chooses winit when `WAYLAND_DISPLAY` or `DISPLAY` is set,
+   otherwise DRM. The winit path initialises Smithay's nested backend with a
+   GLES renderer and creates an output at the window size. On Linux, the DRM
+   path uses `libseat` and udev to open a seat's DRM and input devices, creates
+   a GBM/EGL/GLES renderer and a single-output `DrmCompositor`, and maps that
+   output in the `Space`. Both paths install their backend event sources.
 5. Optional `--command` and `--desktop` arguments spawn one program / launch
    one XDG desktop ID after the socket exists. These are startup conveniences,
    not a general IPC mechanism.
-6. On each winit redraw, shell buffers are regenerated if the scene revision
-   changed, shell state is synced from the `Space`, and elements are rendered
-   with `OutputDamageTracker`.
+6. On a winit redraw or a dirty DRM presentation tick, shell buffers are
+   regenerated if the scene revision changed, shell state is synced from the
+   `Space`, and elements are rendered through the shared scene builder. The
+   DRM backend waits for VBlank (with a refresh-rate timeout fallback); on
+   software GL it forces full-output damage and calls `glFinish` before queueing
+   a page flip. A static desktop does not request frames.
 
 The compositor is one process. Launched applications are separate,
 unprivileged child processes with no handle to compositor memory.

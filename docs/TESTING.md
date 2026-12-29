@@ -33,6 +33,13 @@ built and tested in the Arch Linux guest:
 
 Log: [`test-reports/2026-12-29-jiuxiao-1.1.1-vm-tests.log`](test-reports/2026-12-29-jiuxiao-1.1.1-vm-tests.log).
 
+The DRM/KMS + software-GL follow-up on the same day re-ran
+`cargo test -p jiuxiao-compositor` in the guest: **11 passed**. The two extra
+tests cover directional cursor shapes and visible cursor pixels. Log:
+[`test-reports/2026-12-29-drm-software-gl-compositor-tests.log`](test-reports/2026-12-29-drm-software-gl-compositor-tests.log).
+The host suite was re-run for the same source tree: **139 passed** (see
+[`test-reports/2026-12-29-drm-software-gl-host-tests.log`](test-reports/2026-12-29-drm-software-gl-host-tests.log)).
+
 What the host tests cover:
 
 - Config defaults, migration, validation, and atomic save.
@@ -155,6 +162,43 @@ Evidence collected on 2026-12-29:
   One stale decoration test expected an empty hit box where the old
   non-scaled controls used to be; the assertion was corrected to match the
   documented scaling behavior.
+
+### Native DRM/KMS software-GL check (2026-12-29 follow-up)
+
+The compositor was built and run on Arch Linux with `--backend drm` on `tty2`
+(a transient logind session on seat0); Weston remained on `tty1`. The output
+was VMware `vmwgfx`'s `Virtual-1` at 1280 x 800 @ 60 Hz, with GLES on Mesa
+`llvmpipe (LLVM 23.1.7, 256 bits)`. Full evidence and limitations are in
+[`DRM.md`](DRM.md).
+
+- `cargo check -p jiuxiao-compositor` and `cargo build -p jiuxiao-compositor`
+  succeeded; `cargo check --workspace` on Arch also exited 0. Log:
+  [`test-reports/2026-12-29-drm-software-gl-linux-workspace-check.log`](test-reports/2026-12-29-drm-software-gl-linux-workspace-check.log).
+- The log showed `software GL renderer detected; multi-pass backdrop blur
+  disabled` for `llvmpipe`, and `DRM/KMS output initialized ... name=Virtual-1
+  width=1280 height=800 refresh=60000 scans_out=[XR24, AR24]`.
+- **Black partial-damage rectangles.** The first DRM runs showed black blocks
+  at translucent window edges. After changing software GL to reset GBM buffer
+  ages before every frame (age 0, full-output damage) and to call `glFinish`
+  after rendering and before `queue_frame`, the visible desktop was clean with
+  wallpaper, File Manager and Settings open, after pointer movement, and after
+  switching `tty2` -> `tty1` -> `tty2`. VBlank arrived normally in most
+  frames; the ~18.67 ms timer fallback logged once and kept the display
+  pacing bounded. A page-flip permission warning appeared during the VT
+  transition, then libseat paused and re-acquired DRM master and the desktop
+  resumed.
+- **Idle CPU.** After the full-redraw/`glFinish` change and once clients were
+  idle, the debug compositor used 4 CPU ticks over 5 seconds at HZ=100
+  (~0.8% of one core). Interaction frames are full-screen composites on
+  `llvmpipe`; frame time was not measured.
+- Screenshot: [`test-reports/2026-12-29-drm-software-gl.png`](test-reports/2026-12-29-drm-software-gl.png).
+  Runtime excerpt:
+  [`test-reports/2026-12-29-drm-software-gl-runtime.log`](test-reports/2026-12-29-drm-software-gl-runtime.log).
+
+What was not verified in this DRM run: a real hardware GPU, multi-output or
+hotplug, hardware-cursor or direct scan-out, XWayland, IME typing, and a
+release-build frame-time/VRAM budget. The shell UI is still CPU-rasterized;
+the display-list/SDF/Dual Kawase GPU UI redesign is not implemented.
 
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher

@@ -42,17 +42,21 @@ compositor and File Manager excluded from the default members.
 | `jiuxiao-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
 | `jiuxiao-runtime` discovery and launch environment | Implemented | 3 host tests |
 | `jiuxiao` CLI and six project templates | Implemented | 5 host tests; generated projects built and ran end to end |
-| `jiuxiao-compositor` nested winit compositor | Runs a nested desktop session in an Arch Linux VM | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); idle redraw fixed (see [Performance](docs/PERFORMANCE.md)) |
+| `jiuxiao-compositor` (winit + DRM/KMS backends) | Runs nested in an existing Wayland/X11 session, or directly on a single Linux DRM/KMS output | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); DRM/KMS verified on the Arch VM with `vmwgfx` and Mesa `llvmpipe` (virtual GPU, no 3D acceleration). See [DRM/KMS backend](docs/DRM.md) and [Performance](docs/PERFORMANCE.md). |
 | Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; integrated with the nested compositor | 79 `jiuxiao-ui` host tests; live shell verified in the VM |
 | Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; interface localized; no dedicated end-to-end tests yet |
 | Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark), Language, **Cài đặt chung > Bàn phím** (shared IME settings, macros and live fcitx5 test box) and nested preference pages; volume/mute uses `wpctl` when available |
 | Browser, App Store, System Monitor and other first-party apps | Not implemented | Scope notes only in [`applications/`](applications/) |
-| XWayland, window shadows, window animations, DRM/KMS, multi-output, StatusNotifier tray services | Not implemented | Blur is limited to the launcher and window previews; the tray chevron lists background applications found in `/proc`, not a real tray protocol; see [`docs/ROADMAP.md`](docs/ROADMAP.md) |
+| XWayland, window shadows, window animations, multi-output, StatusNotifier tray services | Not implemented | Blur is limited to the launcher and window previews; the tray chevron lists background applications found in `/proc`, not a real tray protocol; see [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
 What has **not** been verified:
 
-- The compositor has no standalone DRM/KMS login session; it runs nested inside
-  an existing Wayland compositor (Weston kiosk in the development VM).
+- The DRM/KMS path was exercised only on a virtual display (`vmwgfx` /
+  `Virtual-1`, 1280 x 800) with Mesa `llvmpipe`; a hardware GPU and multi-output
+  configurations are not verified. It is not yet packaged as a display-manager
+  login session, and the shell UI is still rasterized on the CPU before GLES
+  composition (the display-list / SDF / Dual Kawase GPU UI redesign is not
+  implemented).
 - No real GTK/Qt/Electron/XWayland compatibility matrix has been run.
 - No visual-fidelity percentage is claimed. Pixel measurements inform layout;
   no automated pixel-similarity gate exists.
@@ -93,7 +97,9 @@ On Arch Linux, after installing the dependencies listed in
 
 ```sh
 cargo build --release -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-cli
-jiuxiao-compositor                 # nested inside an existing Wayland or X11 session
+jiuxiao-compositor --backend winit # nested inside an existing Wayland or X11 session
+jiuxiao-compositor --backend drm   # from a logged-in TTY/seat session (see docs/DRM.md)
+jiuxiao-compositor                 # auto: winit if WAYLAND_DISPLAY or DISPLAY is set
 jiuxiao-file-manager               # native File Manager, e.g. on a Wayland display
 jiuxiao-settings                   # native Settings client, e.g. on a Wayland display
 ```
@@ -103,8 +109,11 @@ daemon and Unikey engine installed on the host; the repository does not bundle
 them. See [Input methods](docs/IME.md) for the supported shortcuts, the files
 the compositor writes, and what has and has not been verified.
 
-The compositor is **not** a login session yet. It has no DRM/KMS backend and
-must be started from an existing graphical session.
+The compositor can take over one DRM/KMS output from an active TTY/seat
+session through `libseat`; in the VM it was started on `tty2` as a transient
+logind session. It is not installed as a display-manager session yet and has
+no XWayland. See [DRM/KMS backend](docs/DRM.md) for the presentation pipeline,
+software-GL fallback and current limits.
 
 ### VM testing display policy
 
@@ -123,7 +132,7 @@ enough evidence that the UI is visible or correctly laid out.
 | [`framework/jiuxiao-ui/`](framework/jiuxiao-ui/) | Software-rasterized UI primitives, window chrome, taskbar/shell rendering and the central symbol catalog |
 | [`sdk/jiuxiao-sdk/`](sdk/jiuxiao-sdk/) | Versioned public contract for applications |
 | [`runtime/jiuxiao-runtime/`](runtime/jiuxiao-runtime/) | Application discovery and launch environment |
-| [`compositor/jiuxiao-compositor/`](compositor/jiuxiao-compositor/) | Smithay Wayland compositor (nested winit backend) |
+| [`compositor/jiuxiao-compositor/`](compositor/jiuxiao-compositor/) | Smithay Wayland compositor (winit + DRM/KMS backends) |
 | [`applications/file-manager/`](applications/file-manager/) | Native Rust/Smithay/Wayland File Manager |
 | [`applications/settings/`](applications/settings/) | Native Rust/Smithay/Wayland Settings app |
 | [`tools/jiuxiao-cli/`](tools/jiuxiao-cli/) | `jiuxiao` project/build/run/package/diagnose tool |
@@ -138,7 +147,7 @@ enough evidence that the UI is visible or correctly laid out.
 - Project: [Environment](docs/ENVIRONMENT.md) - [Building](docs/BUILDING.md) -
   [Testing](docs/TESTING.md) - [Performance](docs/PERFORMANCE.md) -
   [Architecture](docs/ARCHITECTURE.md) - [Roadmap](docs/ROADMAP.md) -
-  [Interface languages](docs/I18N.md)
+  [DRM/KMS backend](docs/DRM.md) - [Interface languages](docs/I18N.md)
 - Architecture: [Shell integration](docs/architecture/SHELL_INTEGRATION.md) -
   [Rendering](docs/architecture/RENDERING.md) -
   [Window management](docs/architecture/WINDOW_MANAGEMENT.md)

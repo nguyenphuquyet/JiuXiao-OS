@@ -22,6 +22,29 @@ dispatch requests, on input, on resize, and from a timer that polls the clock,
 configuration and preview hide deadline (100 ms idle, 16 ms while a hover
 preview is about to close). It no longer requests a redraw after every frame.
 
+## Native DRM/KMS baseline (software GL)
+
+Measured 2026-12-29 in the same Arch VM using a debug build on the native
+DRM/KMS backend: VMware `vmwgfx` virtual display `Virtual-1`, 1280 x 800 at
+60 Hz, Mesa `llvmpipe`, one compositor process.
+
+| Workload | Result |
+|---|---:|
+| Idle desktop | 4 CPU ticks over 5 s at 100 Hz (~0.8% of one core) |
+| VBlank pacing | Real VBlank events are used; the refresh-rate fallback logged once at ~18.7 ms under load |
+
+The native path queues at most one frame and waits for VBlank before composing
+the next. The fallback timer releases a late frame after one refresh period
+plus 2 ms. Idle CPU is low because a static desktop never requests a frame;
+interaction frames on `llvmpipe` are a different workload.
+
+On software GL the launcher's multi-pass blur is skipped, and each needed
+frame is a full-output clear/redraw. Before `queue_frame`, the compositor
+calls `glFinish` so `llvmpipe` workers finish all tiles before scan-out. These
+choices fixed black partial-damage rectangles at translucent window edges on
+the virtual driver. They are deliberately not used on the hardware-GL branch,
+which keeps partial damage tracking and does not block on `glFinish`.
+
 ## Frame budgets
 
 | Refresh rate | Budget per frame |
@@ -44,12 +67,14 @@ must be measured before any target is claimed.
   them with the EGL/GLES renderer alongside client surfaces.
 - The taskbar, launcher, and Control Center scenes are rebuilt in software
   when the snapshot changes; the compositor repaints only on demand. The
-  nested winit path is a development backend, so its pacing is not
-  representative of a future DRM/KMS presentation path.
-- Each repaint submits the whole output as damage. There is no occlusion
-  culling or dirty-region scheduling yet. Backdrop blur is cached and used only
-  behind the launcher and window previews; window-preview thumbnails reuse one
-  scene snapshot.
+  native DRM/KMS path now adds VBlank-paced presentation with a
+  refresh-rate-bounded fallback for virtual drivers.
+- The nested winit path submits the whole output as damage. The DRM path uses
+  partial damage on hardware GL, but on software GL it forces full-output
+  damage and calls `glFinish` before page flip. There is no occlusion culling
+  yet. Backdrop blur is cached and used only behind the launcher and window
+  previews; window-preview thumbnails reuse one scene snapshot, and the
+  launcher multi-pass blur is skipped under software GL.
 - Wallpaper uses a bundled image (or a configured path) with a generated
   gradient fallback.
 

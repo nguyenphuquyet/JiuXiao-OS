@@ -1,0 +1,19 @@
+   Compiling jiuxiao-compositor v0.1.0 (/home/arch/harmony/compositor/jiuxiao-compositor)
+    Finished `test` profile [optimized + debuginfo] target(s) in 28.62s
+     Running unittests src/main.rs (target/debug/build/jiuxiao-compositor/e1a278af50860eaf/out/jiuxiao_compositor-e1a278af50860eaf)
+
+running 11 tests
+test background::tests::base_name_drops_the_directory_and_deleted_marker ... ok
+test background::tests::matches_by_program_name_and_skips_generic_launchers ... ok
+test decorations::tests::control_hit_boxes_scale_with_titlebar_height ... ok
+test backend::input::tests::directional_cursors_have_distinct_images ... ok
+test decorations::tests::titlebar_height_scales_with_text_scale ... ok
+test input::tests::edge_and_corner_zones_map_to_resize_edges ... ok
+test backend::input::tests::every_cursor_shape_has_visible_pixels ... ok
+test input::tests::resize_cursor_matches_edge_direction ... ok
+test taskbar_drag::tests::each_newly_entered_button_moves_once ... ok
+test taskbar_drag::tests::move_item_shifts_both_ways ... ok
+test taskbar_drag::tests::small_movement_stays_a_click ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -11,14 +11,12 @@ use std::{
 use jiuxiao_core::ime::{self, ImeConfig, ImeInputMethod};
 use smithay::{
     backend::renderer::damage::OutputDamageTracker,
-    desktop::{
-        layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType,
-    },
+    desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},
     output::Output,
     reexports::{
         calloop::{
-            generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction,
+            generic::Generic, EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
         },
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
@@ -34,7 +32,7 @@ use smithay::{
         selection::data_device::DataDeviceState,
         shell::{
             wlr_layer::{Layer, WlrLayerShellState},
-            xdg::{decoration::XdgDecorationState, XdgToplevelSurfaceData, XdgShellState},
+            xdg::{decoration::XdgDecorationState, XdgShellState, XdgToplevelSurfaceData},
         },
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -120,7 +118,7 @@ fn init_ime_socket(event_loop: &mut EventLoop<CalloopData>) {
                             Ok(_) => {
                                 if data.state.reload_ime_config(true) {
                                     if let Some(backend) = data.backend.as_ref() {
-                                        backend.window().request_redraw();
+                                        backend.request_redraw();
                                     }
                                 }
                             }
@@ -145,6 +143,9 @@ pub struct JiuXiaoState {
     pub start_time: Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
+    /// Cloned calloop handle, used by the DRM backend to register per-device
+    /// VBlank notifiers when GPUs appear after startup.
+    pub loop_handle: LoopHandle<'static, CalloopData>,
 
     pub space: Space<Window>,
     pub loop_signal: LoopSignal,
@@ -164,10 +165,16 @@ pub struct JiuXiaoState {
     pub seat: Seat<Self>,
     pub shell: ShellHost,
     pub output: Option<Output>,
+    /// Only the winit backend renders through an `OutputDamageTracker`; the
+    /// DRM backend uses the damage tracking inside `DrmCompositor`.
     pub damage_tracker: Option<OutputDamageTracker>,
     /// GLES programs for compositor-owned window effects. They are compiled
-    /// once against the winit backend renderer in `init_winit`.
+    /// against whichever backend renderer owns the active EGL context and are
+    /// rebuilt when the DRM device (and therefore the context) is recreated.
     pub effects: Option<RenderEffects>,
+    /// True when `GL_RENDERER` reports llvmpipe, softpipe or swrast. The shared
+    /// renderer then avoids multi-pass backdrop blur and heavy post effects.
+    pub software_gl: bool,
 
     /// The window that most recently received keyboard focus. Shell overlays
     /// do not clear it; they intercept keyboard input while open.
@@ -192,8 +199,9 @@ pub struct JiuXiaoState {
     /// A taskbar app button held down with the left button.
     pub taskbar_drag: Option<crate::taskbar_drag::TaskbarDrag>,
     /// Pointer cursor shape requested by edge hit-testing. The nested winit
-    /// window applies it with `set_cursor`; resize grabs keep it unchanged
-    /// until the button is released.
+    /// window applies it with `set_cursor`; the DRM backend maps the same icon
+    /// to a software cursor texture drawn by GlesRenderer. Resize grabs keep it
+    /// unchanged until the button is released.
     pub cursor_icon: ::winit::window::CursorIcon,
     /// Cached server-side titlebars, keyed by the client's `wl_surface`.
     pub decorations: HashMap<WlSurface, SystemDecoration>,
@@ -222,8 +230,9 @@ pub struct JiuXiaoState {
 }
 
 impl JiuXiaoState {
-    pub fn new(event_loop: &mut EventLoop<CalloopData>, display: Display<Self>) -> Self {
+    pub fn new(event_loop: &mut EventLoop<'static, CalloopData>, display: Display<Self>) -> Self {
         let dh = display.handle();
+        let loop_handle = event_loop.handle();
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
@@ -237,12 +246,15 @@ impl JiuXiaoState {
         let popups = PopupManager::default();
         smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
         smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, |_| true);
-        smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true);
+        smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(
+            &dh,
+            |_| true,
+        );
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "jiuxiao-seat");
         seat.add_keyboard(Default::default(), 200, 25)
-            .expect("winit backend always has a keyboard");
+            .expect("the default seat always has a keyboard");
         seat.add_pointer();
 
         let socket_name = Self::init_wayland_listener(display, event_loop);
@@ -275,6 +287,7 @@ impl JiuXiaoState {
             start_time: Instant::now(),
             socket_name,
             display_handle: dh,
+            loop_handle,
             space: Space::default(),
             loop_signal: event_loop.get_signal(),
             compositor_state,
@@ -293,6 +306,7 @@ impl JiuXiaoState {
             output: None,
             damage_tracker: None,
             effects: None,
+            software_gl: false,
             focused: None,
             fullscreen: None,
             minimized: Vec::new(),
@@ -361,7 +375,7 @@ impl JiuXiaoState {
                     // destroyed toplevel, ...) can change the scene. Render
                     // one frame in response instead of redrawing forever.
                     if let Some(backend) = data.backend.as_ref() {
-                        backend.window().request_redraw();
+                        backend.request_redraw();
                     }
                     Ok(PostAction::Continue)
                 },
@@ -391,10 +405,7 @@ impl JiuXiaoState {
             .and_then(|layer| {
                 let layer_loc = layers.layer_geometry(layer)?.loc;
                 layer
-                    .surface_under(
-                        relative - layer_loc.to_f64(),
-                        WindowSurfaceType::ALL,
-                    )
+                    .surface_under(relative - layer_loc.to_f64(), WindowSurfaceType::ALL)
                     .map(|(surface, surface_loc)| {
                         (surface, surface_loc + layer_loc + output_geo.loc)
                     })
@@ -404,8 +415,8 @@ impl JiuXiaoState {
         }
 
         if let Some((window, location)) = self.space.element_under(pos) {
-            if let Some((surface, surface_loc)) = window
-                .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+            if let Some((surface, surface_loc)) =
+                window.surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
             {
                 return Some((surface, (surface_loc + location).to_f64()));
             }
@@ -417,10 +428,7 @@ impl JiuXiaoState {
             .and_then(|layer| {
                 let layer_loc = layers.layer_geometry(layer)?.loc;
                 layer
-                    .surface_under(
-                        relative - layer_loc.to_f64(),
-                        WindowSurfaceType::ALL,
-                    )
+                    .surface_under(relative - layer_loc.to_f64(), WindowSurfaceType::ALL)
                     .map(|(surface, surface_loc)| {
                         (surface, surface_loc + layer_loc + output_geo.loc)
                     })
@@ -466,7 +474,11 @@ impl JiuXiaoState {
         let geometry = self.output_geometry()?;
         let taskbar_height = self.shell.snapshot.taskbar_height.clamp(40, 96);
         // An auto-hidden taskbar reserves no space.
-        let taskbar_height = if self.shell.snapshot.auto_hide { 0 } else { taskbar_height };
+        let taskbar_height = if self.shell.snapshot.auto_hide {
+            0
+        } else {
+            taskbar_height
+        };
         let y_offset = match self.shell.snapshot.taskbar_position {
             jiuxiao_core::config::TaskbarPosition::Top => taskbar_height,
             jiuxiao_core::config::TaskbarPosition::Bottom => 0,
@@ -670,17 +682,15 @@ impl JiuXiaoState {
         // the work area; the client receives only the content height.
         let titlebar = self.system_decoration_height(window);
         let content_location = Point::from((area.loc.x, area.loc.y + titlebar));
-        let content_size = Size::from((
-            area.size.w,
-            (area.size.h - titlebar).max(1),
-        ));
+        let content_size = Size::from((area.size.w, (area.size.h - titlebar).max(1)));
         toplevel.with_pending_state(|state| {
             state.states.set(
                 smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Maximized,
             );
             state.size = Some(content_size);
         });
-        self.space.map_element(window.clone(), content_location, true);
+        self.space
+            .map_element(window.clone(), content_location, true);
         toplevel.send_pending_configure();
     }
 
@@ -807,12 +817,7 @@ impl JiuXiaoState {
         }
     }
 
-    fn launch_tool_with_args(
-        &mut self,
-        ids: &[&str],
-        fallback: &str,
-        args: &[&str],
-    ) -> bool {
+    fn launch_tool_with_args(&mut self, ids: &[&str], fallback: &str, args: &[&str]) -> bool {
         for id in ids {
             if self.shell.runtime.catalog().get(id).is_some() {
                 match self.shell.runtime.launch_with_args(id, args) {
@@ -827,7 +832,12 @@ impl JiuXiaoState {
         }
         match Command::new(fallback).args(args).spawn() {
             Ok(child) => {
-                info!(program = fallback, ?args, pid = child.id(), "started system tool");
+                info!(
+                    program = fallback,
+                    ?args,
+                    pid = child.id(),
+                    "started system tool"
+                );
                 self.children.push(child);
                 true
             }
@@ -847,7 +857,12 @@ impl JiuXiaoState {
         ] {
             match Command::new(terminal).args(args).spawn() {
                 Ok(child) => {
-                    info!(program = terminal, command, pid = child.id(), "started terminal tool");
+                    info!(
+                        program = terminal,
+                        command,
+                        pid = child.id(),
+                        "started terminal tool"
+                    );
                     self.children.push(child);
                     return true;
                 }
@@ -912,9 +927,14 @@ impl JiuXiaoState {
         let mapped = self.space.elements().cloned().collect::<Vec<_>>();
         if mapped.is_empty() {
             for window in std::mem::take(&mut self.desktop_hidden) {
-                if let Some(index) = self.minimized.iter().position(|entry| entry.window == window) {
+                if let Some(index) = self
+                    .minimized
+                    .iter()
+                    .position(|entry| entry.window == window)
+                {
                     let entry = self.minimized.remove(index);
-                    self.space.map_element(entry.window.clone(), entry.location, true);
+                    self.space
+                        .map_element(entry.window.clone(), entry.location, true);
                     let serial = smithay::utils::SERIAL_COUNTER.next_serial();
                     self.focus_window(Some(entry.window), serial, true);
                 }
@@ -958,8 +978,7 @@ impl JiuXiaoState {
             jiuxiao_ui::InputLayout::Telex => (true, ImeInputMethod::Telex),
             jiuxiao_ui::InputLayout::Vni => (true, ImeInputMethod::Vni),
         };
-        if self.ime_config.enabled != enabled
-            || (enabled && self.ime_config.input_method != method)
+        if self.ime_config.enabled != enabled || (enabled && self.ime_config.input_method != method)
         {
             self.ime_config.enabled = enabled;
             if enabled {
@@ -973,13 +992,7 @@ impl JiuXiaoState {
         self.set_input_layout(layout);
     }
 
-    pub fn ime_shortcut_pressed(
-        &self,
-        ctrl: bool,
-        logo: bool,
-        alt: bool,
-        keysym: u32,
-    ) -> bool {
+    pub fn ime_shortcut_pressed(&self, ctrl: bool, logo: bool, alt: bool, keysym: u32) -> bool {
         crate::ime::shortcut_matches(self.ime_config.shortcut, ctrl, logo, alt, keysym)
     }
 
@@ -1002,7 +1015,11 @@ impl JiuXiaoState {
                 self.shell.snapshot.input_layout = layout;
                 self.shell.invalidate();
             }
-            Err(error) => warn!(?error, layout = layout.xkb(), "could not switch keyboard layout"),
+            Err(error) => warn!(
+                ?error,
+                layout = layout.xkb(),
+                "could not switch keyboard layout"
+            ),
         }
     }
 
@@ -1070,11 +1087,13 @@ impl JiuXiaoState {
             Some(ShellAction::ActivateApp(id) | ShellAction::LaunchApp(id)) => {
                 let installed = self.shell.is_installed(&id);
                 self.preview_click_suppressed(&id);
-                self.shell.toggle_flyout(Flyout::AppMenu { id, anchor_x, installed });
+                self.shell.toggle_flyout(Flyout::AppMenu {
+                    id,
+                    anchor_x,
+                    installed,
+                });
             }
-            _ if self.shell.on_taskbar(y) => {
-                self.shell.toggle_flyout(Flyout::BarMenu { anchor_x })
-            }
+            _ if self.shell.on_taskbar(y) => self.shell.toggle_flyout(Flyout::BarMenu { anchor_x }),
             _ => {}
         }
     }
@@ -1183,7 +1202,13 @@ impl JiuXiaoState {
         }
         let id = self.taskbar_id_for_window(window);
         id.as_deref()
-            .and_then(|id| self.shell.runtime.catalog().get(id).map(|entry| entry.name.clone()))
+            .and_then(|id| {
+                self.shell
+                    .runtime
+                    .catalog()
+                    .get(id)
+                    .map(|entry| entry.name.clone())
+            })
             .or(id)
             .unwrap_or_else(|| "Window".into())
     }
@@ -1206,10 +1231,7 @@ impl JiuXiaoState {
         let cards = windows
             .iter()
             .map(|window| {
-                let minimized = self
-                    .minimized
-                    .iter()
-                    .any(|entry| &entry.window == window);
+                let minimized = self.minimized.iter().any(|entry| &entry.window == window);
                 jiuxiao_ui::PreviewCard {
                     title: self.window_title(window),
                     aspect: self.preview_aspect(window),
@@ -1340,12 +1362,10 @@ impl JiuXiaoState {
                 }
                 self.open_window_preview(id);
                 if self.window_preview.app_id.is_none() && self.shell.snapshot.preview.open {
-                    self.window_preview.hide_at =
-                        Some(now + Duration::from_millis(200));
+                    self.window_preview.hide_at = Some(now + Duration::from_millis(200));
                 }
             }
-            Some(ShellAction::PreviewCard(index))
-            | Some(ShellAction::PreviewClose(index)) => {
+            Some(ShellAction::PreviewCard(index)) | Some(ShellAction::PreviewClose(index)) => {
                 if !self.shell.snapshot.preview.open {
                     return;
                 }
@@ -1669,9 +1689,7 @@ impl JiuXiaoState {
             Some(jiuxiao_ui::ShellAction::Reboot) => jiuxiao_ui::PowerHover::Reboot,
             Some(jiuxiao_ui::ShellAction::Sleep) => jiuxiao_ui::PowerHover::Sleep,
             Some(jiuxiao_ui::ShellAction::LockScreen) => jiuxiao_ui::PowerHover::LockScreen,
-            Some(jiuxiao_ui::ShellAction::OpenTaskManager) => {
-                jiuxiao_ui::PowerHover::TaskManager
-            }
+            Some(jiuxiao_ui::ShellAction::OpenTaskManager) => jiuxiao_ui::PowerHover::TaskManager,
             Some(jiuxiao_ui::ShellAction::OpenProfile) => jiuxiao_ui::PowerHover::Profile,
             _ => jiuxiao_ui::PowerHover::None,
         };
@@ -1683,18 +1701,12 @@ impl JiuXiaoState {
             hover_task_view,
             hover_overflow,
         ) = match action {
-            Some(jiuxiao_ui::ShellAction::FocusSearch) => {
-                (None, false, false, true, false, false)
-            }
-            Some(jiuxiao_ui::ShellAction::OpenTaskView) => {
-                (None, false, false, false, true, false)
-            }
+            Some(jiuxiao_ui::ShellAction::FocusSearch) => (None, false, false, true, false, false),
+            Some(jiuxiao_ui::ShellAction::OpenTaskView) => (None, false, false, false, true, false),
             Some(jiuxiao_ui::ShellAction::ActivateApp(id)) => {
                 (Some(id), false, false, false, false, false)
             }
-            Some(jiuxiao_ui::ShellAction::OpenLauncher) => {
-                (None, true, false, false, false, false)
-            }
+            Some(jiuxiao_ui::ShellAction::OpenLauncher) => (None, true, false, false, false, false),
             Some(jiuxiao_ui::ShellAction::OpenLauncherRing)
             | Some(jiuxiao_ui::ShellAction::OpenPowerMenu) => {
                 (None, false, true, false, false, false)

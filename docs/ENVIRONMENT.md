@@ -105,6 +105,12 @@ Guest access used during development:
    recorded run. It is not yet the guest's visible daily driver; Weston is only
    the test host for the File Manager.
 
+   Later on 2026-12-29 the development VM was VMware Workstation rather than
+   QEMU, and the compositor was run directly on DRM/KMS from `tty2` as a
+   transient logind session on seat0 while Weston stayed on `tty1`. Its
+   desktop, File Manager and Settings windows were visible on the VMware
+   display. That setup and its limits are documented in [`DRM.md`](DRM.md).
+
 Do not replace or close the QEMU window to run a headless test. For automated
 layout captures, render the software previews on the host or capture the guest's
 Weston output without disturbing the visible VM.

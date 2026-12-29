@@ -1,0 +1,14 @@
+=== 2026-12-29 DRM/KMS software-GL runtime evidence ===
+--- software renderer / output initialization / event loop ---
+2026-12-29T16:38:09.623521Z  INFO jiuxiao_compositor::backend::render: software GL renderer detected; multi-pass backdrop blur disabled renderer=llvmpipe (LLVM 23.1.7, 256 bits)
+2026-12-29T16:38:11.888625Z  INFO jiuxiao_compositor::backend::drm: DRM/KMS output initialized (software-composited, GlesRenderer) name=Virtual-1 width=1280 height=800 refresh=60000 scans_out=[DrmFourcc(XR24), DrmFourcc(AR24)]
+2026-12-29T16:38:11.890462Z  INFO jiuxiao_compositor::backend::udev: JiuXiao compositor is ready socket=wayland-2 seat=seat0 backend="drm"
+--- current process ---
+    PID STAT     ELAPSED %CPU   RSS CMD
+  32429 Ssl        02:30 15.4 323180 ./target/debug/jiuxiao-compositor --backend drm
+--- idle CPU sample (5 s, HZ=100) ---
+idle_cpu_ticks_delta=4 over 5 s
+--- unit state ---
+active
+--- screenshot ---
+docs/test-reports/2026-12-29-drm-software-gl.png (visible VMware display, clean Settings + File Manager frame)

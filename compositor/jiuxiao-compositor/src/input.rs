@@ -4,12 +4,14 @@ use crate::taskbar_drag::TaskbarDrag;
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     desktop::Window,
     input::{
         keyboard::{keysyms as xkb, FilterResult},
-        pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData as PointerGrabStartData, MotionEvent},
+        pointer::{
+            AxisFrame, ButtonEvent, Focus, GrabStartData as PointerGrabStartData, MotionEvent,
+        },
     },
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
     utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
@@ -73,10 +75,7 @@ fn cursor_icon_for_edges(edges: ResizeEdge) -> CursorIcon {
 
 impl JiuXiaoState {
     /// Topmost window under `pos` plus the edge/corner zone at that point.
-    fn edge_resize_target(
-        &self,
-        pos: Point<f64, Logical>,
-    ) -> Option<(Window, ResizeEdge)> {
+    fn edge_resize_target(&self, pos: Point<f64, Logical>) -> Option<(Window, ResizeEdge)> {
         // Use the decorated rectangle: for SSD windows the top edge lives
         // `titlebar_h` pixels above the client surface.
         let (window, rect) = self.window_at_decorated(pos)?;
@@ -103,15 +102,9 @@ impl JiuXiaoState {
         };
         self.focus_window(Some(window.clone()), serial, true);
         let current = toplevel.current_state();
-        if current
-            .states
-            .contains(xdg_toplevel::State::Maximized)
-        {
+        if current.states.contains(xdg_toplevel::State::Maximized) {
             self.unmaximize_window(&window);
-        } else if current
-            .states
-            .contains(xdg_toplevel::State::Fullscreen)
-        {
+        } else if current.states.contains(xdg_toplevel::State::Fullscreen) {
             self.unfullscreen_window(&window);
         }
         let Some(initial_rect) = self.space.element_geometry(&window) else {
@@ -142,7 +135,10 @@ impl JiuXiaoState {
         if pointer.is_grabbed() || self.taskbar_drag.as_ref().is_some_and(|drag| drag.active) {
             return;
         }
-        self.cursor_icon = if self.task_view_open || self.fullscreen.is_some() || self.shell.covers(pos.x, pos.y) {
+        self.cursor_icon = if self.task_view_open
+            || self.fullscreen.is_some()
+            || self.shell.covers(pos.x, pos.y)
+        {
             CursorIcon::Default
         } else {
             self.edge_resize_target(pos)
@@ -158,6 +154,23 @@ impl JiuXiaoState {
                 let time = Event::time_msec(&event);
                 self.process_keyboard(event.key_code(), event.state(), serial, time);
             }
+            // libinput mice and touchpads deliver relative motion. winit only
+            // sends absolute motion, so this arm is specific to the DRM path.
+            InputEvent::PointerMotion { event, .. } => {
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
+                let mut pos = pointer.current_location() + event.delta();
+                if let Some(area) = self.output_geometry() {
+                    let left = area.loc.x as f64;
+                    let top = area.loc.y as f64;
+                    pos.x = pos
+                        .x
+                        .clamp(left, (left + area.size.w as f64 - 1.0).max(left));
+                    pos.y = pos.y.clamp(top, (top + area.size.h as f64 - 1.0).max(top));
+                }
+                self.pointer_motion_to(pos, event.time_msec());
+            }
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 let Some(output) = self.output.clone() else {
                     return;
@@ -166,29 +179,7 @@ impl JiuXiaoState {
                     return;
                 };
                 let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
-                let serial = SERIAL_COUNTER.next_serial();
-                let pointer = self.seat.get_pointer().unwrap();
-                let under = if self.task_view_open
-                    || (self.fullscreen.is_none() && self.shell.covers(pos.x, pos.y))
-                {
-                    None
-                } else {
-                    self.surface_under(pos)
-                };
-                pointer.motion(
-                    self,
-                    under,
-                    &MotionEvent {
-                        location: pos,
-                        serial,
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.frame(self);
-                self.drag_taskbar_app(pos.x, pos.y);
-                self.update_shell_hover(pos.x, pos.y);
-                self.update_pointer_cursor(pos);
-                self.update_titlebar_hover(pos);
+                self.pointer_motion_to(pos, event.time_msec());
             }
             InputEvent::PointerButton { event, .. } => {
                 let pointer = self.seat.get_pointer().unwrap();
@@ -197,7 +188,10 @@ impl JiuXiaoState {
                 let button_state = event.state();
                 let pos = pointer.current_location();
 
-                if button_state == ButtonState::Pressed && !pointer.is_grabbed() && self.taskbar_drag.is_none() {
+                if button_state == ButtonState::Pressed
+                    && !pointer.is_grabbed()
+                    && self.taskbar_drag.is_none()
+                {
                     if self.task_view_open && !self.shell.covers(pos.x, pos.y) {
                         self.shell_pointer_capture = true;
                         if button == BTN_LEFT {
@@ -220,9 +214,9 @@ impl JiuXiaoState {
                                 None => {}
                             },
                             BTN_RIGHT => match action {
-                                Some(jiuxiao_ui::ShellAction::OpenTrayIme) => self
-                                    .shell
-                                    .toggle_flyout(jiuxiao_ui::Flyout::InputLayouts),
+                                Some(jiuxiao_ui::ShellAction::OpenTrayIme) => {
+                                    self.shell.toggle_flyout(jiuxiao_ui::Flyout::InputLayouts)
+                                }
                                 _ => self.open_context_menu(pos.x, pos.y),
                             },
                             BTN_MIDDLE => {
@@ -291,8 +285,10 @@ impl JiuXiaoState {
                                     // Fall through so the grab sees the press.
                                 }
                             }
-                        } else if let Some(window) =
-                            self.space.element_under(pos).map(|(window, _)| window.clone())
+                        } else if let Some(window) = self
+                            .space
+                            .element_under(pos)
+                            .map(|(window, _)| window.clone())
                         {
                             self.focus_window(Some(window), serial, true);
                         } else {
@@ -411,10 +407,42 @@ impl JiuXiaoState {
         }
     }
 
+    /// Move the pointer to an absolute logical position and run the hover,
+    /// drag and cursor updates shared by absolute and relative devices.
+    fn pointer_motion_to(&mut self, pos: Point<f64, Logical>, time: u32) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let pointer = self.seat.get_pointer().unwrap();
+        let under = if self.task_view_open
+            || (self.fullscreen.is_none() && self.shell.covers(pos.x, pos.y))
+        {
+            None
+        } else {
+            self.surface_under(pos)
+        };
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location: pos,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+        self.drag_taskbar_app(pos.x, pos.y);
+        self.update_shell_hover(pos.x, pos.y);
+        self.update_pointer_cursor(pos);
+        self.update_titlebar_hover(pos);
+    }
+
     /// Press or release a key on behalf of the on-screen keyboard.
     pub(crate) fn send_evdev_key(&mut self, code: u32, pressed: bool) {
         let time = self.start_time.elapsed().as_millis() as u32;
-        let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+        let state = if pressed {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
         self.process_keyboard(
             (code + XKB_OFFSET).into(),
             state,
@@ -532,9 +560,9 @@ impl JiuXiaoState {
                             xkb::KEY_Return | xkb::KEY_KP_Enter => {
                                 // Same path as a click, so a closed app starts.
                                 if let Some(id) = state.shell.take_launcher_selection() {
-                                    state.handle_shell_action(
-                                        jiuxiao_ui::ShellAction::LaunchApp(id),
-                                    );
+                                    state.handle_shell_action(jiuxiao_ui::ShellAction::LaunchApp(
+                                        id,
+                                    ));
                                 }
                             }
                             xkb::KEY_BackSpace => state.shell.launcher_backspace(),
@@ -644,8 +672,14 @@ mod tests {
 
     #[test]
     fn resize_cursor_matches_edge_direction() {
-        assert_eq!(cursor_icon_for_edges(ResizeEdge::LEFT), CursorIcon::EwResize);
-        assert_eq!(cursor_icon_for_edges(ResizeEdge::RIGHT), CursorIcon::EwResize);
+        assert_eq!(
+            cursor_icon_for_edges(ResizeEdge::LEFT),
+            CursorIcon::EwResize
+        );
+        assert_eq!(
+            cursor_icon_for_edges(ResizeEdge::RIGHT),
+            CursorIcon::EwResize
+        );
         assert_eq!(cursor_icon_for_edges(ResizeEdge::TOP), CursorIcon::NsResize);
         assert_eq!(
             cursor_icon_for_edges(ResizeEdge::BOTTOM),

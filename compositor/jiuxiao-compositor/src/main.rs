@@ -1,22 +1,21 @@
-//! JiuXiao OS compositor (nested winit MVP).
+//! JiuXiao OS compositor.
 //!
-//! This is an independent Smithay compositor. It does not embed or wrap
-//! another desktop shell. It currently runs as a nested Wayland compositor
-//! inside an existing graphical session; DRM/KMS and XWayland are not yet
-//! implemented.
+//! A standalone Smithay Wayland compositor. The winit backend runs nested
+//! inside an existing Wayland or X11 session, while the Linux DRM/KMS backend
+//! takes over the primary GPU directly from a TTY or display manager.
 
-mod ime;
+mod backend;
 mod background;
 mod decorations;
 mod effects;
 mod grabs;
 mod handlers;
+mod ime;
 mod input;
 mod shell;
 mod state;
 mod task_view;
 mod taskbar_drag;
-mod winit;
 
 use std::error::Error;
 
@@ -27,26 +26,30 @@ use smithay::reexports::{
 use state::JiuXiaoState;
 use tracing::warn;
 
+use backend::{Backend, BackendChoice};
+
 pub struct CalloopData {
     pub state: JiuXiaoState,
     pub display_handle: DisplayHandle,
-    /// Owned here so every calloop source (Wayland dispatch, input, timer)
-    /// can ask the nested winit window for a redraw without keeping a
-    /// continuous 60 Hz repaint loop alive.
-    pub backend: Option<winit::JiuXiaoBackend>,
+    /// Presentation backend. `None` only during startup, before
+    /// [`backend::init`] has created it.
+    pub backend: Option<Backend>,
 }
 
 fn print_help() {
     println!(
-        "jiuxiao-compositor — nested Smithay/Wayland compositor\n\n\
-         USAGE:\n  jiuxiao-compositor [--command PROGRAM [ARGS...]] [--desktop ID]\n\n\
+        "jiuxiao-compositor — JiuXiao OS's Smithay Wayland compositor\n\n\
+         USAGE:\n  jiuxiao-compositor [--backend auto|drm|winit] [--command PROGRAM [ARGS...]] [--desktop ID]\n\n\
          OPTIONS:\n  \
+         --backend auto|drm|winit      presentation backend (default: auto)\n      \
+                                       auto = winit when WAYLAND_DISPLAY or DISPLAY is set,\n      \
+                                       otherwise DRM/KMS on the primary seat\n  \
          --command PROGRAM [ARGS...]  start a program after the socket is ready\n  \
          --desktop ID                 launch an XDG desktop ID (for example firefox.desktop)\n  \
          --help                       show this message\n\n\
-         The compositor currently runs through Smithay's winit backend. It must be\n\
-         started inside an existing Wayland or X11 session; DRM/KMS has not been\n\
-         implemented yet."
+         DRM/KMS runs directly on the active TTY or display-manager session using\n\
+         libseat/udev/libinput. It needs a working EGL/GBM stack. winit runs nested\n\
+         inside an existing Wayland or X11 session."
     );
 }
 
@@ -64,6 +67,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
+    let mut choice = BackendChoice::Auto;
+    if let Some(position) = args.iter().position(|arg| arg == "--backend") {
+        let Some(value) = args.get(position + 1) else {
+            eprintln!("--backend requires auto, drm or winit");
+            return Ok(());
+        };
+        match BackendChoice::parse(value) {
+            Some(parsed) => choice = parsed,
+            None => {
+                eprintln!("unknown backend {value:?}; expected auto, drm or winit");
+                return Ok(());
+            }
+        }
+    }
+
     let mut event_loop: EventLoop<CalloopData> = EventLoop::try_new()?;
     let display: Display<JiuXiaoState> = Display::new()?;
     let display_handle = display.handle();
@@ -74,7 +92,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         backend: None,
     };
 
-    winit::init_winit(&mut event_loop, &mut data)?;
+    backend::init(&mut event_loop, &mut data, choice)?;
     data.state.start_input_method();
 
     if let Some(position) = args.iter().position(|arg| arg == "--command") {
@@ -102,9 +120,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    event_loop.run(None, &mut data, |_| {
-        // The winit callback stops the loop on CloseRequested.
-    })?;
+    event_loop.run(None, &mut data, |_| {})?;
 
     Ok(())
 }

@@ -68,9 +68,13 @@ wallpaper is always used.
 
 After each rendered frame the compositor calls `send_frame` for every mapped
 window and layer surface with the elapsed time, and flushes clients.
-There is no `wp_presentation` feedback protocol, no explicit pacing beyond the
-winit backend, and no measured frame time. The nested backend is a development
-target only.
+The nested winit backend is paced by the host's redraw events. The DRM/KMS
+backend allows at most one queued frame, waits for the previous buffer's
+VBlank, and falls back to a refresh-rate timer when a virtual driver does not
+deliver VBlank. On software GL it forces full-output damage, skips the
+launcher's multi-pass blur, and calls `glFinish` before page flip. There is
+still no `wp_presentation` feedback protocol and no instrumented frame-time
+measurement.
 
 ## Scale
 

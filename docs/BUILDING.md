@@ -27,9 +27,12 @@ requirement.
 
 ## Compositor on Linux
 
-`compositor/jiuxiao-compositor` uses Smithay `=0.7.1` with only
-`backend_winit`, `wayland_frontend`, and `desktop` features enabled. The winit
-backend requires a running Wayland or X11 session on the target machine.
+`compositor/jiuxiao-compositor` uses Smithay `=0.7.1`. The winit backend
+requires a running Wayland or X11 session on the target machine. On Linux the
+crate also enables `backend_drm`, `backend_gbm`, `backend_libinput`,
+`backend_udev`, `backend_session_libseat`, `backend_egl`, `renderer_gl`,
+`wayland_frontend` and `desktop` for the native DRM/KMS backend; no
+`smithay-drm-extras` dependency is used.
 
 Install the Rust toolchain and the native libraries needed by the winit
 backend. On Arch Linux the following packages are the baseline used by the
@@ -37,11 +40,14 @@ development VM; QEMU validation also needs Weston and a seat manager:
 
 ```sh
 sudo pacman -S --needed rust cargo pkgconf wayland wayland-protocols \
-    libxkbcommon mesa libglvnd libx11 libxcursor libxi libxrandr
+    libxkbcommon mesa libglvnd libx11 libxcursor libxi libxrandr \
+    libinput libseat libudev
 ```
 
 For the visible VM display path add `weston` and `seatd` (and a QEMU build
-with GTK display support on the host).
+with GTK display support on the host). Running the native backend also needs
+an active local seat/logind session that grants DRM master and input access;
+see [`DRM.md`](DRM.md).
 
 Then:
 
@@ -51,11 +57,12 @@ cargo build -p jiuxiao-file-manager
 cargo test -p jiuxiao-core -p jiuxiao-ui -p jiuxiao-sdk -p jiuxiao-runtime -p jiuxiao-cli
 ```
 
-The Linux binaries have been linked and launched inside the Arch QEMU guest.
-The File Manager is displayed on the guest's Weston DRM output; the nested
-JiuXiao compositor reaches its ready state but its visible session is not yet
-fully validated. If a native library is missing, adjust the package list
-against the linker message.
+The Linux binaries have been linked and launched inside the Arch guest. The
+File Manager has been displayed on Weston and on JiuXiao's own DRM/KMS
+backend; the native backend was verified on a single `vmwgfx`/`llvmpipe`
+output. See [`DRM.md`](DRM.md) and [`TESTING.md`](TESTING.md) for what remains
+unverified. If a native library is missing, adjust the package list against
+the linker message.
 
 ### Cross-checking from a non-Linux host
 

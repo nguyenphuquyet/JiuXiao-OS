@@ -13,9 +13,26 @@ chrono.workspace = true
 jiuxiao-core = { path = "../../crates/jiuxiao-core" }
 jiuxiao-ui = { path = "../../framework/jiuxiao-ui" }
 jiuxiao-runtime = { path = "../../runtime/jiuxiao-runtime" }
-smithay = { version = "=0.7.1", default-features = false, features = ["backend_winit", "wayland_frontend", "desktop"] }
+smithay = { version = "=0.7.1", default-features = false, features = ["backend_winit", "wayland_frontend", "desktop", "renderer_gl"] }
 tiny-skia.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 winit = { version = "0.30", default-features = false }
 xkbcommon = "0.8"
+
+# DRM/KMS, libseat, udev and libinput are Linux-only. Keeping these features on
+# a target-specific dependency lets the compositor still type-check as a winit
+# application on the Windows development host. Smithay 0.7.1 already contains
+# DrmCompositor/DrmOutputManager; no smithay-drm-extras dependency is needed.
+[target.'cfg(target_os = "linux")'.dependencies]
+smithay = { version = "=0.7.1", default-features = false, features = [
+    "backend_drm",
+    "backend_gbm",
+    "backend_libinput",
+    "backend_udev",
+    "backend_session_libseat",
+    "backend_egl",
+    "renderer_gl",
+    "wayland_frontend",
+    "desktop",
+] }
