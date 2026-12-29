@@ -687,7 +687,11 @@ fn thumbnail_elements(
                 (f64::from(x), f64::from(y)),
                 &decoration.buffer,
                 None,
-                None,
+                // Without a source rectangle smithay crops the buffer to the
+                // destination size; name the whole titlebar so it is scaled.
+                Some(Rectangle::from_size(
+                    (f64::from(decoration.width), f64::from(decoration.height)).into(),
+                )),
                 Some(Size::from((target_w, deco_h))),
                 Kind::Unspecified,
             ) {
@@ -745,7 +749,10 @@ fn thumbnail_elements(
                 layer.transform(),
                 effects.corner_program(),
             )
-            .within(content),
+            .within(Rectangle::new(
+                Point::from((x, y)),
+                Size::from((target_w, total_h)),
+            )),
         ));
     }
     elements

@@ -35,7 +35,7 @@ compositor and File Manager excluded from the default members.
 
 | Area | State | Evidence |
 |---|---|---|
-| `jiuxiao-core` config, `.desktop` discovery, launch plans, motion/material tokens, icons, interface translations | Implemented | 39 host tests |
+| `jiuxiao-core` config, `.desktop` discovery (including user `Hidden=true` overrides), launch plans, motion/material tokens, icons, interface translations | Implemented | 40 host tests |
 | `jiuxiao-ui` software shell scenes, tokens, themes, typography, controls, window chrome, flyouts | Implemented; not a complete application toolkit | 76 host tests; taskbar/window-chrome preview examples |
 | `jiuxiao-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
 | `jiuxiao-runtime` discovery and launch environment | Implemented | 3 host tests |

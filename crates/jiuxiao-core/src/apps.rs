@@ -405,6 +405,7 @@ impl ApplicationCatalog {
         path_env: Option<&OsStr>,
     ) -> Self {
         let mut seen = BTreeMap::<String, DesktopEntry>::new();
+        let mut claimed = std::collections::BTreeSet::<String>::new();
 
         for data_dir in data_dirs {
             let applications = data_dir.join("applications");
@@ -413,9 +414,12 @@ impl ApplicationCatalog {
             files.sort();
 
             for (id, path) in files {
-                if seen.contains_key(&id) {
+                if claimed.contains(&id) {
                     continue;
                 }
+                // The first file with an ID wins even when it hides the app, so a
+                // user file can remove a system entry.
+                claimed.insert(id.clone());
                 let Ok(contents) = fs::read_to_string(&path) else {
                     continue;
                 };
@@ -759,6 +763,33 @@ mod tests {
         assert_eq!(catalog.entries().len(), 1);
         assert_eq!(catalog.entries()[0].name, "Home Demo");
         assert_eq!(catalog.entries()[0].id, "demo.desktop");
+    }
+
+    #[test]
+    fn hidden_user_override_keeps_the_system_entry_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let system = dir.path().join("system");
+        let desktop = "duplicate.desktop";
+        fs::create_dir_all(home.join("applications")).unwrap();
+        fs::create_dir_all(system.join("applications")).unwrap();
+        fs::write(
+            system.join("applications").join(desktop),
+            "[Desktop Entry]\nType=Application\nName=File Manager\nExec=nautilus\n",
+        )
+        .unwrap();
+        fs::write(
+            home.join("applications").join(desktop),
+            "[Desktop Entry]\nType=Application\nName=File Manager\nExec=true\nHidden=true\n",
+        )
+        .unwrap();
+
+        let catalog = ApplicationCatalog::discover_in(
+            &[home, system],
+            Some("JiuXiao"),
+            Some(OsStr::new("")),
+        );
+        assert!(catalog.entries().is_empty());
     }
 
     #[test]

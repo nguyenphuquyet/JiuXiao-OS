@@ -1,0 +1,7 @@
+    Checking jiuxiao-core v0.1.0 (E:\HarmoneyOS Dessktop Linux\crates\jiuxiao-core)
+    Checking jiuxiao-ui v0.1.0 (E:\HarmoneyOS Dessktop Linux\framework\jiuxiao-ui)
+    Checking jiuxiao-runtime v0.1.0 (E:\HarmoneyOS Dessktop Linux\runtime\jiuxiao-runtime)
+    Checking jiuxiao-settings v0.1.0 (E:\HarmoneyOS Dessktop Linux\applications\settings)
+    Checking jiuxiao-file-manager v0.1.0 (E:\HarmoneyOS Dessktop Linux\applications\file-manager)
+    Checking jiuxiao-compositor v0.1.0 (E:\HarmoneyOS Dessktop Linux\compositor\jiuxiao-compositor)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 45.89s

@@ -3,18 +3,18 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 on the Windows development host
 and the Arch Linux guest described in [`ENVIRONMENT.md`](ENVIRONMENT.md), for
-JiuXiao OS 1.1.0.
+JiuXiao OS 1.1.1.
 
 ## Host test results
 
 | Crate | Tests | Result | Log |
 |---|---:|---|---|
-| `jiuxiao-core` | 39 | passed | [`test-reports/2026-12-29-jiuxiao-1.1.0-host-tests.log`](test-reports/2026-12-29-jiuxiao-1.1.0-host-tests.log) |
+| `jiuxiao-core` | 40 | passed | [`test-reports/2026-12-29-jiuxiao-1.1.1-host-tests.log`](test-reports/2026-12-29-jiuxiao-1.1.1-host-tests.log) |
 | `jiuxiao-ui` | 76 | passed | same |
 | `jiuxiao-sdk` | 6 | passed | same |
 | `jiuxiao-runtime` | 3 | passed | same |
 | `jiuxiao-cli` | 5 | passed | same |
-| **Total** | **129** | **129 passed, 0 failed** | |
+| **Total** | **130** | **130 passed, 0 failed** | |
 
 Run the default workspace members with:
 
@@ -31,13 +31,15 @@ built and tested in the Arch Linux guest:
   background-process matching, taskbar drag, decorations and titlebar
   hit-boxes).
 
-Log: [`test-reports/2026-12-29-jiuxiao-1.1.0-vm-tests.log`](test-reports/2026-12-29-jiuxiao-1.1.0-vm-tests.log).
+Log: [`test-reports/2026-12-29-jiuxiao-1.1.1-vm-tests.log`](test-reports/2026-12-29-jiuxiao-1.1.1-vm-tests.log).
 
 What the host tests cover:
 
 - Config defaults, migration, validation, and atomic save.
 - `.desktop` discovery, tokenization, no-shell launch plans, Exec field codes,
-  desktop filtering, TryExec, catalog lookup and matching.
+  desktop filtering, TryExec, catalog lookup and matching, and user
+  `Hidden=true` overrides claiming an id so a lower-precedence entry stays
+  hidden.
 - Icon lookup, embedded first-party artwork and the original monogram fallback.
 - Central HMSymbol catalog: unique official codepoint plane, every symbol
   renders, and explicit regression checks for the File Manager's filled
@@ -72,7 +74,7 @@ cargo check -p jiuxiao-compositor -p jiuxiao-file-manager \
 ```
 
 Result: clean, zero warnings (2026-12-29). Log:
-[`test-reports/2026-12-29-jiuxiao-1.1.0-linux-check.log`](test-reports/2026-12-29-jiuxiao-1.1.0-linux-check.log).
+[`test-reports/2026-12-29-jiuxiao-1.1.1-linux-check.log`](test-reports/2026-12-29-jiuxiao-1.1.1-linux-check.log).
 
 This is a Linux-target type check from Windows, not a runtime test. The same
 crates were linked and run in the guest as described below.
@@ -87,10 +89,10 @@ OpenGL). Do not cite a headless run as UI evidence.
 
 Evidence collected on 2026-12-29:
 
-- **Build and launch (1.1.0).** After installing the input-method packages, an
-  offline guest build of the compositor, File Manager and Settings finished in
-  11m 24s with no warnings. The 1.1.0 compositor and File Manager were
-  restarted; the compositor logged
+- **Build and launch (1.1.1).** An offline guest build of the compositor, File
+  Manager and Settings finished in 8m 30s with no warnings. The 1.1.1
+  compositor and File Manager were restarted (PIDs 22327 and 22630); the
+  compositor logged
   `JiuXiao compositor is ready` at 1280 x 800 and showed the desktop, wallpaper
   and taskbar in the visible VM window, with the File Manager interface in
   Vietnamese.
@@ -114,16 +116,29 @@ Evidence collected on 2026-12-29:
   typing works interactively in `foot`. IBus was not live-tested. An automated
   `wtype` probe typed `tieengs vieetj` literally through the virtual-keyboard
   protocol, so it was not used as evidence of composition.
+- **Duplicate File Manager entry (1.1.1).** The VM still had the earlier
+  Harmony `~/.local/share/applications/org.harmony.files.desktop` entry
+  (`Exec=harmony-file-manager`) alongside JiuXiao's built-in
+  `org.jiuxiao.files.desktop`. `an-file-manager.sh` rewrote the legacy entry as
+  a `Hidden=true` override and kept the original as
+  `org.harmony.files.desktop.bak`. The override file, backup and script output
+  were confirmed in the guest. The catalog change is covered by the new
+  regression test; the launcher was not re-screenshotted after the override.
+- **Preview titlebars (1.1.1).** Window-preview titlebars now pass the full
+  source rectangle, so the titlebar bitmap is scaled to the preview width
+  instead of cropped; preview content is clipped to the window rectangle. This
+  is a source change with unit-test coverage; a new preview screenshot was not
+  captured for 1.1.1.
 - **Window previews (1.0.2).** Hovering the terminal's taskbar icon showed its
   frosted preview card with title, close button and a live thumbnail. 1.0.2
   shapes thumbnails from whole-window geometry, composites each surface-tree
   layer in front-to-back order and clips layers that fall outside the window
   (such as client-drawn shadows). Screenshot:
   [`screenshots/vmware-jiuxiao-1.0.2-window-preview.png`](screenshots/vmware-jiuxiao-1.0.2-window-preview.png).
-- **Idle CPU.** With the desktop left untouched, the compositor used 2 CPU
-  ticks over 8 seconds at HZ=100 (~0.25%) in the nested llvmpipe session. The
-  measurement was repeated on 1.0.2 and again on 1.1.0 with fcitx5, File
-  Manager, Settings and foot open, with the same result.
+- **Idle CPU.** With the desktop left untouched, the compositor used 1 CPU tick
+  over 8 seconds at HZ=100 (~0.125%) on the restarted 1.1.1 compositor. Earlier
+  runs measured 2 ticks (~0.25%) on 1.0.2 and 1.1.0 with fcitx5, File Manager,
+  Settings and foot open.
 - **File Manager unit tests** — 12 passed; **compositor unit tests** — 9 passed.
   One stale decoration test expected an empty hit box where the old
   non-scaled controls used to be; the assertion was corrected to match the
@@ -133,10 +148,12 @@ Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
 backdrop blur, the power menu, dark mode, taskbar flyout/context menus, the
 calendar panel and the on-screen keyboard. Not every one of those flows was
-repeated on the final JiuXiao 1.1.0 binary; the 1.1.0 input-method work was
+repeated on the final JiuXiao 1.1.1 binary; the 1.1.0 input-method work was
 checked interactively as described above, the 1.0.2 preview change was verified
 by its unit tests and a live preview card, and the other later changes were
-verified by tests and visual inspection of the specific changed screens.
+verified by tests and visual inspection of the specific changed screens. The
+1.1.1 preview-titlebar scaling and `Hidden=true` precedence fixes are covered
+by tests; the 1.1.1 override was applied to the guest and its files inspected.
 
 The VM window is left running and visible for the project owner to inspect.
 Helper scripts, VM disks and serial logs live in the ignored `.research/` and
