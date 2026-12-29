@@ -13,14 +13,16 @@ see [`THIRD_PARTY.md`](THIRD_PARTY.md) and
 The project is an early prototype, not a finished desktop environment. It has
 native Rust/Wayland File Manager and Settings clients, a software-rendered
 shell (taskbar with auto-hide, pinning, drag-to-reorder, context menus and tray
-flyouts including a background-app list;
+flyouts including a background-app list and input-method menu;
 launcher with backdrop blur; Task View; window previews; power menu; Control
 Center; calendar; on-screen keyboard and window chrome) and a nested Smithay
 compositor. The interface is available in Vietnamese, English and Chinese, and
 Settings and File Manager follow the chosen language (see
 [Interface languages](docs/I18N.md)). Settings adds nested pages for appearance,
 text size, wallpaper, taskbar, app grid, network details, volume/mute,
-accessibility and restoring defaults. The compositor, File Manager and Settings
+accessibility and restoring defaults. Input-method support targets fcitx5 and
+IBus, with Telex/VNI switching from the taskbar and candidate popups (see
+[Input methods](docs/IME.md)). The compositor, File Manager and Settings
 have been built and exercised in an Arch Linux guest VM (VMware Workstation) at
 1280x800. Browser, App Store, System Monitor and the other first-party
 applications do not exist yet.
@@ -38,7 +40,7 @@ compositor and File Manager excluded from the default members.
 | `jiuxiao-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
 | `jiuxiao-runtime` discovery and launch environment | Implemented | 3 host tests |
 | `jiuxiao` CLI and six project templates | Implemented | 5 host tests; generated projects built and ran end to end |
-| `jiuxiao-compositor` nested winit compositor | Runs a nested desktop session in an Arch Linux VM | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; idle redraw fixed (see [Performance](docs/PERFORMANCE.md)) |
+| `jiuxiao-compositor` nested winit compositor | Runs a nested desktop session in an Arch Linux VM | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); idle redraw fixed (see [Performance](docs/PERFORMANCE.md)) |
 | Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; integrated with the nested compositor | 76 `jiuxiao-ui` host tests; live shell verified in the VM |
 | Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; interface localized; no dedicated end-to-end tests yet |
 | Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark), Language and nested preference pages; volume/mute uses `wpctl` when available |
@@ -57,6 +59,9 @@ What has **not** been verified:
   automated end-to-end tests.
 - Background-application detection in the tray chevron matches process names
   from `/proc`; it does not provide per-application tray icons or menus.
+- Input methods were verified with fcitx5 + Unikey in the VM. IBus, other
+  engines, and text-input compatibility outside the tested terminal are not
+  verified.
 
 ## Quick start
 
@@ -87,6 +92,11 @@ jiuxiao-compositor                 # nested inside an existing Wayland or X11 se
 jiuxiao-file-manager               # native File Manager, e.g. on a Wayland display
 jiuxiao-settings                   # native Settings client, e.g. on a Wayland display
 ```
+
+Vietnamese input through fcitx5 (recommended) or IBus needs the corresponding
+daemon and Unikey engine installed on the host; the repository does not bundle
+them. See [Input methods](docs/IME.md) for the supported shortcuts, the files
+the compositor writes, and what has and has not been verified.
 
 The compositor is **not** a login session yet. It has no DRM/KMS backend and
 must be started from an existing graphical session.

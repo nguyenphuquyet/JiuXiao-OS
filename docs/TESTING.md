@@ -3,13 +3,13 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 on the Windows development host
 and the Arch Linux guest described in [`ENVIRONMENT.md`](ENVIRONMENT.md), for
-JiuXiao OS 1.0.2.
+JiuXiao OS 1.1.0.
 
 ## Host test results
 
 | Crate | Tests | Result | Log |
 |---|---:|---|---|
-| `jiuxiao-core` | 39 | passed | [`test-reports/2026-12-29-jiuxiao-1.0.2-host-tests.log`](test-reports/2026-12-29-jiuxiao-1.0.2-host-tests.log) |
+| `jiuxiao-core` | 39 | passed | [`test-reports/2026-12-29-jiuxiao-1.1.0-host-tests.log`](test-reports/2026-12-29-jiuxiao-1.1.0-host-tests.log) |
 | `jiuxiao-ui` | 76 | passed | same |
 | `jiuxiao-sdk` | 6 | passed | same |
 | `jiuxiao-runtime` | 3 | passed | same |
@@ -31,7 +31,7 @@ built and tested in the Arch Linux guest:
   background-process matching, taskbar drag, decorations and titlebar
   hit-boxes).
 
-Log: [`test-reports/2026-12-29-jiuxiao-1.0.2-vm-tests.log`](test-reports/2026-12-29-jiuxiao-1.0.2-vm-tests.log).
+Log: [`test-reports/2026-12-29-jiuxiao-1.1.0-vm-tests.log`](test-reports/2026-12-29-jiuxiao-1.1.0-vm-tests.log).
 
 What the host tests cover:
 
@@ -72,7 +72,7 @@ cargo check -p jiuxiao-compositor -p jiuxiao-file-manager \
 ```
 
 Result: clean, zero warnings (2026-12-29). Log:
-[`test-reports/2026-12-29-jiuxiao-1.0.2-linux-check.log`](test-reports/2026-12-29-jiuxiao-1.0.2-linux-check.log).
+[`test-reports/2026-12-29-jiuxiao-1.1.0-linux-check.log`](test-reports/2026-12-29-jiuxiao-1.1.0-linux-check.log).
 
 This is a Linux-target type check from Windows, not a runtime test. The same
 crates were linked and run in the guest as described below.
@@ -87,9 +87,10 @@ OpenGL). Do not cite a headless run as UI evidence.
 
 Evidence collected on 2026-12-29:
 
-- **Build and launch (1.0.2).** An incremental offline guest build of the
-  compositor, File Manager and Settings finished in 36.33 s with no warnings.
-  The 1.0.2 compositor and File Manager were restarted; the compositor logged
+- **Build and launch (1.1.0).** After installing the input-method packages, an
+  offline guest build of the compositor, File Manager and Settings finished in
+  11m 24s with no warnings. The 1.1.0 compositor and File Manager were
+  restarted; the compositor logged
   `JiuXiao compositor is ready` at 1280 x 800 and showed the desktop, wallpaper
   and taskbar in the visible VM window, with the File Manager interface in
   Vietnamese.
@@ -103,6 +104,16 @@ Evidence collected on 2026-12-29:
   File Manager text switched to Vietnamese without a restart.
 - **Window controls.** The Settings titlebar was checked visually: minimize,
   maximize and close appear in the same order and shape as File Manager.
+- **Input methods (1.1.0).** The VM started without any input-method daemon.
+  `fcitx5` 5.1.25-1, `fcitx5-unikey` 5.1.13-1, `fcitx5-configtool` 5.1.18-1 and
+  `fcitx5-gtk` 5.1.8-1 were installed for the test. On the 1.1.0 run the
+  compositor started `fcitx5 -d` after the nested window became ready, created
+  `~/.config/fcitx5/profile`, added `ShareInputState=All` to the fcitx5
+  configuration, and selected the `unikey` engine. The taskbar badge switched
+  from `EN` to `VI`, and the project owner confirmed that Vietnamese Telex
+  typing works interactively in `foot`. IBus was not live-tested. An automated
+  `wtype` probe typed `tieengs vieetj` literally through the virtual-keyboard
+  protocol, so it was not used as evidence of composition.
 - **Window previews (1.0.2).** Hovering the terminal's taskbar icon showed its
   frosted preview card with title, close button and a live thumbnail. 1.0.2
   shapes thumbnails from whole-window geometry, composites each surface-tree
@@ -111,7 +122,8 @@ Evidence collected on 2026-12-29:
   [`screenshots/vmware-jiuxiao-1.0.2-window-preview.png`](screenshots/vmware-jiuxiao-1.0.2-window-preview.png).
 - **Idle CPU.** With the desktop left untouched, the compositor used 2 CPU
   ticks over 8 seconds at HZ=100 (~0.25%) in the nested llvmpipe session. The
-  measurement was repeated on 1.0.2 with the same result.
+  measurement was repeated on 1.0.2 and again on 1.1.0 with fcitx5, File
+  Manager, Settings and foot open, with the same result.
 - **File Manager unit tests** — 12 passed; **compositor unit tests** — 9 passed.
   One stale decoration test expected an empty hit box where the old
   non-scaled controls used to be; the assertion was corrected to match the
@@ -121,9 +133,10 @@ Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
 backdrop blur, the power menu, dark mode, taskbar flyout/context menus, the
 calendar panel and the on-screen keyboard. Not every one of those flows was
-repeated on the final JiuXiao 1.0.2 binary; the 1.0.2 preview change was
-verified by its unit tests and a live preview card, and the other later changes
-were verified by tests and visual inspection of the specific changed screens.
+repeated on the final JiuXiao 1.1.0 binary; the 1.1.0 input-method work was
+checked interactively as described above, the 1.0.2 preview change was verified
+by its unit tests and a live preview card, and the other later changes were
+verified by tests and visual inspection of the specific changed screens.
 
 The VM window is left running and visible for the project owner to inspect.
 Helper scripts, VM disks and serial logs live in the ignored `.research/` and

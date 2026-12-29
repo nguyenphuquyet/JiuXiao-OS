@@ -276,4 +276,5 @@ pub(super) const STRINGS: &[(&str, &str, &str)] = &[
     ("固定的应用和语言会保留", "Giữ nguyên ứng dụng đã ghim và ngôn ngữ", "Pinned apps and language are kept"),
     ("状态", "Trạng thái", "Status"),
     ("MAC 地址", "Địa chỉ MAC", "MAC address"),
+    ("输入法设置", "Cài đặt bộ gõ", "Input method settings"),
 ];

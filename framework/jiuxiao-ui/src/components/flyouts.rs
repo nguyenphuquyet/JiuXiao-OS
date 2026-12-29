@@ -41,37 +41,39 @@ pub enum Flyout {
 pub enum InputLayout {
     #[default]
     English,
-    Vietnamese,
+    Telex,
+    Vni,
 }
 
 impl InputLayout {
-    pub const ALL: [Self; 2] = [Self::English, Self::Vietnamese];
+    pub const ALL: [Self; 3] = [Self::English, Self::Telex, Self::Vni];
 
     pub const fn badge(self) -> &'static str {
         match self {
             Self::English => "EN",
-            Self::Vietnamese => "VI",
+            Self::Telex | Self::Vni => "VI",
         }
     }
 
     pub const fn xkb(self) -> &'static str {
         match self {
             Self::English => "us",
-            Self::Vietnamese => "vn",
+            Self::Telex | Self::Vni => "vn",
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::English => "English (US)",
-            Self::Vietnamese => "Tiếng Việt (VN)",
+            Self::Telex => "Tiếng Việt - Telex",
+            Self::Vni => "Tiếng Việt - VNI",
         }
     }
 
     pub const fn next(self) -> Self {
         match self {
-            Self::English => Self::Vietnamese,
-            Self::Vietnamese => Self::English,
+            Self::English => Self::Telex,
+            Self::Telex | Self::Vni => Self::English,
         }
     }
 }
@@ -218,6 +220,7 @@ fn menu_items(snapshot: &ShellSnapshot, flyout: &Flyout) -> (String, Vec<Item>) 
                     let symbol = if *layout == snapshot.input_layout { Symbol::Check } else { Symbol::Keyboard };
                     item(symbol, layout.label(), ShellAction::SelectInputLayout(*layout))
                 })
+                .chain([item(Symbol::Settings, tr("输入法设置"), ShellAction::OpenImeSettings)])
                 .collect(),
         ),
         Flyout::Calendar(_) | Flyout::Keyboard => (String::new(), Vec::new()),
@@ -433,7 +436,7 @@ fn key_label(code: u32, layout: InputLayout, shift: bool) -> &'static str {
     if code == 43 {
         return if shift { "|" } else { "\\" };
     }
-    if layout == InputLayout::Vietnamese && !shift {
+    if layout != InputLayout::English && !shift {
         const VN_MARKS: [&str; 11] = ["ă", "â", "ê", "ô", "huyền", "hỏi", "ngã", "sắc", "nặng", "đ", "-"];
         if (2..2 + VN_MARKS.len() as u32).contains(&code) {
             return VN_MARKS[(code - 2) as usize];

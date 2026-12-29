@@ -5,6 +5,7 @@
 //! inside an existing graphical session; DRM/KMS and XWayland are not yet
 //! implemented.
 
+mod ime;
 mod background;
 mod decorations;
 mod effects;
@@ -50,6 +51,7 @@ fn print_help() {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    ime::set_environment();
     if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     } else {
@@ -73,6 +75,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     winit::init_winit(&mut event_loop, &mut data)?;
+    data.state.start_input_method();
 
     if let Some(position) = args.iter().position(|arg| arg == "--command") {
         let Some(program) = args.get(position + 1) else {

@@ -219,7 +219,12 @@ impl JiuXiaoState {
                                 Some(action) => self.handle_shell_action(action),
                                 None => {}
                             },
-                            BTN_RIGHT => self.open_context_menu(pos.x, pos.y),
+                            BTN_RIGHT => match action {
+                                Some(jiuxiao_ui::ShellAction::OpenTrayIme) => self
+                                    .shell
+                                    .toggle_flyout(jiuxiao_ui::Flyout::InputLayouts),
+                                _ => self.open_context_menu(pos.x, pos.y),
+                            },
                             BTN_MIDDLE => {
                                 if let Some(jiuxiao_ui::ShellAction::ActivateApp(id)) = action {
                                     self.handle_shell_action(
@@ -432,7 +437,7 @@ impl JiuXiaoState {
             // Space
             57 => {
                 self.shell.close_overlays();
-                self.set_input_layout(self.shell.snapshot.input_layout.next());
+                self.toggle_input_language();
             }
             _ => return false,
         }
@@ -467,6 +472,11 @@ impl JiuXiaoState {
                     {
                         state.close_task_view();
                     }
+                    return FilterResult::Intercept(());
+                }
+
+                if pressed && modifiers.ctrl && keysym.raw() == xkb::KEY_space {
+                    state.toggle_input_language();
                     return FilterResult::Intercept(());
                 }
 

@@ -74,6 +74,7 @@ pub enum ShellAction {
     ToggleSearchBox,
     ToggleAutoHide,
     SelectInputLayout(InputLayout),
+    OpenImeSettings,
     /// Step the calendar by months; 0 returns to today.
     CalendarMonth(i32),
     /// Expand or collapse the calendar with the arrow on the date bar.

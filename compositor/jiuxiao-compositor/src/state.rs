@@ -148,6 +148,7 @@ pub struct JiuXiaoState {
     /// Last click on an SSD titlebar drag region, for double-click maximize.
     pub last_titlebar_press: Option<(WlSurface, Instant)>,
     pub window_preview: WindowPreviewRuntime,
+    pub last_vietnamese: jiuxiao_ui::InputLayout,
     pub task_view_open: bool,
     /// Cached scene, built by the renderer while Task View is open.
     pub task_view: Option<crate::task_view::TaskView>,
@@ -167,6 +168,9 @@ impl JiuXiaoState {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let popups = PopupManager::default();
+        smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
+        smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, |_| true);
+        smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true);
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "jiuxiao-seat");
@@ -225,6 +229,7 @@ impl JiuXiaoState {
             titlebar_hover: None,
             last_titlebar_press: None,
             window_preview: WindowPreviewRuntime::default(),
+            last_vietnamese: jiuxiao_ui::InputLayout::Telex,
             task_view_open: false,
             task_view: None,
         }
@@ -816,7 +821,25 @@ impl JiuXiaoState {
         }
     }
 
+    /// English to the last Vietnamese method used, and back.
+    pub fn toggle_input_language(&mut self) {
+        let current = self.shell.snapshot.input_layout;
+        let next = if current == jiuxiao_ui::InputLayout::English {
+            self.last_vietnamese
+        } else {
+            self.last_vietnamese = current;
+            jiuxiao_ui::InputLayout::English
+        };
+        self.set_input_layout(next);
+    }
+
     pub fn set_input_layout(&mut self, layout: jiuxiao_ui::InputLayout) {
+        // With an IME the daemon composes text, over an unchanged US layout.
+        if crate::ime::switch_engine(layout) {
+            self.shell.snapshot.input_layout = layout;
+            self.shell.invalidate();
+            return;
+        }
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -1281,7 +1304,11 @@ impl JiuXiaoState {
                 self.shell.refresh_background_apps();
                 self.shell.toggle_flyout(Flyout::BackgroundApps)
             }
-            ShellAction::OpenTrayIme => self.shell.toggle_flyout(Flyout::InputLayouts),
+            ShellAction::OpenTrayIme => self.toggle_input_language(),
+            ShellAction::OpenImeSettings => {
+                self.shell.close_overlays();
+                self.launch_tool(&[], "fcitx5-configtool");
+            }
             ShellAction::OpenTrayKeyboard => self.shell.toggle_flyout(Flyout::Keyboard),
             ShellAction::OpenTrayClock => self.shell.toggle_flyout(Flyout::Calendar(0)),
             ShellAction::OpenNewWindow(id) => {
