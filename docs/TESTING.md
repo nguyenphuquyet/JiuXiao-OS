@@ -2,13 +2,14 @@
 
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 on the Windows development host
-and the Arch Linux guest described in [`ENVIRONMENT.md`](ENVIRONMENT.md).
+and the Arch Linux guest described in [`ENVIRONMENT.md`](ENVIRONMENT.md), for
+JiuXiao OS 1.0.2.
 
 ## Host test results
 
 | Crate | Tests | Result | Log |
 |---|---:|---|---|
-| `jiuxiao-core` | 39 | passed | [`test-reports/2026-12-29-default-workspace-tests.log`](test-reports/2026-12-29-default-workspace-tests.log) |
+| `jiuxiao-core` | 39 | passed | [`test-reports/2026-12-29-jiuxiao-1.0.2-host-tests.log`](test-reports/2026-12-29-jiuxiao-1.0.2-host-tests.log) |
 | `jiuxiao-ui` | 76 | passed | same |
 | `jiuxiao-sdk` | 6 | passed | same |
 | `jiuxiao-runtime` | 3 | passed | same |
@@ -29,6 +30,8 @@ built and tested in the Arch Linux guest:
 - `cargo test -p jiuxiao-compositor` — 9 unit tests passed (input resize zones,
   background-process matching, taskbar drag, decorations and titlebar
   hit-boxes).
+
+Log: [`test-reports/2026-12-29-jiuxiao-1.0.2-vm-tests.log`](test-reports/2026-12-29-jiuxiao-1.0.2-vm-tests.log).
 
 What the host tests cover:
 
@@ -69,7 +72,7 @@ cargo check -p jiuxiao-compositor -p jiuxiao-file-manager \
 ```
 
 Result: clean, zero warnings (2026-12-29). Log:
-[`test-reports/2026-12-29-linux-check.log`](test-reports/2026-12-29-linux-check.log).
+[`test-reports/2026-12-29-jiuxiao-1.0.2-linux-check.log`](test-reports/2026-12-29-jiuxiao-1.0.2-linux-check.log).
 
 This is a Linux-target type check from Windows, not a runtime test. The same
 crates were linked and run in the guest as described below.
@@ -84,10 +87,12 @@ OpenGL). Do not cite a headless run as UI evidence.
 
 Evidence collected on 2026-12-29:
 
-- **Build and launch.** The guest built `jiuxiao-compositor`,
-  `jiuxiao-file-manager`, `jiuxiao-settings`, `jiuxiao-ui` and `jiuxiao-core`
-  offline. The compositor logged `JiuXiao compositor is ready` at 1280 x 800
-  and showed the desktop, wallpaper and taskbar in the visible VM window.
+- **Build and launch (1.0.2).** An incremental offline guest build of the
+  compositor, File Manager and Settings finished in 36.33 s with no warnings.
+  The 1.0.2 compositor and File Manager were restarted; the compositor logged
+  `JiuXiao compositor is ready` at 1280 x 800 and showed the desktop, wallpaper
+  and taskbar in the visible VM window, with the File Manager interface in
+  Vietnamese.
 - **File Manager.** Launched as a Wayland client on the nested compositor; the
   window, sidebar, quick-access tiles, recent list and new JiuXiao application
   artwork were visible. It uses the same Rust client code as the earlier
@@ -98,8 +103,15 @@ Evidence collected on 2026-12-29:
   File Manager text switched to Vietnamese without a restart.
 - **Window controls.** The Settings titlebar was checked visually: minimize,
   maximize and close appear in the same order and shape as File Manager.
+- **Window previews (1.0.2).** Hovering the terminal's taskbar icon showed its
+  frosted preview card with title, close button and a live thumbnail. 1.0.2
+  shapes thumbnails from whole-window geometry, composites each surface-tree
+  layer in front-to-back order and clips layers that fall outside the window
+  (such as client-drawn shadows). Screenshot:
+  [`screenshots/vmware-jiuxiao-1.0.2-window-preview.png`](screenshots/vmware-jiuxiao-1.0.2-window-preview.png).
 - **Idle CPU.** With the desktop left untouched, the compositor used 2 CPU
-  ticks over 8 seconds at HZ=100 (~0.25%) in the nested llvmpipe session.
+  ticks over 8 seconds at HZ=100 (~0.25%) in the nested llvmpipe session. The
+  measurement was repeated on 1.0.2 with the same result.
 - **File Manager unit tests** — 12 passed; **compositor unit tests** — 9 passed.
   One stale decoration test expected an empty hit box where the old
   non-scaled controls used to be; the assertion was corrected to match the
@@ -109,8 +121,9 @@ Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
 backdrop blur, the power menu, dark mode, taskbar flyout/context menus, the
 calendar panel and the on-screen keyboard. Not every one of those flows was
-repeated on the final JiuXiao 1.0.1 binary; the later changes were verified by
-tests and visual inspection of the specific changed screens.
+repeated on the final JiuXiao 1.0.2 binary; the 1.0.2 preview change was
+verified by its unit tests and a live preview card, and the other later changes
+were verified by tests and visual inspection of the specific changed screens.
 
 The VM window is left running and visible for the project owner to inspect.
 Helper scripts, VM disks and serial logs live in the ignored `.research/` and

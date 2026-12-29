@@ -38,7 +38,7 @@ compositor and File Manager excluded from the default members.
 | `jiuxiao-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
 | `jiuxiao-runtime` discovery and launch environment | Implemented | 3 host tests |
 | `jiuxiao` CLI and six project templates | Implemented | 5 host tests; generated projects built and ran end to end |
-| `jiuxiao-compositor` nested winit compositor | Runs a nested desktop session in an Arch Linux VM | Taskbar, launcher blur, Task View, window previews, power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; idle redraw fixed (see [Performance](docs/PERFORMANCE.md)) |
+| `jiuxiao-compositor` nested winit compositor | Runs a nested desktop session in an Arch Linux VM | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; idle redraw fixed (see [Performance](docs/PERFORMANCE.md)) |
 | Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; integrated with the nested compositor | 76 `jiuxiao-ui` host tests; live shell verified in the VM |
 | Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; interface localized; no dedicated end-to-end tests yet |
 | Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark), Language and nested preference pages; volume/mute uses `wpctl` when available |

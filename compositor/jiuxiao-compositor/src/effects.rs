@@ -395,6 +395,13 @@ impl RoundedTextureElement {
             program,
         }
     }
+
+    /// Round the corners of `window_rect` rather than of this layer alone, so
+    /// the layers of one surface tree share a single outline.
+    pub fn within(mut self, window_rect: Rectangle<i32, Physical>) -> Self {
+        self.window_rect = window_rect;
+        self
+    }
 }
 
 impl Element for RoundedTextureElement {

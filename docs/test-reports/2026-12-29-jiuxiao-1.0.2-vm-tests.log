@@ -1,0 +1,36 @@
+   Compiling jiuxiao-file-manager v0.1.0 (/home/arch/harmony/applications/file-manager)
+   Compiling jiuxiao-compositor v0.1.0 (/home/arch/harmony/compositor/jiuxiao-compositor)
+    Finished `test` profile [optimized + debuginfo] target(s) in 3m 43s
+     Running unittests src/main.rs (target/debug/build/jiuxiao-compositor/69a1d6c3b4b561bc/out/jiuxiao_compositor-69a1d6c3b4b561bc)
+
+running 9 tests
+test background::tests::base_name_drops_the_directory_and_deleted_marker ... ok
+test decorations::tests::titlebar_height_scales_with_text_scale ... ok
+test decorations::tests::control_hit_boxes_scale_with_titlebar_height ... ok
+test background::tests::matches_by_program_name_and_skips_generic_launchers ... ok
+test input::tests::edge_and_corner_zones_map_to_resize_edges ... ok
+test input::tests::resize_cursor_matches_edge_direction ... ok
+test taskbar_drag::tests::each_newly_entered_button_moves_once ... ok
+test taskbar_drag::tests::move_item_shifts_both_ways ... ok
+test taskbar_drag::tests::small_movement_stays_a_click ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src/main.rs (target/debug/build/jiuxiao-file-manager/4e7f16478c966cf0/out/jiuxiao_file_manager-4e7f16478c966cf0)
+
+running 12 tests
+test fs::tests::drive_usage_is_calculated_safely ... ok
+test fs::tests::file_uris_escape_spaces_and_non_ascii ... ok
+test fs::tests::copy_and_rename_use_real_files ... ok
+test fs::tests::gallery_scan_lists_only_visible_media ... ok
+test fs::tests::human_sizes_are_stable ... ok
+test fs::tests::mount_parser_keeps_real_mounted_block_devices ... ok
+test fs::tests::names_reject_traversal_and_separators ... ok
+test fs::tests::paste_refuses_folder_into_itself ... ok
+test fs::tests::skip_keeps_the_existing_file ... ok
+test fs::tests::unique_child_preserves_extensions ... ok
+test fs::tests::uri_lists_round_trip ... ok
+test fs::tests::trash_then_restore_round_trips ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+

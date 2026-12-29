@@ -661,18 +661,17 @@ fn thumbnail_elements(
             1.0,
             Kind::Unspecified,
         );
-    let Some(root) = surface_elements.first() else {
-        return Vec::new();
-    };
-    let geometry = root.geometry(Scale::from(1.0));
+    // The card is shaped from the window geometry, so the content must be too:
+    // a single surface of the tree can be larger or smaller than the window.
+    let geometry = window.geometry();
     let content_w = geometry.size.w.max(1);
     let content_h = geometry.size.h.max(1);
     let deco_logical = decoration.map(|decoration| decoration.height.max(0)).unwrap_or(0);
     let full_h = content_h.saturating_add(deco_logical);
-    if full_h <= 0 || thumb.width <= 0 || thumb.height <= 0 {
+    if surface_elements.is_empty() || thumb.width <= 0 || thumb.height <= 0 {
         return Vec::new();
     }
-    let scale = thumb.height as f32 / full_h as f32;
+    let scale = (thumb.height as f32 / full_h as f32).min(thumb.width as f32 / content_w as f32);
     let target_w = (content_w as f32 * scale).round().max(1.0) as i32;
     let target_h = (content_h as f32 * scale).round().max(1.0) as i32;
     let deco_h = (deco_logical as f32 * scale).round().max(0.0) as i32;
@@ -697,21 +696,56 @@ fn thumbnail_elements(
         }
     }
 
-    if let WaylandSurfaceTexture::Texture(texture) = root.texture() {
+    let content = Rectangle::<i32, Physical>::new(
+        Point::from((x, y + deco_h)),
+        Size::from((target_w, target_h)),
+    );
+    let window_box = Rectangle::<f64, Physical>::new(
+        Point::from((f64::from(geometry.loc.x), f64::from(geometry.loc.y))),
+        Size::from((f64::from(content_w), f64::from(content_h))),
+    );
+    // Front to back, like the surface tree itself.
+    for layer in &surface_elements {
+        let WaylandSurfaceTexture::Texture(texture) = layer.texture() else {
+            continue;
+        };
+        let area = layer.geometry(Scale::from(1.0)).to_f64();
+        // Drop what lies outside the window, such as client-drawn shadows.
+        let Some(visible) = area.intersection(window_box) else {
+            continue;
+        };
+        if area.size.w <= 0.0 || area.size.h <= 0.0 {
+            continue;
+        }
+        let src = layer.src();
+        let (kx, ky) = (src.size.w / area.size.w, src.size.h / area.size.h);
+        let cropped = Rectangle::new(
+            Point::from((
+                src.loc.x + (visible.loc.x - area.loc.x) * kx,
+                src.loc.y + (visible.loc.y - area.loc.y) * ky,
+            )),
+            Size::from((visible.size.w * kx, visible.size.h * ky)),
+        );
+        let place = |value: f64| (value * f64::from(scale)).round() as i32;
+        let left = place(visible.loc.x - window_box.loc.x);
+        let top = place(visible.loc.y - window_box.loc.y);
+        let right = place(visible.loc.x + visible.size.w - window_box.loc.x);
+        let bottom = place(visible.loc.y + visible.size.h - window_box.loc.y);
         let dst = Rectangle::new(
-            Point::from((x, y + deco_h)),
-            Size::from((target_w, target_h)),
+            Point::from((content.loc.x + left, content.loc.y + top)),
+            Size::from((right - left, bottom - top)),
         );
         elements.push(JiuXiaoRenderElement::Preview(
             RoundedTextureElement::new(
                 texture.clone(),
-                root.src(),
+                cropped,
                 dst,
                 thumb.radius,
                 1.0,
-                root.transform(),
+                layer.transform(),
                 effects.corner_program(),
-            ),
+            )
+            .within(content),
         ));
     }
     elements
