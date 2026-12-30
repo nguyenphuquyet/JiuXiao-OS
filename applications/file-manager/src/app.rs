@@ -1859,16 +1859,13 @@ impl FileManagerApp {
                     }
                     self.open_menu(MenuKind::Context, x, y);
                 }
-                Some(UiAction::QuickAccess(path)) => self.open_pin_menu(path, x, y),
+                Some(UiAction::QuickAccess(path) | UiAction::QuickTile(path)) => self.open_pin_menu(path, x, y),
                 Some(UiAction::Background) => {
                     self.clear_selection();
                     self.open_menu(MenuKind::Background, x, y);
                 }
-                // Default menu everywhere else in the window.
-                _ => {
-                    self.clear_selection();
-                    self.open_menu(MenuKind::Background, x, y);
-                }
+                // Like Windows: toolbars, headings and blank chrome have no menu.
+                _ => {}
             }
             return WindowCommand::None;
         }
@@ -2063,6 +2060,13 @@ impl FileManagerApp {
 #[cfg(test)]
 mod pin_tests {
     use super::*;
+
+    #[test]
+    fn right_click_on_blank_chrome_opens_nothing() {
+        let mut app = FileManagerApp::new(false);
+        app.click(5.0, 5.0, 273, 0, Modifiers::default(), &[], &[]);
+        assert!(app.menu.is_none());
+    }
 
     #[test]
     fn unpin_from_sidebar_menu_persists() {
