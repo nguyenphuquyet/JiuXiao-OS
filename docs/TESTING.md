@@ -3,7 +3,7 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 and 2026-12-30 on the Windows
 development host and the Arch Linux guest described in
-[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.1.5.
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.1.9.
 
 ## Host test results (last recorded run: 1.1.1)
 
@@ -16,10 +16,10 @@ development host and the Arch Linux guest described in
 | `jiuxiao-cli` | 5 | passed | same |
 | **Total** | **139** | **139 passed, 0 failed** | |
 
-The Windows host suite was not re-run after 1.1.1. The complete 1.1.2 and
-1.1.5 workspaces, including the host-testable crates, were instead built and
-tested in the Arch Linux guest (162 and 164 passed respectively; see the
-1.1.2 and 1.1.5 checks below).
+The Windows host suite was not re-run after 1.1.1. The complete 1.1.2, 1.1.5
+and 1.1.9 workspaces, including the host-testable crates, were instead built
+and tested in the Arch Linux guest (162, 164 and 167 passed respectively; see
+the 1.1.2, 1.1.5 and 1.1.9 checks below).
 
 Run the default workspace members with:
 
@@ -296,6 +296,43 @@ mtimes).
   the Wi-Fi/Bluetooth device rows were compiled and unit-tested but not driven
   through the visible VM UI in this run.
 
+### JiuXiao OS 1.1.9 check (2026-12-30)
+
+The 1.1.9 source archive was extracted into `/home/arch/harmony-1.1.9` on the
+same Arch Linux guest, reusing the `target/` directory from the 1.1.7 build.
+It is the cumulative tree: the 1.1.6 taskbar network indicator, the 1.1.7 live
+Control Center and the 1.1.8/1.1.9 File Manager changes are all present.
+
+- **Build.** `cargo build --locked --offline -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-cli`
+  finished in 9m 39s with **0 errors and 2 dead-code warnings**
+  (`shrink_to_fit` and `label_lines` in `jiuxiao-ui`, inherited from the
+  1.1.7 source) and `BUILD_RC=0`. The rebuilt binaries contain `dnd_icon`
+  (compositor), `brightnessctl` (Settings) and `file-manager-pins` (File
+  Manager). Log:
+  [`test-reports/2026-12-30-jiuxiao-1.1.9-vm-build.log`](test-reports/2026-12-30-jiuxiao-1.1.9-vm-build.log).
+- **Workspace tests.** `cargo test --locked --offline --workspace` finished
+  with `TEST_RC=0`: **167 passed, 0 failed**. Breakdown: CLI 5, compositor 13
+  (including the two `network.rs` tests), core 46, File Manager 14 (including
+  Quick access pin persistence and the folder drop rules), runtime 3, SDK 6,
+  Settings 0, UI 80. Log:
+  [`test-reports/2026-12-30-jiuxiao-1.1.9-vm-tests.log`](test-reports/2026-12-30-jiuxiao-1.1.9-vm-tests.log).
+- **Visible DRM session.** The running `tty2` session was switched from
+  `jiuxiao-drm-115.service` to the 1.1.9 build
+  (`jiuxiao-drm-119.service`). The log reported the SVGA3D hardware GL
+  renderer, `Virtual-1` at 1280 x 800 @ 60 Hz and `JiuXiao compositor is
+  ready`; the 1.1.9 File Manager and Settings were launched on `wayland-1`.
+  The guest's only physical link is `eth0` (`type=1`, `carrier=1`, no wireless
+  directory), so `network::status()` selects the wired taskbar glyph there.
+  Runtime log:
+  [`test-reports/2026-12-30-jiuxiao-1.1.9-drm-runtime.log`](test-reports/2026-12-30-jiuxiao-1.1.9-drm-runtime.log).
+- **Not exercised end to end in 1.1.9.** The 1.1.7 Control Center's live
+  WLAN/Bluetooth/airplane toggles, brightness and volume sliders, Sound/WLAN
+  subpages and shortcuts; the 1.1.6 Wi-Fi signal-bar levels and offline glyph
+  (unit-tested only); and the 1.1.9 File Manager pin/unpin menus and
+  cross-window drag ghost (pin persistence and drop rules are unit-tested).
+  All were compiled and covered by the unit tests noted above, not driven
+  through the visible VM UI in this run.
+
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
 backdrop blur, the power menu, dark mode, taskbar flyout/context menus, the
@@ -382,6 +419,11 @@ not run either. No formatting or lint claim is made.
   the host tools behind them (`pacman -Qo`, `gio launch`, `wpctl`, `nmcli`,
   `bluetoothctl`). The `AppItem`, storage-scan and hit-region code has only
   compile-time and existing UI-test coverage.
+- End-to-end coverage for the 1.1.6 taskbar network indicator, the 1.1.7
+  Control Center actions (`wpctl`, `nmcli`, `rfkill`, `brightnessctl`) and
+  the 1.1.9 File Manager pin menus and cross-window drag ghost. The status
+  mapping, control state reduction, pin persistence and drop rules are
+  unit-tested; the visible VM exercised only its wired `eth0` link.
 - A PAM stack installed as `/etc/pam.d/jiuxiao-lock` with multi-factor or other
   custom conversation items, logind lock signals and automatic idle locking.
 - Sound volume/mute was implemented through `wpctl`; the PulseAudio fallback
