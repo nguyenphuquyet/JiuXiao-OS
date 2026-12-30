@@ -3,7 +3,7 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 and 2026-12-30 on the Windows
 development host and the Arch Linux guest described in
-[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.1.9.
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.2.0.
 
 ## Host test results (last recorded run: 1.1.1)
 
@@ -16,10 +16,10 @@ development host and the Arch Linux guest described in
 | `jiuxiao-cli` | 5 | passed | same |
 | **Total** | **139** | **139 passed, 0 failed** | |
 
-The Windows host suite was not re-run after 1.1.1. The complete 1.1.2, 1.1.5
-and 1.1.9 workspaces, including the host-testable crates, were instead built
-and tested in the Arch Linux guest (162, 164 and 167 passed respectively; see
-the 1.1.2, 1.1.5 and 1.1.9 checks below).
+The Windows host suite was not re-run after 1.1.1. The complete 1.1.2, 1.1.5,
+1.1.9 and 1.2.0 workspaces, including the host-testable crates, were instead
+built and tested in the Arch Linux guest (162, 164, 167 and 168 passed
+respectively; see the checks below).
 
 Run the default workspace members with:
 
@@ -333,6 +333,35 @@ Control Center and the 1.1.8/1.1.9 File Manager changes are all present.
   All were compiled and covered by the unit tests noted above, not driven
   through the visible VM UI in this run.
 
+### JiuXiao OS 1.2.0 check (2026-12-30)
+
+The 1.2.0 archive was extracted into `/home/arch/harmony-1.2.0` and reused the
+1.1.9 `target/` directory. It differs from 1.1.9 in one source file,
+`applications/file-manager/src/app.rs`: Quick access tiles now open the same
+pin/open/unpin menu as sidebar folders, and toolbars, headings and blank
+window chrome no longer open the background menu.
+
+- **Build.** `cargo build --locked --offline -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-cli`
+  finished in 14m 36s with **0 errors and the same two dead-code warnings** in
+  `jiuxiao-ui` (`shrink_to_fit`, `label_lines`); `BUILD_RC=0`. Log:
+  [`test-reports/2026-12-30-jiuxiao-1.2.0-vm-build.log`](test-reports/2026-12-30-jiuxiao-1.2.0-vm-build.log).
+- **Workspace tests.** `cargo test --locked --offline --workspace` finished
+  with `TEST_RC=0`: **168 passed, 0 failed**. Breakdown: CLI 5, compositor 13,
+  core 46, File Manager 15 (adds `right_click_on_blank_chrome_opens_nothing`),
+  runtime 3, SDK 6, Settings 0, UI 80. Log:
+  [`test-reports/2026-12-30-jiuxiao-1.2.0-vm-tests.log`](test-reports/2026-12-30-jiuxiao-1.2.0-vm-tests.log).
+- **Visible DRM session.** The running `tty2` session was switched from
+  `jiuxiao-drm-119.service` to the 1.2.0 build
+  (`jiuxiao-drm-120.service`). The log reported the SVGA3D hardware GL
+  renderer, `Virtual-1` at 1280 x 800 @ 60 Hz and `JiuXiao compositor is
+  ready`; the 1.2.0 File Manager and Settings were launched on `wayland-1`.
+  Runtime log:
+  [`test-reports/2026-12-30-jiuxiao-1.2.0-drm-runtime.log`](test-reports/2026-12-30-jiuxiao-1.2.0-drm-runtime.log).
+- **Not exercised end to end in 1.2.0.** The Quick access tile right-click
+  menu and the absence of a background menu on toolbars, headings and blank
+  chrome are covered by unit tests only (see above). The cumulative
+  1.1.6-1.1.9 runtime gaps listed in the 1.1.9 check remain for this build.
+
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
 backdrop blur, the power menu, dark mode, taskbar flyout/context menus, the
@@ -421,9 +450,10 @@ not run either. No formatting or lint claim is made.
   compile-time and existing UI-test coverage.
 - End-to-end coverage for the 1.1.6 taskbar network indicator, the 1.1.7
   Control Center actions (`wpctl`, `nmcli`, `rfkill`, `brightnessctl`) and
-  the 1.1.9 File Manager pin menus and cross-window drag ghost. The status
-  mapping, control state reduction, pin persistence and drop rules are
-  unit-tested; the visible VM exercised only its wired `eth0` link.
+  the 1.1.9/1.2.0 File Manager pin menus, cross-window drag ghost and
+  right-click menu rules. The status mapping, control state reduction, pin
+  persistence, drop rules and blank-chrome menu behavior are unit-tested; the
+  visible VM exercised only its wired `eth0` link.
 - A PAM stack installed as `/etc/pam.d/jiuxiao-lock` with multi-factor or other
   custom conversation items, logind lock signals and automatic idle locking.
 - Sound volume/mute was implemented through `wpctl`; the PulseAudio fallback

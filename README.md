@@ -48,13 +48,16 @@ second; the taskbar speaker icon follows volume and mute. JiuXiao OS 1.1.9
 expands the File Manager: folders can be pinned or unpinned from Quick access
 (persisted in `~/.config/jiuxiao/file-manager-pins`), sidebar folders get their
 own context menu with **Mở trong thẻ mới**, menus carry icons, and right-click
-opens the default menu anywhere in the window. Dragging files shows a 72x72
-ghost icon with a plus or cross badge, the compositor draws client drag icons
-above the whole scene, and a folder cannot be dropped into itself or its
-parent. The compositor, File Manager and Settings have been built and
-exercised in an Arch Linux guest VM (VMware Workstation) at 1280x800. Browser,
-App Store, System Monitor and the other first-party applications do not exist
-yet.
+on the file area opens the background menu. Dragging files shows a 72x72 ghost
+icon with a plus or cross badge, the compositor draws client drag icons above
+the whole scene, and a folder cannot be dropped into itself or its parent.
+JiuXiao OS 1.2.0 refines those right-click menus: Quick access tiles now open
+the same pin/open/unpin menu as sidebar folders, while toolbars, section
+headings and blank window chrome no longer open the background menu; it stays
+on the file area. The compositor, File Manager and Settings have been built
+and exercised in an Arch Linux guest VM (VMware Workstation) at 1280x800.
+Browser, App Store, System Monitor and the other first-party applications do
+not exist yet.
 
 ## Status at a glance
 
@@ -64,7 +67,8 @@ compositor and File Manager excluded from the default members. The counts in
 this table are the last recorded host run (1.1.1); the complete 1.1.2 workspace
 was tested in the Arch Linux guest: **162 passed, 0 failed**; the complete
 1.1.5 workspace was built and tested there: **164 passed, 0 failed**; and the
-1.1.9 workspace: **167 passed, 0 failed** (see
+1.1.9 workspace: **167 passed, 0 failed**; and the 1.2.0 workspace:
+**168 passed, 0 failed** (see
 [Testing](docs/TESTING.md)).
 
 | Area | State | Evidence |
@@ -76,7 +80,7 @@ was tested in the Arch Linux guest: **162 passed, 0 failed**; the complete
 | `jiuxiao` CLI and six project templates | Implemented | 5 host tests; generated projects built and ran end to end |
 | `jiuxiao-compositor` (winit + DRM/KMS backends) | Runs nested in an existing Wayland/X11 session, or directly on a single Linux DRM/KMS output | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); DRM/KMS verified on the Arch VM with `vmwgfx` on both Mesa `llvmpipe` and VMware SVGA3D hardware GL; the 1.1.2 PAM lock screen (`Super+L` and power menu) was exercised on the DRM backend; 1.1.6 adds the taskbar network indicator (wired, Wi-Fi 1-3 bars, offline) read from sysfs/procfs every 2 s. See [DRM/KMS backend](docs/DRM.md), [Lock screen and account](docs/LOCK_SCREEN.md) and [Performance](docs/PERFORMANCE.md). |
 | Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; the 1.1.7 Control Center renders live host state; integrated with the nested compositor | 79 host tests (1.1.1) and 81 `jiuxiao-ui` tests in the 1.1.5 guest run; live shell verified in the VM |
-| Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; 1.1.9 adds persisted Quick access pins, a sidebar folder menu, menu icons and a drag ghost with allowed/forbidden badge; interface localized; pin persistence and drop rules are unit-tested, no dedicated end-to-end tests yet |
+| Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; 1.1.9 adds persisted Quick access pins, a sidebar folder menu, menu icons and a drag ghost with allowed/forbidden badge; 1.2.0 routes Quick access tiles through the same menu and suppresses the background menu on blank chrome and toolbars; interface localized; pin persistence, drop rules and the blank-chrome menu are unit-tested, no dedicated end-to-end tests yet |
 | Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark with a scaled screen preview), Language, **Tài khoản cục bộ** (local account: display name, avatar and password), **Quản lý ứng dụng** (installed apps with icons, package versions and detail pages), **Lưu trữ** (segmented disk-usage bar from a background scan and a manage-storage button), **Cài đặt chung > Bàn phím** (shared IME settings, macros and live fcitx5 test box), a volume slider, Wi-Fi/Bluetooth device rows with badges and nested preference pages; volume/mute uses `wpctl`, application versions come from `pacman -Qo`, and launching uses `gio launch` when available |
 | Browser, App Store, System Monitor and other first-party apps | Not implemented | Scope notes only in [`applications/`](applications/) |
 | XWayland, window shadows, window animations, multi-output, StatusNotifier tray services | Not implemented | Blur is limited to the launcher and window previews; the tray chevron lists background applications found in `/proc`, not a real tray protocol; see [`docs/ROADMAP.md`](docs/ROADMAP.md) |
@@ -110,6 +114,10 @@ What has **not** been verified:
 - The 1.1.9 File Manager pin menus and drag-and-drop ghost were built and
   covered by unit tests (pin persistence and the folder drop rules), but the
   cross-window drag interaction was not driven end to end in the visible VM.
+- The 1.2.0 File Manager menu refinements (the Quick access tile menu and the
+  absence of a background menu on toolbars, headings and blank chrome) are
+  covered by the `right_click_on_blank_chrome_opens_nothing` test and the pin
+  tests, but were not driven through the visible VM UI.
 - No real GTK/Qt/Electron/XWayland compatibility matrix has been run.
 - No visual-fidelity percentage is claimed. Pixel measurements inform layout;
   no automated pixel-similarity gate exists.
