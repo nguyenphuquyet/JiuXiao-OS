@@ -2,8 +2,10 @@
 
 JiuXiao's compositor can present either through Smithay's nested `winit`
 backend or directly on a Linux DRM/KMS output. The native path was measured on
-the Arch development VM (VMware `vmwgfx`, virtual `Virtual-1` display) without
-3D acceleration, so its GLES renderer runs on Mesa `llvmpipe`.
+the Arch development VM (VMware `vmwgfx`, virtual `Virtual-1` display) in two
+configurations: without 3D acceleration, where the GLES renderer runs on Mesa
+`llvmpipe`, and with VMware SVGA3D hardware GL. Both paths are documented
+under Verification below.
 
 ## Running it
 
@@ -100,7 +102,8 @@ measurements were collected.
 `detect_software_renderer` queries `GL_RENDERER` through
 `GlesRenderer::with_context` / `ffi::RENDERER`. If the string contains
 `llvmpipe`, `softpipe` or `swrast`, the compositor sets `software_gl = true`.
-The VM reports `llvmpipe (LLVM 23.1.7, 256 bits)`.
+In the 2026-12-29 software-only run the VM reported
+`llvmpipe (LLVM 23.1.7, 256 bits)`.
 
 When `software_gl` is true:
 
@@ -125,7 +128,7 @@ When `software_gl` is true:
   The winit backend calls the same helper before `submit`.
 
 The hardware-GL branch keeps partial damage and does not add the `glFinish`
-stall. It has not been exercised on a real GPU in this environment. The
+stall. It was exercised in the 2026-12-30 VMware SVGA3D run below. The
 compositor still does not implement direct scan-out or a hardware cursor
 plane.
 
@@ -138,7 +141,7 @@ no SDF rounded-rect/shadow shader, no Dual Kawase FBO blur chain and no GPU
 glyph/icon atlas engine. The blur that exists is the launcher/preview snapshot
 path described above. That larger redesign remains outstanding.
 
-## Verification (2026-12-29)
+## Verification (2026-12-29, llvmpipe software GL)
 
 Environment: Arch VM, VMware `vmwgfx`, 1280 x 800 @ 60 Hz, Mesa 26.3.3
 `llvmpipe`, debug compositor built with Smithay 0.7.1.
@@ -168,10 +171,104 @@ No rendering error appeared after the resume. The VT transition itself can
 log one page-flip permission failure between the `chvt` and libseat's pause
 event; presentation resumes cleanly once DRM master is re-acquired.
 
+## Verification (2026-12-30, VMware SVGA3D hardware GL)
+
+Environment: the same Arch VM with `vmwgfx` on `Virtual-1`, 1280 x 800 @
+60 Hz, Mesa 26.3.3, debug compositor. Guest kernel was `7.3.11-arch1-2`.
+The host was VMware Workstation 26.5 with an NVIDIA Quadro K600 (Kepler,
+driver 472.12).
+
+### Why the earlier VM had no 3D
+
+The VMX already had `mks.enable3d = "TRUE"`, but Workstation did not select a
+working 3D renderer. Host MKS logs from the earlier run show the Vulkan
+renderer rejecting the K600 (`Pre-Turing Nvidia GPUs not supported at this
+time`, `Device supported= no`) and the fallback selecting
+`DX11BasicRenderer` with the `GDI` presentation backend. The guest therefore
+had no SVGA3D capability and Mesa fell back to `llvmpipe`.
+
+The working VMX forces the OpenGL path:
+
+```
+mks.enable3d = "TRUE"
+mks.enableDX11Renderer = "FALSE"
+mks.enableGLRenderer = "TRUE"
+```
+
+With that configuration the host log records:
+
+```
+GL Renderer: Starting on "Quadro K600/PCIe/SSE2"
+Started Shim3D
+MKS-RenderMain: Found Full Renderer: GLRenderer
+SVGA3dDevCaps: replayFifo host
+cap[  0]: 0x00000001 (3D)
+```
+
+The earlier `mks.vk.allowUnsupportedDevices` / `allowUnsupportedDrivers`
+keys were not present in the working VMX after restart and are not needed
+for this result. This is a host OpenGL-backed virtual GPU, not PCI
+passthrough.
+
+### Guest and compositor evidence
+
+The guest kernel reports `Running on SVGA version 2`, a capability list that
+includes `3D`, and `Available shader model: SM_5_1X`. `eglinfo` identifies
+the `vmwgfx` device as `SVGA3D; build: RELEASE; LLVM;` with OpenGL 4.3 core
+and GLES 3.1 (the separate `swrast` device still reports `llvmpipe`).
+
+The compositor selected the hardware branch:
+
+```
+GPU renderer detected renderer=SVGA3D; build: RELEASE;  LLVM;
+DRM/KMS output initialized (software-composited, GlesRenderer) name=Virtual-1 width=1280 height=800 refresh=60000 scans_out=[DrmFourcc(XR24), DrmFourcc(AR24)]
+JiuXiao compositor is ready socket=wayland-1 seat=seat0 backend="drm"
+```
+
+The existing `(software-composited, GlesRenderer)` wording describes GLES
+composition instead of direct scan-out; it is not the software-GL fallback.
+The `GPU renderer detected` line and the `software_gl` flag are the renderer
+decision, and multi-pass launcher blur was active.
+
+[Runtime evidence](test-reports/2026-12-30-drm-hardware-gl-runtime.log)
+contains the host/guest excerpts, EGL probe, kprobe counts and VT transition
+log.
+
+Evidence from the running desktop:
+
+- [Clean frame](test-reports/2026-12-30-drm-hardware-gl.png): Settings and
+  File Manager open after a titlebar drag. The moved window and the
+  underlying File Manager redraw without black rectangles or stale regions.
+- [Hover preview](test-reports/2026-12-30-drm-hardware-gl-preview.png): the
+  File Manager taskbar hover card shows a live window thumbnail and close
+  button.
+- [Launcher blur](test-reports/2026-12-30-drm-hardware-gl-launcher.png): the
+  launcher overlay on the hardware GL path, including the multi-pass
+  backdrop blur that is disabled on `llvmpipe`.
+
+Measured on this run with two Wayland apps and fcitx5 running:
+
+- A kprobe on `drm_mode_atomic_ioctl` counted 48 calls during hover preview
+  (File Manager and Settings), open/close launcher and a 24-step titlebar
+  drag. A following 5 s idle window counted 0 calls. The compositor used 13
+  CPU ticks over 5 s at HZ=100 (about 2.6% of one core) while idle.
+- Relative `ydotool` pointer motion and absolute uinput pointer events both
+  moved the compositor cursor; uinput click, drag, hover and launcher
+  open/close were exercised.
+- Maximize and restore of Settings worked. A VT switch `tty2` -> `tty1` ->
+  `tty2` showed the text console on `tty1`, then restored the desktop and a
+  taskbar preview. The log recorded `libseat session paused; DRM master
+  released` and `libseat session active; DRM master re-acquired`. One
+  page-flip permission warning occurred during the switch, as in the
+  software run.
+- The only other warnings were the startup unprivileged DRM-master and
+  unsupported signaled-syncobj messages; neither stopped rendering.
+
 ## Known limits
 
-- Real GPU/EGL/GBM hardware, multi-output, and hotplug are untested; only the
-  virtual display and `llvmpipe` were verified.
+- VMware SVGA3D virtual GL on a single virtual output is verified
+  (2026-12-30). Bare-metal PCI GPUs, GPU passthrough, multi-output and hotplug
+  are untested.
 - The compositor is not yet packaged as a display-manager login session and has
   no XWayland.
 - A software cursor costs a GLES draw each frame. There is no hardware cursor

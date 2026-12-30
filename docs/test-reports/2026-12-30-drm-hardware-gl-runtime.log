@@ -1,0 +1,69 @@
+=== 2026-12-30 DRM/KMS SVGA3D hardware-GL runtime evidence ===
+--- host renderer selection: earlier run without working 3D ---
+2026-12-30T05:49:57.162Z INFO(05) mks  Vulkan Renderer:   Name= 'Quadro K600'
+2026-12-30T05:49:57.162Z INFO(05) mks  Vulkan Renderer:   Driver Version= 0x76030000
+2026-12-30T05:49:57.162Z INFO(05) mks  Vulkan Renderer:   Driver Info= '472.12'
+2026-12-30T05:49:57.162Z INFO(05) mks  Vulkan Renderer:   API Version= 1.2.175
+2026-12-30T05:49:57.162Z INFO(05) mks  Vulkan Renderer: Pre-Turing Nvidia GPUs not supported at this time.
+2026-12-30T05:49:57.162Z INFO(05) mks  Vulkan Renderer:   Device supported= no
+2026-12-30T05:49:57.162Z WARNING(03) mks  Vulkan Renderer: No supported Vulkan device/driver or configuration found (See mks.vk.allowUnsupportedDevices or mks.vk.forceDevice configuration options).
+2026-12-30T05:49:58.430Z -INFO vmware-vmx.exe 12344 [ws@4413 threadName="mks"] MKSRenderMain: Found Full Renderer: DX11BasicRenderer
+2026-12-30T05:50:02.544Z -INFO vmware-vmx.exe 12344 [ws@4413 threadName="mks"] GDI-Backend: successfully started by HWinMux to do window composition.
+2026-12-30T05:50:02.550Z -INFO vmware-vmx.exe 12344 [ws@4413 threadName="mks"] MKS-HWinMux: Started GDI presentation backend.
+
+--- working VMX renderer keys ---
+mks.enable3d = "TRUE"
+mks.enableDX11Renderer = "FALSE"
+mks.enableGLRenderer = "TRUE"
+
+--- host renderer selection: working run (mksSandbox.log) ---
+2026-12-30T07:10:17.125Z In(05) mks  GLRenderer: OpenGL Renderer: "Quadro K600/PCIe/SSE2"
+2026-12-30T07:10:17.734Z In(05) mks  GL Renderer: Starting on "Quadro K600/PCIe/SSE2"
+2026-12-30T07:10:17.735Z In(05) mks  Started Shim3D
+2026-12-30T07:10:17.735Z In(05) mks  MKS-RenderMain: Found Full Renderer: GLRenderer
+2026-12-30T07:10:17.788Z In(05) svga  SVGA3dDevCaps: replayFifo host
+2026-12-30T07:10:17.788Z In(05) svga    cap[  0]: 0x00000001 (3D)
+
+--- guest kernel / vmwgfx (journalctl -k -b) ---
+Linux 7.3.11-arch1-2 x86_64
+Dec 30 07:13:31 archlinux kernel: vmwgfx 0000:00:0f.0: [drm] Running on SVGA version 2.
+Dec 30 07:13:31 archlinux kernel: vmwgfx 0000:00:0f.0: [drm] Capabilities: rect copy, cursor, cursor bypass, cursor bypass 2, 8bit emulation, alpha cursor, 3D, extended fifo, multimon, pitchlock, irq mask, display topology, gmr, traces, gmr2, screen object 2, command buffers, command buffers 2, gbobject, dx, hp cmd queue, no bb restriction, cap2 register,
+Dec 30 07:13:31 archlinux kernel: vmwgfx 0000:00:0f.0: [drm] Available shader model: SM_5_1X.
+
+--- EGL device probe (eglinfo, vmwgfx device) ---
+EGL driver name: vmwgfx
+OpenGL core profile renderer: SVGA3D; build: RELEASE;  LLVM;
+OpenGL core profile version: 4.3 (Core Profile) Mesa 26.3.3-arch1.1
+OpenGL ES profile renderer: SVGA3D; build: RELEASE;  LLVM;
+OpenGL ES profile version: OpenGL ES 3.1 Mesa 26.3.3-arch1.1
+
+--- compositor startup (debug build, --backend drm) ---
+2026-12-30T07:16:27.427974Z  INFO jiuxiao_compositor::backend::render: GPU renderer detected renderer=SVGA3D; build: RELEASE;  LLVM;
+2026-12-30T07:16:27.644851Z  INFO jiuxiao_compositor::backend::drm: DRM/KMS output initialized (software-composited, GlesRenderer) name=Virtual-1 width=1280 height=800 refresh=60000 scans_out=[DrmFourcc(XR24), DrmFourcc(AR24)]
+2026-12-30T07:16:27.645026Z  INFO jiuxiao_compositor::backend::udev: JiuXiao compositor is ready socket=wayland-1 seat=seat0 backend="drm"
+
+--- DRM atomic commit count during interaction and idle ---
+active_atomic_ioctl_calls=48
+idle_atomic_ioctl_calls_5s=0
+idle_cpu_ticks_delta=13 over 5 s (HZ=100)
+    PID STAT     ELAPSED %CPU   RSS
+    844 Ssl        40:37  3.0 255792
+Interaction sequence: hover preview File Manager and Settings, open and close
+the launcher, then drag the Settings titlebar through 24 pointer steps.
+Both applications (pids 2257 and 2260) were alive before and after.
+
+--- VT switch (chvt 1, then chvt 2) ---
+2026-12-30T07:47:28.463302Z  WARN jiuxiao_compositor::backend::drm: could not queue the DRM frame error=The underlying drm surface encountered an error: DRM access error: Page flip commit failed on device `Some("/dev/dri/card0")`
+2026-12-30T07:47:28.464027Z  INFO jiuxiao_compositor::backend::udev: libseat session paused; DRM master released
+2026-12-30T07:47:34.197085Z  INFO jiuxiao_compositor::backend::udev: libseat session active; DRM master re-acquired
+The text login on tty1 was visible during the switch; returning to tty2
+repainted the desktop and a taskbar preview.
+
+--- startup warnings (present for the whole run) ---
+2026-12-30T07:16:27.004120Z  WARN smithay::backend::drm::device::fd: Unable to become drm master, assuming unprivileged mode
+2026-12-30T07:16:27.512901Z  WARN new: smithay::backend::drm::compositor: failed to create signaled syncobj err=Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+
+--- screenshots (visible VMware display, 1280 x 800) ---
+docs/test-reports/2026-12-30-drm-hardware-gl.png (clean frame after titlebar drag)
+docs/test-reports/2026-12-30-drm-hardware-gl-preview.png (File Manager hover preview)
+docs/test-reports/2026-12-30-drm-hardware-gl-launcher.png (launcher with multi-pass blur)
