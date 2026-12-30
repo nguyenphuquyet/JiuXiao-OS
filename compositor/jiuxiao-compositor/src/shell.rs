@@ -65,6 +65,7 @@ pub struct ShellHost {
     pub snapshot: ShellSnapshot,
     pub buffers: Option<ShellBuffers>,
     revision: u64,
+    network_checked: std::time::Instant,
     /// Wayland socket of this session, used to tell its processes apart.
     socket_name: OsString,
     /// Modification time of the configuration this host last read or wrote.
@@ -207,6 +208,9 @@ impl ShellHost {
             auto_hide: config.taskbar.auto_hide,
             taskbar_opacity: config.taskbar.opacity,
             battery_present: battery_present(),
+            network: crate::network::status(),
+            control: Default::default(),
+            cc_page: Default::default(),
             show_search: config.taskbar.show_search,
             reduce_motion: config.appearance.reduce_motion,
             text_scale: config.appearance.text_scale,
@@ -247,6 +251,7 @@ impl ShellHost {
             snapshot,
             buffers: None,
             revision: 0,
+            network_checked: std::time::Instant::now(),
             transient: HashSet::new(),
             revealed: false,
         }
@@ -322,6 +327,24 @@ impl ShellHost {
 
     /// Refresh the clock text and invalidate only when the visible text changes.
     pub fn refresh_clock(&mut self) -> bool {
+        // Cheap file reads, but this runs on every frame.
+        let mut network_changed = false;
+        if self.network_checked.elapsed() >= std::time::Duration::from_secs(2) {
+            self.network_checked = std::time::Instant::now();
+            let network = crate::network::status();
+            network_changed = self.snapshot.network != network;
+            if network_changed {
+                self.snapshot.network = network;
+                self.invalidate();
+            }
+        }
+        if let Some(control) = crate::control::latest() {
+            if self.snapshot.control != control {
+                self.snapshot.control = control;
+                self.invalidate();
+                network_changed = true;
+            }
+        }
         let now = Local::now();
         let hour = if self.config.session.clock_12h { (now.hour() + 11) % 12 + 1 } else { now.hour() };
         let time = format!("{:02}:{:02}", hour, now.minute());
@@ -334,7 +357,7 @@ impl ShellHost {
             self.invalidate();
             true
         } else {
-            false
+            network_changed
         }
     }
 
@@ -424,6 +447,7 @@ impl ShellHost {
     }
 
     pub fn toggle_quick_settings(&mut self) {
+        self.snapshot.cc_page = Default::default();
         let open = !self.snapshot.quick.open;
         self.snapshot.launcher.open = false;
         self.snapshot.power.open = false;
@@ -908,6 +932,19 @@ impl ShellHost {
             }
         }
         hit_test(&buffers.overlay_hits, x, y)
+    }
+
+    /// True when nothing clickable sits on the taskbar at this column. Probes
+    /// the middle of the bar, so the thin strips above and below a button
+    /// count as part of that button.
+    pub fn taskbar_blank(&self, x: f64) -> bool {
+        self.buffers.as_ref().is_some_and(|buffers| {
+            let middle = f64::from(self.snapshot.taskbar_height.clamp(40, 96)) * 0.5;
+            matches!(
+                hit_test(&buffers.taskbar_hits, x, middle),
+                None | Some(ShellAction::Consume)
+            )
+        })
     }
 
     /// True when the point lies on the taskbar strip itself.

@@ -13,6 +13,8 @@ mod handlers;
 mod ime;
 mod input;
 mod lock;
+mod network;
+mod control;
 mod shell;
 mod state;
 mod task_view;

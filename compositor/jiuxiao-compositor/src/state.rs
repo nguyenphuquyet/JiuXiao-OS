@@ -203,6 +203,8 @@ pub struct JiuXiaoState {
     /// to a software cursor texture drawn by GlesRenderer. Resize grabs keep it
     /// unchanged until the button is released.
     pub cursor_icon: ::winit::window::CursorIcon,
+    /// Surface a client wants drawn under the pointer while it drags.
+    pub dnd_icon: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     /// Cached server-side titlebars, keyed by the client's `wl_surface`.
     pub decorations: HashMap<WlSurface, SystemDecoration>,
     /// Fonts used to rasterize system titlebars.
@@ -327,6 +329,7 @@ impl JiuXiaoState {
             shell_pointer_capture: false,
             taskbar_drag: None,
             cursor_icon: ::winit::window::CursorIcon::Default,
+            dnd_icon: None,
             decorations: HashMap::new(),
             decoration_fonts: jiuxiao_ui::typography::Fonts::new(),
             ssd_surfaces: HashSet::new(),
@@ -1108,7 +1111,7 @@ impl JiuXiaoState {
                     installed,
                 });
             }
-            _ if self.shell.on_taskbar(y) => self.shell.toggle_flyout(Flyout::BarMenu { anchor_x }),
+            _ if self.shell.on_taskbar(y) && self.shell.taskbar_blank(x) => self.shell.toggle_flyout(Flyout::BarMenu { anchor_x }),
             _ => {}
         }
     }
@@ -1785,6 +1788,35 @@ impl JiuXiaoState {
             }
             ShellAction::ClearSearch => self.shell.launcher_clear(),
             ShellAction::LauncherPage(delta) => self.shell.launcher_page_delta(delta),
+            ShellAction::ControlPage(page) => {
+                self.shell.snapshot.cc_page = page;
+                self.shell.invalidate();
+            }
+            ShellAction::SetVolume(value) => {
+                self.shell.snapshot.control.volume = value;
+                self.shell.snapshot.control.muted = false;
+                self.run_session_command("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "0"]);
+                self.run_session_command("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{value}%")]);
+                self.shell.invalidate();
+            }
+            ShellAction::SetBrightness(value) => {
+                self.shell.snapshot.control.brightness = value;
+                self.run_session_command("brightnessctl", &["--class=backlight", "set", &format!("{value}%")]);
+                self.shell.invalidate();
+            }
+            ShellAction::ToggleMute => self.run_session_command("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]),
+            ShellAction::ToggleWlan => {
+                let next = if self.shell.snapshot.control.wlan { "off" } else { "on" };
+                self.run_session_command("nmcli", &["radio", "wifi", next]);
+            }
+            ShellAction::ToggleBluetooth => {
+                let next = if self.shell.snapshot.control.bluetooth { "block" } else { "unblock" };
+                self.run_session_command("rfkill", &[next, "bluetooth"]);
+            }
+            ShellAction::ToggleAirplane => {
+                let next = if self.shell.snapshot.control.airplane { "unblock" } else { "block" };
+                self.run_session_command("rfkill", &[next, "all"]);
+            }
             ShellAction::Consume => {}
         }
     }
@@ -1806,7 +1838,6 @@ impl JiuXiaoState {
         }
         let tray_hover = match action {
             Some(jiuxiao_ui::ShellAction::OpenTrayStatus) => jiuxiao_ui::TrayHover::Status,
-            Some(jiuxiao_ui::ShellAction::ToggleDoNotDisturb) => jiuxiao_ui::TrayHover::Bell,
             Some(jiuxiao_ui::ShellAction::OpenTrayChevron) => jiuxiao_ui::TrayHover::Chevron,
             Some(jiuxiao_ui::ShellAction::OpenTrayIme) => jiuxiao_ui::TrayHover::Ime,
             Some(jiuxiao_ui::ShellAction::OpenTrayKeyboard) => jiuxiao_ui::TrayHover::Keyboard,

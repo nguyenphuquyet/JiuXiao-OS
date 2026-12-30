@@ -524,9 +524,9 @@ fn draw_sidebar(
     fonts: &Fonts,
     hits: &mut Vec<UiHit>,
 ) {
-    let row_x = sidebar.x + 16.0;
-    let row_width = (sidebar.width - 28.0).max(120.0);
-    let row_top = sidebar.y + 6.0;
+    let row_x = sidebar.x + 12.0;
+    let row_width = (sidebar.width - 24.0).max(120.0);
+    let row_top = sidebar.y + 12.0;
     let location = &app.active_tab().location;
 
     let home = RectF::new(row_x, row_top, row_width, SIDEBAR_ROW_HEIGHT);
@@ -567,10 +567,15 @@ fn draw_sidebar(
     let quick_start = quick_heading_y + 28.0;
     let mut quick_bottom = quick_heading_y + 8.0;
     if app.sidebar_quick_open {
-        for (index, (label, _key, path)) in quick_access().into_iter().enumerate() {
+        let defaults = quick_access();
+        for (slot, path) in app.pins.iter().cloned().enumerate() {
+            let known = defaults.iter().position(|item| item.2 == path);
+            let index = known.unwrap_or(defaults.len());
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let label: &str = known.map_or(name.as_str(), |i| defaults[i].0);
             let row = RectF::new(
                 row_x,
-                quick_start + index as f32 * SIDEBAR_QUICK_STEP,
+                quick_start + slot as f32 * SIDEBAR_QUICK_STEP,
                 row_width,
                 SIDEBAR_ROW_HEIGHT,
             );
@@ -2327,6 +2332,50 @@ fn image_to_pixmap(image: image::RgbaImage) -> Option<Pixmap> {
 // Menus, dialogs and toast
 // ---------------------------------------------------------------------------
 
+fn menu_icon(action: crate::app::MenuAction) -> Symbol {
+    use crate::app::MenuAction as A;
+    match action {
+        A::NewFolder => Symbol::Folder,
+        A::NewTextFile => Symbol::Document,
+        A::SortBy(_) | A::ToggleSortDirection => Symbol::Sort,
+        A::ViewList => Symbol::List,
+        A::ViewGrid => Symbol::Grid,
+        A::Refresh => Symbol::Refresh,
+        A::NewTab => Symbol::Plus,
+        A::TogglePreview | A::Preview => Symbol::Preview,
+        A::ToggleHidden => Symbol::Eye,
+        A::EmptyTrash | A::Delete => Symbol::Delete,
+        A::Open => Symbol::FolderFill,
+        A::Rename => Symbol::Rename,
+        A::Cut => Symbol::Scissors,
+        A::Copy => Symbol::Copy,
+        A::Paste => Symbol::Paste,
+        A::Restore => Symbol::ArrowUp,
+        A::Pin => Symbol::Pin,
+        A::Unpin => Symbol::PinFill,
+        A::OpenTab => Symbol::Plus,
+        _ => Symbol::Info,
+    }
+}
+
+/// Drag icon that follows the pointer over every window.
+pub fn ghost_pixmap(fonts: &Fonts, dark: bool, allowed: bool, count: usize) -> Option<Pixmap> {
+    let theme = ChromeTheme::for_mode(dark);
+    let mut pixmap = Pixmap::new(72, 72)?;
+    paint::fill_rounded_rect(&mut pixmap, 10.0, 10.0, 48.0, 48.0, 10.0, theme.header);
+    let icon = if count > 1 { Symbol::Copy } else { Symbol::Document };
+    symbols::draw(&mut pixmap, icon, 34.0, 34.0, 28.0, theme.accent, fonts);
+    // Badge: plus when the drop is allowed, cross when it is not.
+    let (badge, color) = if allowed {
+        (Symbol::Plus, theme.accent)
+    } else {
+        (Symbol::Close, item_tint([220, 50, 50], &theme))
+    };
+    paint::fill_rounded_rect(&mut pixmap, 46.0, 46.0, 22.0, 22.0, 11.0, theme.header);
+    symbols::draw(&mut pixmap, badge, 57.0, 57.0, 15.0, color, fonts);
+    Some(pixmap)
+}
+
 fn draw_menu(
     pixmap: &mut Pixmap,
     app: &FileManagerApp,
@@ -2376,17 +2425,12 @@ fn draw_menu(
         } else {
             theme.text_disabled
         };
-        if item.checked {
-            symbols::draw(
-                pixmap,
-                Symbol::Check,
-                rect.x + 16.0,
-                rect.y + rect.height * 0.5,
-                14.0,
-                theme.accent,
-                fonts,
-            );
-        }
+        let (icon, tint) = if item.checked {
+            (Symbol::Check, theme.accent)
+        } else {
+            (menu_icon(item.action), color)
+        };
+        symbols::draw(pixmap, icon, rect.x + 16.0, rect.y + rect.height * 0.5, 14.0, tint, fonts);
         let label = fonts.fit(
             FontWeight::Regular,
             &item.label,

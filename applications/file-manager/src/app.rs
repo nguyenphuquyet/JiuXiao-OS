@@ -19,6 +19,7 @@ use jiuxiao_ui::window::{
 };
 
 use crate::fs::{
+    load_pins, save_pins,
     address_label, create_folder, create_text_file, display_label, empty_trash, gallery_entries,
     home_dir, load_recent, location_directory, move_to_trash, open_path_target, paste,
     permanently_delete, read_directory, conflicts, drives, human_size, tree_size, Conflict, Job, restore_from_trash, record_recent, rename_entry, save_recent, search_recursive,
@@ -129,6 +130,7 @@ pub enum MenuKind {
     More,
     Context,
     Background,
+    Pinned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +155,9 @@ pub enum MenuAction {
     Preview,
     Restore,
     Properties,
+    Pin,
+    Unpin,
+    OpenTab,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +232,9 @@ pub struct FileManagerApp {
     pub recent: Vec<PathBuf>,
     pub chrome: WindowChromeState,
     pub menu: Option<Menu>,
+    pub pins: Vec<PathBuf>,
+    /// Sidebar folder the open menu acts on.
+    pin_target: Option<PathBuf>,
     pub prompt: Option<Prompt>,
     pub toast: Option<String>,
     pub hover: Option<UiAction>,
@@ -270,6 +278,8 @@ impl FileManagerApp {
             recent,
             chrome: WindowChromeState::default(),
             menu: None,
+            pins: load_pins(),
+            pin_target: None,
             prompt: None,
             toast: None,
             hover: None,
@@ -722,12 +732,68 @@ impl FileManagerApp {
         self.refresh_chrome();
     }
 
+    fn open_pin_menu(&mut self, path: PathBuf, x: f32, y: f32) {
+        use MenuAction as M;
+        let exists = path.is_dir();
+        let items = [
+            ("打开", M::Open, exists),
+            ("在新标签页打开", M::OpenTab, exists),
+            ("从快速访问取消固定", M::Unpin, true),
+            ("剪切", M::Cut, exists),
+            ("复制", M::Copy, exists),
+            ("重命名", M::Rename, exists),
+            ("删除", M::Delete, exists),
+            ("属性", M::Properties, exists),
+        ]
+        .into_iter()
+        .map(|(label, action, enabled)| MenuItem {
+            label: tr(label).into(),
+            shortcut: None,
+            action,
+            checked: false,
+            enabled,
+        })
+        .collect();
+        self.pin_target = Some(path);
+        self.menu = Some(Menu { kind: MenuKind::Pinned, x, y, items });
+    }
+
+    fn set_pins(&mut self) {
+        if let Err(error) = save_pins(&self.pins) {
+            self.toast = Some(error.to_string());
+        }
+    }
+
+    fn apply_pinned(&mut self, path: PathBuf, action: MenuAction) {
+        match action {
+            MenuAction::Unpin => {
+                self.pins.retain(|pin| pin != &path);
+                self.set_pins();
+            }
+            MenuAction::Open => self.open_location(Location::Directory(path)),
+            MenuAction::OpenTab => {
+                self.new_tab();
+                self.navigate(Location::Directory(path));
+            }
+            // Same as on a normal folder: show it in its parent, selected.
+            _ => {
+                let Some(parent) = path.parent() else { return };
+                self.navigate(Location::Directory(parent.to_path_buf()));
+                self.active_tab_mut().selected.clear();
+                self.active_tab_mut().selected.insert(path);
+                self.apply_menu_action(action);
+            }
+        }
+        self.refresh_chrome();
+    }
+
     fn open_menu(&mut self, kind: MenuKind, x: f32, y: f32) {
+        self.pin_target = None;
         let entries = self.visible_entries();
         let selected = self.selection_paths(&entries);
         let can_write = self.active_directory_for_write().is_some();
         let is_trash = matches!(self.active_tab().location, Location::Trash);
-        let items = match kind {
+        let mut items = match kind {
             MenuKind::New => vec![
                 MenuItem {
                     label: tr("新建文件夹").into(),
@@ -838,6 +904,7 @@ impl FileManagerApp {
                     enabled: is_trash,
                 },
             ],
+            MenuKind::Pinned => Vec::new(),
             MenuKind::Context if is_trash => vec![
                 MenuItem {
                     label: tr("还原").into(),
@@ -950,6 +1017,15 @@ impl FileManagerApp {
                 },
             ],
         };
+        if kind == MenuKind::Context && !is_trash && self.single_selected_entry().is_some_and(|e| e.is_dir) {
+            items.push(MenuItem {
+                label: tr("固定到快速访问").into(),
+                shortcut: None,
+                action: MenuAction::Pin,
+                checked: false,
+                enabled: true,
+            });
+        }
         self.menu = Some(Menu {
             kind,
             x,
@@ -960,7 +1036,25 @@ impl FileManagerApp {
     }
 
     fn apply_menu_action(&mut self, action: MenuAction) {
+        if let Some(path) = self.pin_target.take() {
+            return self.apply_pinned(path, action);
+        }
         match action {
+            MenuAction::Pin => {
+                if let Some(entry) = self.single_selected_entry() {
+                    if entry.is_dir && !self.pins.contains(&entry.path) {
+                        self.pins.push(entry.path);
+                        self.set_pins();
+                    }
+                }
+            }
+            MenuAction::Unpin => {}
+            MenuAction::OpenTab => {
+                if let Some(entry) = self.single_selected_entry() {
+                    self.new_tab();
+                    self.navigate(Location::Directory(entry.path));
+                }
+            }
             MenuAction::NewFolder => self.new_folder(),
             MenuAction::NewTextFile => self.new_text_file(),
             MenuAction::SortBy(key) => {
@@ -1666,13 +1760,16 @@ impl FileManagerApp {
     }
 
     pub fn update_hover(&mut self, x: f32, y: f32, chrome_hits: &[ChromeHit], ui_hits: &[UiHit]) {
+        let menu_open = self.prompt.is_none() && self.menu.is_some();
         if self.prompt.is_some() || self.menu.is_some() {
             self.chrome.hover = None;
             self.hover = ui_hits
                 .iter()
                 .rev()
                 .find(|hit| hit.rect.contains(x, y))
-                .map(|hit| hit.action.clone());
+                .map(|hit| hit.action.clone())
+                // Rows under an open menu must not light up.
+                .filter(|action| !menu_open || matches!(action, UiAction::MenuItem(_)));
             return;
         }
         if let Some(action) = hit_test(chrome_hits, x, y) {
@@ -1731,7 +1828,13 @@ impl FileManagerApp {
                         }
                     }
                 }
-                _ => self.menu = None,
+                _ => {
+                    self.menu = None;
+                    // A right click elsewhere opens the next menu at once.
+                    if button == 273 {
+                        return self.click(x, y, button, now_ms, modifiers, chrome_hits, ui_hits);
+                    }
+                }
             }
             return WindowCommand::None;
         }
@@ -1756,11 +1859,16 @@ impl FileManagerApp {
                     }
                     self.open_menu(MenuKind::Context, x, y);
                 }
+                Some(UiAction::QuickAccess(path)) => self.open_pin_menu(path, x, y),
                 Some(UiAction::Background) => {
                     self.clear_selection();
                     self.open_menu(MenuKind::Background, x, y);
                 }
-                _ => {}
+                // Default menu everywhere else in the window.
+                _ => {
+                    self.clear_selection();
+                    self.open_menu(MenuKind::Background, x, y);
+                }
             }
             return WindowCommand::None;
         }
@@ -1949,5 +2057,24 @@ impl FileManagerApp {
                 WindowCommand::None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    #[test]
+    fn unpin_from_sidebar_menu_persists() {
+        let dir = std::env::temp_dir().join(format!("jx-pins-{}", std::process::id()));
+        std::env::set_var("XDG_CONFIG_HOME", &dir);
+        let mut app = FileManagerApp::new(false);
+        let target = app.pins[0].clone();
+        let count = app.pins.len();
+        app.open_pin_menu(target.clone(), 10.0, 10.0);
+        app.apply_menu_action(MenuAction::Unpin);
+        assert_eq!(app.pins.len(), count - 1);
+        assert!(!load_pins().contains(&target));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

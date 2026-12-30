@@ -400,6 +400,18 @@ pub fn build_scene(
         elements = task_view_elements(state, view, buffers, effects, renderer)?;
     }
 
+    // Drag icon of any client, faded, above the whole scene.
+    if let (Some(icon), Some(pointer)) = (&state.dnd_icon, state.seat.get_pointer()) {
+        let origin = state.space.output_geometry(render_output).map(|g| g.loc.to_f64()).unwrap_or_default();
+        let location = (pointer.current_location() - origin).to_physical(layer_scale).to_i32_round();
+        let ghost: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            smithay::backend::renderer::element::surface::render_elements_from_surface_tree(
+                renderer, icon, location, layer_scale, 0.75,
+                smithay::backend::renderer::element::Kind::Unspecified,
+            );
+        elements.splice(0..0, ghost.into_iter().map(JiuXiaoRenderElement::Layer));
+    }
+
     Ok(elements)
 }
 

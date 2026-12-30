@@ -24,6 +24,7 @@ use wayland_client::{
 
 use crate::{
     app::UiAction,
+    view,
     fs::{file_uri, parse_uri_list},
     State,
 };
@@ -48,6 +49,8 @@ pub struct SourceData {
 pub struct OutgoingDrag {
     source: wl_data_source::WlDataSource,
     over_self: bool,
+    icon: Option<wayland_client::protocol::wl_surface::WlSurface>,
+    allowed: Option<bool>,
 }
 
 enum Purpose {
@@ -60,6 +63,13 @@ pub struct Incoming {
     data: Receiver<Vec<u8>>,
     offer: wl_data_offer::WlDataOffer,
     purpose: Purpose,
+}
+
+/// A folder cannot receive itself, its parent's own items, or go inside itself.
+fn can_drop(sources: &[PathBuf], target: &std::path::Path) -> bool {
+    sources
+        .iter()
+        .all(|source| !target.starts_with(source) && source.parent() != Some(target))
 }
 
 fn offers(offer: &wl_data_offer::WlDataOffer, mime: &str) -> bool {
@@ -106,14 +116,19 @@ impl State {
             use wl_data_device_manager::DndAction;
             source.set_actions(DndAction::Copy | DndAction::Move);
         }
-        device.start_drag(Some(&source), surface, None, self.press_serial);
-        self.outgoing = Some(OutgoingDrag { source, over_self: false });
+        let icon = self.compositor.as_ref().map(|c| c.create_surface(qh, ()));
+        device.start_drag(Some(&source), surface, icon.as_ref(), self.press_serial);
+        self.outgoing = Some(OutgoingDrag { source, over_self: false, icon, allowed: None });
+        self.paint_drag_icon(qh, false);
     }
 
     /// Forget the drag and release its protocol object.
     pub(crate) fn end_file_drag(&mut self) {
         if let Some(drag) = self.outgoing.take() {
             drag.source.destroy();
+            if let Some(icon) = drag.icon {
+                icon.destroy();
+            }
         }
     }
 
@@ -190,6 +205,44 @@ impl State {
         }
     }
 
+    /// Repaint the drag icon when the drop becomes allowed or forbidden.
+    pub(crate) fn paint_drag_icon(&mut self, qh: &QueueHandle<Self>, allowed: bool) {
+        let count = self.app.drag_sources().map_or(0, |paths| paths.len());
+        let Some(drag) = &mut self.outgoing else { return };
+        if drag.allowed == Some(allowed) {
+            return;
+        }
+        drag.allowed = Some(allowed);
+        let (Some(icon), Some(shm)) = (&drag.icon, &self.shm) else { return };
+        let Some(pixmap) = view::ghost_pixmap(self.chrome.fonts(), self.app.dark, allowed, count) else {
+            return;
+        };
+        let pixels: Vec<u8> = pixmap
+            .data()
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect();
+        let Ok(mut file) = tempfile::tempfile() else { return };
+        if file.write_all(&pixels).is_err() {
+            return;
+        }
+        let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, qh, ());
+        let buffer = pool.create_buffer(0, 72, 72, 288, wayland_client::protocol::wl_shm::Format::Argb8888, qh, ());
+        pool.destroy();
+        icon.attach(Some(&buffer), 0, 0);
+        icon.damage_buffer(0, 0, 72, 72);
+        icon.commit();
+        self.buffers.push(buffer);
+    }
+
+    /// Can the files being dragged here go where the pointer is?
+    fn own_drop_allowed(&self) -> bool {
+        match (self.app.drag_sources(), self.drop_directory()) {
+            (Some(sources), Some(target)) => can_drop(&sources, &target),
+            _ => false,
+        }
+    }
+
     fn read_clipboard_offer(&mut self, offer: wl_data_offer::WlDataOffer) {
         if offers(&offer, OWN_MARKER) {
             offer.destroy();
@@ -223,7 +276,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
         event: wl_data_device::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         match event {
             wl_data_device::Event::Enter { serial, surface, x, y, id } => {
@@ -255,12 +308,18 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
                 if state.offer.is_some() {
                     state.pointer_pos = (x as f32, y as f32);
                     state.update_hover();
+                    if state.outgoing.as_ref().is_some_and(|d| d.over_self) {
+                        let allowed = state.own_drop_allowed();
+                        state.paint_drag_icon(qh, allowed);
+                    }
                 }
             }
             wl_data_device::Event::Leave => {
                 if let Some(drag) = &mut state.outgoing {
                     drag.over_self = false;
                 }
+                // Forbidden until another window accepts the files.
+                state.paint_drag_icon(qh, false);
                 state.destroy_offer();
                 state.app.hover = None;
                 state.needs_redraw = true;
@@ -325,7 +384,7 @@ impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
         event: wl_data_source::Event,
         data: &SourceData,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         let dragging = state.outgoing.as_ref().is_some_and(|drag| drag.source == *source);
         match event {
@@ -349,6 +408,12 @@ impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
                 std::thread::spawn(move || {
                     let _ = File::from(fd).write_all(payload.as_bytes());
                 });
+            }
+            wl_data_source::Event::Target { mime_type } if dragging => {
+                // Over our own window the folder rules decide instead.
+                if !state.outgoing.as_ref().is_some_and(|d| d.over_self) {
+                    state.paint_drag_icon(qh, mime_type.is_some());
+                }
             }
             wl_data_source::Event::DndDropPerformed if dragging => {
                 state.app.end_drag();
@@ -379,3 +444,17 @@ impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
 }
 
 delegate_noop!(State: ignore wl_data_device_manager::WlDataDeviceManager);
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn drop_rules() {
+        let folder = [PathBuf::from("/a/b")];
+        assert!(super::can_drop(&folder, std::path::Path::new("/c")));
+        for bad in ["/a", "/a/b", "/a/b/c"] {
+            assert!(!can_drop(&folder, std::path::Path::new(bad)));
+        }
+    }
+}

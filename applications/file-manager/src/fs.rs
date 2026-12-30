@@ -242,6 +242,30 @@ pub fn quick_access() -> [(&'static str, &'static str, PathBuf); 6] {
     ]
 }
 
+fn pins_file() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"))
+        .join("jiuxiao/file-manager-pins")
+}
+
+/// Sidebar Quick access folders. No file yet means the six defaults.
+pub fn load_pins() -> Vec<PathBuf> {
+    match std::fs::read_to_string(pins_file()) {
+        Ok(text) => text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect(),
+        Err(_) => quick_access().into_iter().map(|item| item.2).collect(),
+    }
+}
+
+pub fn save_pins(pins: &[PathBuf]) -> std::io::Result<()> {
+    let file = pins_file();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text: String = pins.iter().map(|p| format!("{}\n", p.display())).collect();
+    std::fs::write(file, text)
+}
+
 pub fn display_label(location: &Location, home: &Path) -> String {
     match location {
         Location::Home => tr("主页").into(),

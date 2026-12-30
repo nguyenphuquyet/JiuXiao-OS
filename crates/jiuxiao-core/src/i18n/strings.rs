@@ -1,6 +1,9 @@
 //! (Chinese source, Vietnamese, English).
 
 pub(super) const STRINGS: &[(&str, &str, &str)] = &[
+    ("在新标签页打开", "Mở trong thẻ mới", "Open in new tab"),
+    ("固定到快速访问", "Ghim vào Truy cập nhanh", "Pin to Quick access"),
+    ("从快速访问取消固定", "Bỏ ghim khỏi Truy cập nhanh", "Unpin from Quick access"),
     ("跟随系统", "Theo hệ thống", "System"),
     ("应用详情", "Chi tiết ứng dụng", "App details"),
     ("应用", "Ứng dụng", "Apps"),
@@ -51,6 +54,12 @@ pub(super) const STRINGS: &[(&str, &str, &str)] = &[
     ("网络", "Mạng", "Network"),
     ("显示和亮度", "Màn hình & độ sáng", "Display"),
     ("声音", "Âm thanh", "Sound"),
+    ("飞行模式", "Máy bay", "Airplane mode"),
+    ("输出设备", "Thiết bị đầu ra", "Output device"),
+    ("默认输出", "Đầu ra mặc định", "Default output"),
+    ("声音设置", "Cài đặt âm thanh", "Sound settings"),
+    ("其他网络", "Mạng khác", "Other networks"),
+    ("WLAN设置", "Cài đặt WLAN", "WLAN settings"),
     ("通知", "Thông báo", "Notifications"),
     ("桌面和任务栏", "Màn hình nền & tác vụ", "Desktop & taskbar"),
     ("存储", "Lưu trữ", "Storage"),

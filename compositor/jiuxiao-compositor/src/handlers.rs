@@ -200,7 +200,15 @@ impl DataDeviceHandler for JiuXiaoState {
     }
 }
 
-impl ClientDndGrabHandler for JiuXiaoState {}
+impl ClientDndGrabHandler for JiuXiaoState {
+    fn started(&mut self, _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
+        self.dnd_icon = icon;
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+        self.dnd_icon = None;
+    }
+}
 impl ServerDndGrabHandler for JiuXiaoState {}
 delegate_data_device!(JiuXiaoState);
 

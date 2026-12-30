@@ -74,6 +74,11 @@ pub enum Symbol {
     TaskView,
     Wifi6,
     Wifi,
+    WifiOff,
+    Airplane,
+    SpeakerHigh,
+    SpeakerLow,
+    SpeakerOff,
     Bluetooth,
     Hotspot,
     SuperDevice,
@@ -167,6 +172,11 @@ impl Symbol {
             Self::TaskView => "rectangle_on_rectangle",
             Self::Wifi6 => "wifi_6",
             Self::Wifi => "wifi",
+            Self::WifiOff => "wifi_slash",
+            Self::Airplane => "airplane_fill",
+            Self::SpeakerHigh => "speaker_wave_3",
+            Self::SpeakerLow => "speaker_wave_1",
+            Self::SpeakerOff => "speaker_slash",
             Self::Bluetooth => "bluetooth",
             Self::Hotspot => "hotspot",
             Self::SuperDevice => "superdevice",
@@ -259,6 +269,11 @@ impl Symbol {
             Self::TaskView => '\u{F04A2}',
             Self::Wifi6 => '\u{F08B9}',
             Self::Wifi => '\u{F0000}',
+            Self::WifiOff => '\u{F0691}',
+            Self::Airplane => '\u{F0113}',
+            Self::SpeakerHigh => '\u{F004A}',
+            Self::SpeakerLow => '\u{F0046}',
+            Self::SpeakerOff => '\u{F0043}',
             Self::Bluetooth => '\u{F0254}',
             Self::Hotspot => '\u{F028F}',
             Self::SuperDevice => '\u{F02D0}',
@@ -305,6 +320,59 @@ pub fn draw(
     fonts: &Fonts,
 ) {
     fonts.draw_symbol(pixmap, symbol.codepoint(), cx, cy, size, color);
+}
+
+/// The Wi-Fi glyph with only `level` of its three arcs at full strength.
+pub fn draw_wifi(pixmap: &mut Pixmap, level: u8, cx: f32, cy: f32, size: f32, color: Color, fonts: &Fonts) {
+    // Radius kept around the dot, as a share of the distance to the outer arc.
+    let keep = match level {
+        0 | 1 => 0.53,
+        2 => 0.81,
+        _ => return draw(pixmap, Symbol::Wifi, cx, cy, size, color, fonts),
+    };
+    let faded = Color::from_rgba(color.red(), color.green(), color.blue(), color.alpha() * 0.28)
+        .unwrap_or(color);
+    draw(pixmap, Symbol::Wifi, cx, cy, size, faded, fonts);
+
+    let side = (size * 2.0).ceil() as u32;
+    let Some(mut strong) = Pixmap::new(side, side) else {
+        return;
+    };
+    // Whole-pixel origin, so both layers rasterise on the same grid.
+    let left = (cx - size).floor();
+    let top = (cy - size).floor();
+    draw(&mut strong, Symbol::Wifi, cx - left, cy - top, size, color, fonts);
+    let ink: Vec<(u32, u32)> = (0..side)
+        .flat_map(|y| (0..side).map(move |x| (x, y)))
+        .filter(|&(x, y)| strong.pixel(x, y).is_some_and(|pixel| pixel.alpha() > 0))
+        .collect();
+    let (Some(min_y), Some(max_y)) = (
+        ink.iter().map(|&(_, y)| y).min(),
+        ink.iter().map(|&(_, y)| y).max(),
+    ) else {
+        return;
+    };
+    let height = (max_y + 1 - min_y) as f32;
+    // The dot is centred 39/344 of the glyph height above its bottom edge.
+    let dot_y = (max_y + 1) as f32 - height * 0.113;
+    let radius = (dot_y - min_y as f32) * keep;
+    let dot_x = cx - left;
+    let data = strong.data_mut();
+    for (x, y) in ink {
+        let distance = (x as f32 + 0.5 - dot_x).hypot(y as f32 + 0.5 - dot_y);
+        if distance > radius {
+            let offset = ((y * side + x) * 4) as usize;
+            data[offset..offset + 4].fill(0);
+        }
+    }
+    pixmap.draw_pixmap(
+        left as i32,
+        top as i32,
+        strong.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::identity(),
+        None,
+    );
 }
 
 #[cfg(test)]
@@ -368,6 +436,7 @@ mod tests {
         Symbol::TaskView,
         Symbol::Wifi6,
         Symbol::Wifi,
+        Symbol::WifiOff,
         Symbol::Bluetooth,
         Symbol::Hotspot,
         Symbol::SuperDevice,

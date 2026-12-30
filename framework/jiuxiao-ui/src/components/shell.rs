@@ -33,6 +33,13 @@ pub enum ShellAction {
     ActivateApp(String),
     LaunchApp(String),
     OpenQuickSettings,
+    ControlPage(CcPage),
+    SetVolume(u8),
+    SetBrightness(u8),
+    ToggleMute,
+    ToggleWlan,
+    ToggleBluetooth,
+    ToggleAirplane,
     /// The chevron that expands the system tray.
     OpenTrayChevron,
     /// The input-language indicator ("中").
@@ -86,6 +93,25 @@ pub enum ShellAction {
     LauncherPage(i32),
     /// Click landed on a non-interactive part of a shell surface.
     Consume,
+}
+
+/// The connection shown by the taskbar's network icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkStatus {
+    Offline,
+    Wired,
+    /// Signal bars, 1 (weak) to 3 (strong).
+    Wifi(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CcPage { #[default] Main, Wlan, Sound }
+
+/// System state shown by Control Center and the volume icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ControlState {
+    pub volume: u8, pub muted: bool, pub brightness: u8,
+    pub wlan: bool, pub bluetooth: bool, pub airplane: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -267,6 +293,9 @@ pub struct ShellSnapshot {
     /// True only when the host machine actually exposes a battery. Desktop
     /// machines and VMs without one must not show a battery tray glyph.
     pub battery_present: bool,
+    pub network: NetworkStatus,
+    pub control: ControlState,
+    pub cc_page: CcPage,
     pub show_search: bool,
     pub reduce_motion: bool,
     pub text_scale: f32,
@@ -355,6 +384,9 @@ impl ShellSnapshot {
             auto_hide: false,
             taskbar_opacity: 0.92,
             battery_present: true,
+            network: NetworkStatus::Wifi(3),
+            control: ControlState { volume: 70, brightness: 40, wlan: true, ..Default::default() },
+            cc_page: CcPage::Main,
             show_search: true,
             reduce_motion: false,
             text_scale: 1.0,
@@ -614,7 +646,7 @@ impl ShellUi {
         let frame = if snapshot.launcher.open {
             self.render_launcher(snapshot, width, height)
         } else if snapshot.quick.open {
-            self.render_quick_settings(snapshot, width, height)
+            super::flyouts::control_center(snapshot, width, height, &self.fonts)
         } else if snapshot.flyout.is_some() {
             flyouts::render_flyout(snapshot, width, height, &self.fonts, &mut self.icons)
         } else if snapshot.power.open {
@@ -890,453 +922,6 @@ impl ShellUi {
             kind: OverlayKind::WindowPreview,
             panel: None,
             preview_thumbs: thumbs,
-        })
-    }
-
-    fn render_quick_settings(
-        &mut self,
-        snapshot: &ShellSnapshot,
-        width: i32,
-        height: i32,
-    ) -> Option<OverlayFrame> {
-        let mut pixmap = Pixmap::new(width.max(1) as u32, height.max(1) as u32)?;
-        let w = width as f32;
-        let h = height as f32;
-        let dark = snapshot.dark;
-        let palette = palette(dark, snapshot.accent);
-        let ink = palette.text;
-        let muted = palette.text_muted;
-        let mut hits = vec![HitRegion {
-            x: 0,
-            y: 0,
-            width,
-            height,
-            action: ShellAction::CloseOverlay,
-        }];
-
-        let taskbar_height = snapshot.taskbar_height.clamp(40, 96) as f32;
-        let panel_w = (w - 24.0).min(336.0).max(300.0);
-        let available_h = (h - taskbar_height - 28.0).max(360.0);
-        let u = panel_w / 392.0;
-        let scale = snapshot.text_scale.clamp(0.75, 2.0) * u;
-        let panel_h = (670.0 * u).min(available_h).round();
-        let panel_x = (w - panel_w - 8.0).round();
-        let panel_y = if snapshot.taskbar_position == TaskbarPosition::Top {
-            (taskbar_height + 14.0).round()
-        } else {
-            (h - taskbar_height - panel_h - 14.0).max(12.0).round()
-        };
-        let radius = 24.0 * u;
-        let panel = OverlayPanel {
-            x: panel_x,
-            y: panel_y,
-            width: panel_w,
-            height: panel_h,
-            radius,
-        };
-
-        // Solid surfaces: no backdrop blur, no translucency and no fake drop
-        // shadow. Opening Control Center leaves the desktop completely clear
-        // outside this rounded panel, which is essential on GPU-less VMs.
-        paint::fill_rounded_rect(
-            &mut pixmap,
-            panel_x,
-            panel_y,
-            panel_w,
-            panel_h,
-            radius,
-            if dark {
-                rgba([22, 24, 30], 255)
-            } else {
-                rgba([246, 247, 250], 255)
-            },
-        );
-        paint::stroke_rounded_rect(
-            &mut pixmap,
-            panel_x + 0.5,
-            panel_y + 0.5,
-            panel_w - 1.0,
-            panel_h - 1.0,
-            radius,
-            if dark {
-                rgba([255, 255, 255], 56)
-            } else {
-                rgba([255, 255, 255], 188)
-            },
-            1.0,
-        );
-        hits.push(HitRegion {
-            x: panel_x as i32,
-            y: panel_y as i32,
-            width: panel_w as i32,
-            height: panel_h as i32,
-            action: ShellAction::Consume,
-        });
-
-        let fonts = &self.fonts;
-        fonts.draw(
-            &mut pixmap,
-            FontWeight::Medium,
-            tr("控制中心"),
-            panel_x + 20.0 * u,
-            panel_y + 35.0 * u,
-            22.0 * scale,
-            ink,
-            TextAlign::Left,
-        );
-        let edit_x = panel_x + panel_w - 32.0 * u;
-        let edit_y = panel_y + 29.0 * u;
-        symbols::draw(
-            &mut pixmap,
-            Symbol::Rename,
-            edit_x,
-            edit_y,
-            22.0 * scale,
-            ink,
-            fonts,
-        );
-        hits.push(HitRegion {
-            x: (edit_x - 20.0 * u) as i32,
-            y: (edit_y - 20.0 * u) as i32,
-            width: (40.0 * u) as i32,
-            height: (40.0 * u) as i32,
-            action: ShellAction::Consume,
-        });
-
-        let margin = 20.0 * u;
-        let gap = 8.0 * u;
-        let card_w = (panel_w - margin * 2.0 - gap) * 0.5;
-        let card_h = 74.0 * u;
-        let row1_y = panel_y + 60.0 * u;
-        let row2_y = row1_y + card_h + 18.0 * u;
-        let card_radius = 16.0 * u;
-        let card_fill = if dark {
-            rgba([255, 255, 255], 30)
-        } else {
-            rgba([255, 255, 255], 168)
-        };
-        let card_stroke = if dark {
-            rgba([255, 255, 255], 44)
-        } else {
-            rgba([255, 255, 255], 210)
-        };
-        let card_inactive_circle = if dark {
-            rgba([255, 255, 255], 46)
-        } else {
-            rgba([205, 209, 218], 255)
-        };
-        let grid_inactive_circle = if dark {
-            rgba([255, 255, 255], 46)
-        } else {
-            rgba([234, 237, 243], 255)
-        };
-        let inactive_icon = if dark {
-            rgba([226, 231, 240], 255)
-        } else {
-            rgba([68, 78, 92], 255)
-        };
-        let cards = [
-            ("Wi-Fi", Symbol::Wifi, true),
-            (tr("蓝牙"), Symbol::Bluetooth, false),
-            (tr("华为分享"), Symbol::Hotspot, false),
-            (tr("超级终端"), Symbol::SuperDevice, false),
-        ];
-        for (index, (label, glyph, active)) in cards.into_iter().enumerate() {
-            let column = index % 2;
-            let row = index / 2;
-            let x = panel_x + margin + column as f32 * (card_w + gap);
-            let y = if row == 0 { row1_y } else { row2_y };
-            paint::fill_rounded_rect(
-                &mut pixmap,
-                x, y, card_w, card_h, card_radius, card_fill,
-            );
-            paint::stroke_rounded_rect(
-                &mut pixmap,
-                x + 0.5,
-                y + 0.5,
-                card_w - 1.0,
-                card_h - 1.0,
-                card_radius,
-                card_stroke,
-                1.0,
-            );
-            let icon_cx = x + 34.0 * u;
-            let icon_cy = y + card_h * 0.5;
-            paint::fill_circle(
-                &mut pixmap,
-                icon_cx,
-                icon_cy,
-                26.0 * u,
-                if active {
-                    rgba([0, 122, 255], 255)
-                } else {
-                    card_inactive_circle
-                },
-            );
-            let icon_color = if active {
-                rgba([255, 255, 255], 255)
-            } else {
-                inactive_icon
-            };
-            symbols::draw(&mut pixmap, glyph, icon_cx, icon_cy, 26.0 * scale, icon_color, fonts);
-            let room = card_w - 82.0 * u;
-            let size = shrink_to_fit(fonts, FontWeight::SemiBold, label, 18.0 * scale, room);
-            let fitted = fonts.fit(FontWeight::SemiBold, label, size, room);
-            fonts.draw(
-                &mut pixmap,
-                FontWeight::SemiBold,
-                &fitted,
-                x + 72.0 * u,
-                y + card_h * 0.5 + 6.0 * u,
-                size,
-                ink,
-                TextAlign::Left,
-            );
-            hits.push(HitRegion {
-                x: x as i32,
-                y: y as i32,
-                width: card_w as i32,
-                height: card_h as i32,
-                action: ShellAction::Consume,
-            });
-        }
-
-        // Media card. Its service is not connected in this build, so the card
-        // is intentionally a non-interactive visual state instead of fake
-        // playback controls.
-        let media_x = panel_x + margin;
-        let media_y = panel_y + 246.0 * u;
-        let media_w = panel_w - margin * 2.0;
-        let media_h = 74.0 * u;
-        paint::fill_rounded_rect(
-            &mut pixmap,
-            media_x,
-            media_y,
-            media_w,
-            media_h,
-            card_radius,
-            card_fill,
-        );
-        paint::stroke_rounded_rect(
-            &mut pixmap,
-            media_x + 0.5,
-            media_y + 0.5,
-            media_w - 1.0,
-            media_h - 1.0,
-            card_radius,
-            card_stroke,
-            1.0,
-        );
-        let art_size = 56.0 * u;
-        let art_x = media_x + 9.0 * u;
-        let art_y = media_y + 9.0 * u;
-        paint::fill_rounded_rect(
-            &mut pixmap,
-            art_x,
-            art_y,
-            art_size,
-            art_size,
-            12.0 * u,
-            rgba([74, 27, 48], 255),
-        );
-        paint::fill_circle(&mut pixmap, art_x + 33.0 * u, art_y + 27.0 * u, 21.0 * u, rgba([196, 66, 58], 200));
-        paint::fill_circle(&mut pixmap, art_x + 45.0 * u, art_y + 45.0 * u, 14.0 * u, rgba([44, 92, 170], 185));
-        paint::fill_circle(&mut pixmap, art_x + 17.0 * u, art_y + 46.0 * u, 10.0 * u, rgba([235, 149, 80], 185));
-        paint::fill_circle(&mut pixmap, art_x + 44.0 * u, art_y + 44.0 * u, 10.0 * u, rgba([35, 118, 220], 255));
-        symbols::draw(
-            &mut pixmap,
-            Symbol::Music,
-            art_x + 44.0 * u,
-            art_y + 44.0 * u,
-            12.0 * scale,
-            rgba([255, 255, 255], 245),
-            fonts,
-        );
-        fonts.draw(
-            &mut pixmap,
-            FontWeight::SemiBold,
-            "Dream It Possible",
-            media_x + 75.0 * u,
-            media_y + 31.0 * u,
-            14.5 * scale,
-            ink,
-            TextAlign::Left,
-        );
-        fonts.draw(
-            &mut pixmap,
-            FontWeight::Regular,
-            "Delacey",
-            media_x + 75.0 * u,
-            media_y + 51.0 * u,
-            12.0 * scale,
-            muted,
-            TextAlign::Left,
-        );
-        let control_y = media_y + media_h * 0.5;
-        for (glyph, dx, size) in [
-            (Symbol::Previous, 120.0 * u, 19.0 * u),
-            (Symbol::Pause, 80.0 * u, 21.0 * u),
-            (Symbol::Next, 38.0 * u, 19.0 * u),
-        ] {
-            symbols::draw(
-                &mut pixmap,
-                glyph,
-                media_x + media_w - dx,
-                control_y,
-                size * scale,
-                ink,
-                fonts,
-            );
-        }
-        hits.push(HitRegion {
-            x: media_x as i32,
-            y: media_y as i32,
-            width: media_w as i32,
-            height: media_h as i32,
-            action: ShellAction::Consume,
-        });
-
-        // Brightness and volume tracks. They are visual reference controls
-        // until system brightness and mixer services exist.
-        let slider_x = panel_x + margin;
-        let slider_w = panel_w - margin * 2.0;
-        let slider_h = 28.0 * u;
-        let sliders = [
-            (panel_y + 342.0 * u, Symbol::Sun, 0.72),
-            (panel_y + 392.0 * u, Symbol::Speaker, 0.52),
-        ];
-        for (y, glyph, fraction) in sliders {
-            paint::fill_rounded_rect(
-                &mut pixmap,
-                slider_x,
-                y,
-                slider_w,
-                slider_h,
-                slider_h * 0.5,
-                if dark {
-                    rgba([255, 255, 255], 42)
-                } else {
-                    rgba([180, 184, 194], 235)
-                },
-            );
-            paint::fill_rounded_rect(
-                &mut pixmap,
-                slider_x,
-                y,
-                slider_w * fraction,
-                slider_h,
-                slider_h * 0.5,
-                if dark {
-                    rgba([255, 255, 255], 120)
-                } else {
-                    rgba([255, 255, 255], 235)
-                },
-            );
-            symbols::draw(
-                &mut pixmap,
-                glyph,
-                slider_x + 19.0 * u,
-                y + slider_h * 0.5,
-                17.0 * scale,
-                ink,
-                fonts,
-            );
-            hits.push(HitRegion {
-                x: slider_x as i32,
-                y: y as i32,
-                width: slider_w as i32,
-                height: slider_h as i32,
-                action: ShellAction::Consume,
-            });
-        }
-
-        // Five-column icon grid with the two rows from the reference.
-        let item_w = slider_w / 5.0;
-        let item_radius = 30.0 * u;
-        let items = [
-            (tr("免打扰"), Symbol::Moon, snapshot.dnd, ShellAction::ToggleDoNotDisturb),
-            (tr("位置信息"), Symbol::Location, true, ShellAction::Consume),
-            (tr("屏幕录制"), Symbol::Video, false, ShellAction::Consume),
-            (tr("无线投屏"), Symbol::WirelessProjection, false, ShellAction::Consume),
-            (tr("星闪"), Symbol::NearLink, false, ShellAction::Consume),
-            (tr("省电模式"), Symbol::BatteryLeaf, false, ShellAction::Consume),
-            (tr("小艺慧记"), Symbol::AiMessage, false, ShellAction::Consume),
-            (tr("护眼模式"), Symbol::Eye, false, ShellAction::Consume),
-            (tr("深色模式"), Symbol::Contrast, snapshot.dark, ShellAction::ToggleDarkMode),
-            (tr("键鼠共享"), Symbol::KeyMouseSharing, false, ShellAction::Consume),
-        ];
-        for (index, (label, glyph, active, action)) in items.into_iter().enumerate() {
-            let column = index % 5;
-            let row = index / 5;
-            let center_x = panel_x + margin + item_w * (column as f32 + 0.5);
-            let center_y = panel_y + if row == 0 { 479.0 * u } else { 593.0 * u };
-            paint::fill_circle(
-                &mut pixmap,
-                center_x,
-                center_y,
-                item_radius,
-                if active {
-                    rgba([0, 122, 255], 255)
-                } else {
-                    grid_inactive_circle
-                },
-            );
-            symbols::draw(
-                &mut pixmap,
-                glyph,
-                center_x,
-                center_y,
-                30.0 * scale,
-                if active {
-                    rgba([255, 255, 255], 255)
-                } else {
-                    inactive_icon
-                },
-                fonts,
-            );
-            let color =
-                if active && !matches!(action, ShellAction::Consume) {
-                    if dark {
-                        rgba([126, 186, 255], 255)
-                    } else {
-                        rgba([0, 105, 220], 255)
-                    }
-                } else {
-                    ink
-                };
-            let room = item_w - 4.0 * u;
-            let lines = label_lines(fonts, label, 14.5 * scale, room);
-            let size = lines.iter().fold(14.5 * scale, |size, line| {
-                shrink_to_fit(fonts, FontWeight::Medium, line, size, room)
-            });
-            for (line_index, line) in lines.iter().enumerate() {
-                let fitted = fonts.fit(FontWeight::Medium, line, size, room);
-                fonts.draw(
-                    &mut pixmap,
-                    FontWeight::Medium,
-                    &fitted,
-                    center_x,
-                    center_y + 50.0 * u + line_index as f32 * size * 1.15,
-                    size,
-                    color,
-                    TextAlign::Center,
-                );
-            }
-            hits.push(HitRegion {
-                x: (center_x - item_w * 0.5) as i32,
-                y: (center_y - item_radius - 4.0 * u) as i32,
-                width: item_w as i32,
-                height: (item_radius * 2.0 + 52.0 * u) as i32,
-                action,
-            });
-        }
-
-        Some(OverlayFrame {
-            pixmap,
-            hits,
-            kind: OverlayKind::QuickSettings,
-            panel: Some(panel),
-            preview_thumbs: Vec::new(),
         })
     }
 
@@ -1839,58 +1424,6 @@ mod tests {
             .any(|hit| matches!(hit.action, ShellAction::LaunchApp(_))));
         // Empty state still paints the scrim and search field.
         assert!(frame.pixmap.data().chunks_exact(4).any(|pixel| pixel[3] > 0));
-    }
-
-    #[test]
-    fn quick_settings_exposes_only_real_actions() {
-        let mut ui = ui();
-        let mut snapshot = ShellSnapshot::sample(false);
-        snapshot.quick.open = true;
-        let frame = ui.render_overlay(&snapshot, 1280, 800).unwrap();
-        assert_eq!(frame.kind, OverlayKind::QuickSettings);
-        for expected in [
-            ShellAction::ToggleDarkMode,
-            ShellAction::ToggleDoNotDisturb,
-            ShellAction::CloseOverlay,
-        ] {
-            assert!(frame.hits.iter().any(|hit| hit.action == expected));
-        }
-        assert!(!frame
-            .hits
-            .iter()
-            .any(|hit| hit.action == ShellAction::ToggleTaskbarPosition));
-
-        // The reference panel is a tall frosted card. Everything outside it
-        // stays completely transparent: enabling Control Center must not dim,
-        // repaint, or paint a drop shadow around the desktop.
-        let panel = frame.panel.expect("Control Center exposes its glass panel");
-        assert!((320.0..=336.0).contains(&panel.width));
-        assert!((540.0..=575.0).contains(&panel.height));
-        assert!(panel.height > panel.width * 1.5);
-        assert!((18.0..=22.0).contains(&panel.radius));
-        assert!(panel.y > 0.0 && panel.y + panel.height <= 800.0 - 64.0);
-        let px = panel.x as i32;
-        let py = panel.y as i32;
-        let pw = panel.width as i32;
-        let ph = panel.height as i32;
-        for (x, y) in [
-            (0, 0),
-            (10, 400),
-            (1278, 400),
-            (px - 2, py + 40),
-            (px + 40, py - 2),
-            (px - 1, py - 1),
-            (px + pw + 1, py + 40),
-            (px + 200, py + ph + 1),
-            (px + 1, py + 1),
-        ] {
-            let (x, y) = (x as u32, y as u32);
-            assert_eq!(
-                frame.pixmap.pixel(x, y).map(|pixel| pixel.alpha()),
-                Some(0),
-                "outside the panel must remain unpainted at ({x}, {y})"
-            );
-        }
     }
 
     #[test]

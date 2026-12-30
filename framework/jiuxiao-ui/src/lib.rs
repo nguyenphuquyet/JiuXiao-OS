@@ -18,7 +18,7 @@ pub mod window;
 pub use components::shell::{
     hit_test, AppView, HitRegion, LauncherView, OverlayFrame, OverlayKind, OverlayPanel, PowerHover,
     PreviewCard, PreviewThumbnail, QuickView, ShellAction, ShellSnapshot, ShellUi, TaskbarFrame,
-    TrayHover, WindowPreviewView,
+    TrayHover, NetworkStatus, CcPage, ControlState, WindowPreviewView,
 };
 pub use components::flyouts::{Flyout, InputLayout};
 pub use components::task_view::{task_view_layout, TaskViewCard, TaskViewItem, TASK_VIEW_RADIUS};

@@ -32,7 +32,7 @@ use crate::{
     typography::{FontWeight, Fonts, TextAlign},
 };
 
-use super::shell::{
+use super::shell::{NetworkStatus,
     AppView, HitRegion, OverlayFrame, OverlayKind, ShellAction, ShellSnapshot, TaskbarFrame,
     TrayHover,
 };
@@ -764,7 +764,7 @@ fn draw_left_cluster(
     let ring_x = 35.0;
     let t = ((w - 1280.0) / (REFERENCE_WIDTH - 1280.0)).clamp(0.0, 1.0);
     let ring_radius = 14.0 + 2.0 * t;
-    if snapshot.launcher.open || snapshot.hover_launcher_ring {
+    if snapshot.hover_launcher_ring {
         paint::fill_circle(pixmap, ring_x, center_y, ring_radius + 4.0, palette.hover_ring);
     }
     draw_launcher_ring(pixmap, ring_x, center_y + 0.5, ring_radius);
@@ -974,7 +974,7 @@ fn draw_tray(
     let speaker_cx = layout.speaker_x + m.speaker * 0.5;
     symbols::draw(
         pixmap,
-        Symbol::Speaker,
+        super::flyouts::volume_symbol(snapshot.control),
         speaker_cx,
         center_y,
         m.speaker,
@@ -983,15 +983,15 @@ fn draw_tray(
     );
 
     let wifi_cx = layout.wifi_x + m.wifi * 0.5;
-    symbols::draw(
-        pixmap,
-        Symbol::Wifi6,
-        wifi_cx,
-        center_y,
-        m.wifi,
-        ink,
-        fonts,
-    );
+    match snapshot.network {
+        NetworkStatus::Wifi(level) => {
+            symbols::draw_wifi(pixmap, level, wifi_cx, center_y, m.wifi, ink, fonts);
+        }
+        NetworkStatus::Wired => draw_wired(pixmap, wifi_cx, center_y, m.wifi, ink),
+        NetworkStatus::Offline => {
+            symbols::draw(pixmap, Symbol::WifiOff, wifi_cx, center_y, m.wifi, ink, fonts);
+        }
+    }
 
     if snapshot.battery_present {
         symbols::draw(
@@ -1130,6 +1130,91 @@ fn draw_tray(
         height: h as i32,
         action: ShellAction::ShowDesktop,
     });
+}
+
+/// The wired connection: a monitor with an Ethernet plug. HM Symbol has no such
+/// glyph, so it is drawn on a 556 × 478 grid taken from the reference artwork.
+fn draw_wired(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, ink: Color) {
+    use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, Stroke};
+
+    fn polygon(path: &mut PathBuilder, points: &[(f32, f32)]) {
+        path.move_to(points[0].0, points[0].1);
+        for &(x, y) in &points[1..] {
+            path.line_to(x, y);
+        }
+        path.close();
+    }
+
+    // As wide on the bar as the Wi-Fi glyph it replaces.
+    let scale = size * 0.90 / 556.0;
+    let place = Transform::from_row(scale, 0.0, 0.0, scale, cx - 536.0 * scale, cy - 516.0 * scale);
+    let mut paint = Paint::default();
+    paint.set_color(ink);
+    paint.anti_alias = true;
+
+    // Screen outline, open where the plug sits.
+    let mut screen = PathBuilder::new();
+    screen.move_to(746.0, 450.0);
+    screen.line_to(746.0, 362.0);
+    screen.quad_to(746.0, 297.0, 681.0, 297.0);
+    screen.line_to(343.0, 297.0);
+    screen.quad_to(278.0, 297.0, 278.0, 362.0);
+    screen.line_to(278.0, 596.0);
+    screen.quad_to(278.0, 661.0, 343.0, 661.0);
+    screen.line_to(598.0, 661.0);
+    if let Some(path) = screen.finish() {
+        let stroke = Stroke { width: 40.0, ..Stroke::default() };
+        pixmap.stroke_path(&path, &paint, &stroke, place, None);
+    }
+
+    let mut base = PathBuilder::new();
+    base.move_to(352.0, 738.0);
+    base.line_to(637.0, 738.0);
+    if let Some(path) = base.finish() {
+        let stroke = Stroke { width: 34.0, line_cap: LineCap::Round, ..Stroke::default() };
+        pixmap.stroke_path(&path, &paint, &stroke, place, None);
+    }
+
+    // Plug body with the socket cut out of it and four contacts inside.
+    let mut plug = PathBuilder::new();
+    plug.move_to(654.0, 485.0);
+    plug.line_to(792.0, 485.0);
+    plug.quad_to(814.0, 485.0, 814.0, 507.0);
+    plug.line_to(814.0, 659.0);
+    plug.quad_to(814.0, 681.0, 792.0, 681.0);
+    plug.line_to(654.0, 681.0);
+    plug.quad_to(632.0, 681.0, 632.0, 659.0);
+    plug.line_to(632.0, 507.0);
+    plug.quad_to(632.0, 485.0, 654.0, 485.0);
+    plug.close();
+    polygon(
+        &mut plug,
+        &[
+            (664.0, 517.0), (781.0, 517.0), (781.0, 597.0), (758.0, 597.0),
+            (758.0, 613.0), (737.0, 613.0), (737.0, 629.0), (704.0, 629.0),
+            (704.0, 613.0), (687.0, 613.0), (687.0, 597.0), (664.0, 597.0),
+        ],
+    );
+    for x in [681.0, 705.0, 729.0, 752.0] {
+        polygon(&mut plug, &[(x, 531.0), (x + 12.0, 531.0), (x + 12.0, 554.0), (x, 554.0)]);
+    }
+    if let Some(path) = plug.finish() {
+        pixmap.fill_path(&path, &paint, FillRule::EvenOdd, place, None);
+    }
+
+    // Strain relief and cable.
+    let mut cable = PathBuilder::new();
+    polygon(
+        &mut cable,
+        &[
+            (687.0, 681.0), (759.0, 681.0), (759.0, 697.0), (750.0, 706.0),
+            (738.0, 706.0), (738.0, 755.0), (707.0, 755.0), (707.0, 706.0),
+            (696.0, 706.0), (687.0, 697.0),
+        ],
+    );
+    if let Some(path) = cable.finish() {
+        pixmap.fill_path(&path, &paint, FillRule::Winding, place, None);
+    }
 }
 
 fn draw_tray_hover(
