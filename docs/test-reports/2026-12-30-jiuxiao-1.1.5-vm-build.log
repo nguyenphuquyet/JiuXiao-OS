@@ -1,0 +1,9 @@
+   Compiling jiuxiao-core v0.1.0 (/home/arch/harmony-1.1.5/crates/jiuxiao-core)
+   Compiling jiuxiao-ui v0.1.0 (/home/arch/harmony-1.1.5/framework/jiuxiao-ui)
+   Compiling jiuxiao-runtime v0.1.0 (/home/arch/harmony-1.1.5/runtime/jiuxiao-runtime)
+   Compiling jiuxiao-sdk v0.1.0 (/home/arch/harmony-1.1.5/sdk/jiuxiao-sdk)
+   Compiling jiuxiao-cli v0.1.0 (/home/arch/harmony-1.1.5/tools/jiuxiao-cli)
+   Compiling jiuxiao-file-manager v0.1.0 (/home/arch/harmony-1.1.5/applications/file-manager)
+   Compiling jiuxiao-settings v0.1.0 (/home/arch/harmony-1.1.5/applications/settings)
+   Compiling jiuxiao-compositor v0.1.0 (/home/arch/harmony-1.1.5/compositor/jiuxiao-compositor)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 6m 26s

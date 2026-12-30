@@ -3,7 +3,7 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 and 2026-12-30 on the Windows
 development host and the Arch Linux guest described in
-[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.1.2.
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.1.5.
 
 ## Host test results (last recorded run: 1.1.1)
 
@@ -16,9 +16,10 @@ development host and the Arch Linux guest described in
 | `jiuxiao-cli` | 5 | passed | same |
 | **Total** | **139** | **139 passed, 0 failed** | |
 
-The Windows host suite was not re-run for 1.1.2. The complete 1.1.2 workspace,
-including the host-testable crates, was instead built and tested in the Arch
-Linux guest (162 passed; see the 1.1.2 check below).
+The Windows host suite was not re-run after 1.1.1. The complete 1.1.2 and
+1.1.5 workspaces, including the host-testable crates, were instead built and
+tested in the Arch Linux guest (162 and 164 passed respectively; see the
+1.1.2 and 1.1.5 checks below).
 
 Run the default workspace members with:
 
@@ -264,6 +265,37 @@ The earlier hardware-GL verification (launcher blur, window-preview hover and
 window drag) remains in [`DRM.md`](DRM.md); its source tree was the 1.1.1
 baseline.
 
+### JiuXiao OS 1.1.5 check (2026-12-30)
+
+The 1.1.5 source archive was extracted into `/home/arch/harmony-1.1.5` on the
+same Arch Linux guest. The previous 1.1.4 `target/` directory was reused for an
+incremental build, and the five source files changed from 1.1.4 were touched so
+Cargo did not reuse stale artifacts for them (the archive preserves older
+mtimes).
+
+- **Build.** `cargo build --locked --offline -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-cli`
+  finished in 6m 26s with **0 warnings and 0 errors** (`BUILD_RC=0`). Log:
+  [`test-reports/2026-12-30-jiuxiao-1.1.5-vm-build.log`](test-reports/2026-12-30-jiuxiao-1.1.5-vm-build.log).
+  The rebuilt `jiuxiao-settings` contains the new 1.1.5 strings (for example
+  `Manage storage` / `Quản lý dung lượng` and `App details`).
+- **Workspace tests.** `cargo test --locked --offline --workspace` finished
+  with `TEST_RC=0`: **164 passed, 0 failed**. Breakdown: CLI 5, compositor 11,
+  core 46, File Manager 12, runtime 3, SDK 6, Settings 0, UI 81 (the remaining
+  runs were doc-tests with 0 tests). Log:
+  [`test-reports/2026-12-30-jiuxiao-1.1.5-vm-tests.log`](test-reports/2026-12-30-jiuxiao-1.1.5-vm-tests.log).
+- **Visible DRM session.** The running `tty2` session was switched from the
+  1.1.3 unit (`jiuxiao-drm-113.service`) to the 1.1.5 build
+  (`jiuxiao-drm-115.service`). The log reported the SVGA3D hardware GL
+  renderer, `Virtual-1` at 1280 x 800 @ 60 Hz and `JiuXiao compositor is
+  ready`. The 1.1.5 File Manager and Settings were launched on `wayland-1`
+  from `/home/arch/harmony-1.1.5/target/debug`. Runtime log:
+  [`test-reports/2026-12-30-jiuxiao-1.1.5-drm-runtime.log`](test-reports/2026-12-30-jiuxiao-1.1.5-drm-runtime.log).
+- **Not exercised end to end in 1.1.5.** The new Apps page (icons, `pacman -Qo`
+  package versions, detail subpage and launch), the Storage page's background
+  scan and manage-storage action, the volume slider, the display preview and
+  the Wi-Fi/Bluetooth device rows were compiled and unit-tested but not driven
+  through the visible VM UI in this run.
+
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
 backdrop blur, the power menu, dark mode, taskbar flyout/context menus, the
@@ -345,6 +377,11 @@ not run either. No formatting or lint claim is made.
   1.1.2 archive added no dedicated unit tests for `lock.rs` or `account.rs`;
   PAM acceptance/rejection, display-name persistence, avatar editing and
   password change remain manual or untested as described above.
+- End-to-end coverage for the 1.1.5 Settings content components (Apps,
+  Storage, volume slider, display preview, Wi-Fi/Bluetooth device rows) and
+  the host tools behind them (`pacman -Qo`, `gio launch`, `wpctl`, `nmcli`,
+  `bluetoothctl`). The `AppItem`, storage-scan and hit-region code has only
+  compile-time and existing UI-test coverage.
 - A PAM stack installed as `/etc/pam.d/jiuxiao-lock` with multi-factor or other
   custom conversation items, logind lock signals and automatic idle locking.
 - Sound volume/mute was implemented through `wpctl`; the PulseAudio fallback
