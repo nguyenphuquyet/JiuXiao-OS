@@ -41,8 +41,17 @@ development VM; QEMU validation also needs Weston and a seat manager:
 ```sh
 sudo pacman -S --needed rust cargo pkgconf wayland wayland-protocols \
     libxkbcommon mesa libglvnd libx11 libxcursor libxi libxrandr \
-    libinput libseat libudev
+    libinput libseat libudev pam shadow
 ```
+
+`pam` provides `libpam`, which the compositor links for the built-in lock
+screen. `shadow` provides the `passwd` tool used by Settings' local-account
+password change. The lock screen looks for `/etc/pam.d/jiuxiao-lock` first;
+the Arch packaging scaffold installs
+[`packaging/arch/jiuxiao-lock.pam`](../packaging/arch/jiuxiao-lock.pam) there.
+Without that file the compositor falls back to `/etc/pam.d/system-auth` and
+then `/etc/pam.d/login`; see
+[Lock screen and account](LOCK_SCREEN.md).
 
 For the visible VM display path add `weston` and `seatd` (and a QEMU build
 with GTK display support on the host). Running the native backend also needs
@@ -59,10 +68,12 @@ cargo test -p jiuxiao-core -p jiuxiao-ui -p jiuxiao-sdk -p jiuxiao-runtime -p ji
 
 The Linux binaries have been linked and launched inside the Arch guest. The
 File Manager has been displayed on Weston and on JiuXiao's own DRM/KMS
-backend; the native backend was verified on a single `vmwgfx`/`llvmpipe`
-output. See [`DRM.md`](DRM.md) and [`TESTING.md`](TESTING.md) for what remains
-unverified. If a native library is missing, adjust the package list against
-the linker message.
+backend; the native backend was verified on a single `vmwgfx` output with
+Mesa `llvmpipe` and with VMware SVGA3D hardware GL. The 1.1.2 PAM lock screen
+and display-name flow were exercised in the hardware-GL DRM run. See
+[`DRM.md`](DRM.md), [`LOCK_SCREEN.md`](LOCK_SCREEN.md) and
+[`TESTING.md`](TESTING.md) for what remains unverified. If a native library is
+missing, adjust the package list against the linker message.
 
 ### Cross-checking from a non-Linux host
 

@@ -1,11 +1,11 @@
 # Testing
 
 This page records what was actually run, on which machine, and what remains
-unverified. Results below are from 2026-12-29 on the Windows development host
-and the Arch Linux guest described in [`ENVIRONMENT.md`](ENVIRONMENT.md), for
-JiuXiao OS 1.1.1.
+unverified. Results below are from 2026-12-29 and 2026-12-30 on the Windows
+development host and the Arch Linux guest described in
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.1.2.
 
-## Host test results
+## Host test results (last recorded run: 1.1.1)
 
 | Crate | Tests | Result | Log |
 |---|---:|---|---|
@@ -15,6 +15,10 @@ JiuXiao OS 1.1.1.
 | `jiuxiao-runtime` | 3 | passed | same |
 | `jiuxiao-cli` | 5 | passed | same |
 | **Total** | **139** | **139 passed, 0 failed** | |
+
+The Windows host suite was not re-run for 1.1.2. The complete 1.1.2 workspace,
+including the host-testable crates, was instead built and tested in the Arch
+Linux guest (162 passed; see the 1.1.2 check below).
 
 Run the default workspace members with:
 
@@ -87,7 +91,9 @@ Result: clean, zero warnings (2026-12-29). Log:
 [`test-reports/2026-12-29-jiuxiao-1.1.1-linux-check.log`](test-reports/2026-12-29-jiuxiao-1.1.1-linux-check.log).
 
 This is a Linux-target type check from Windows, not a runtime test. The same
-crates were linked and run in the guest as described below.
+crates were linked and run in the guest as described below. No separate
+Windows-to-Linux cross-check was repeated for 1.1.2; the matching source tree
+was compiled and tested natively in the guest.
 
 ## Visible VM guest checks
 
@@ -200,6 +206,64 @@ hotplug, hardware-cursor or direct scan-out, XWayland, IME typing, and a
 release-build frame-time/VRAM budget. The shell UI is still CPU-rasterized;
 the display-list/SDF/Dual Kawase GPU UI redesign is not implemented.
 
+### JiuXiao OS 1.1.2 check (2026-12-30)
+
+The 1.1.2 source archive was extracted into a separate tree on the same Arch
+Linux guest (`/home/arch/harmony-1.1.2`). The VM was running with VMware
+SVGA3D hardware GL on the native DRM/KMS backend: the log reported
+`GPU renderer detected renderer=SVGA3D; build: RELEASE;  LLVM;` and
+`Virtual-1` at 1280 x 800 @ 60 Hz. The 1.1.2 compositor and both applications
+were built and started from that tree.
+
+- **Build.** `cargo build --locked -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-cli`
+  finished in 13m 05s with **0 warnings and 0 errors** (`BUILD_RC=0`). Log:
+  [`test-reports/2026-12-30-jiuxiao-1.1.2-vm-build.log`](test-reports/2026-12-30-jiuxiao-1.1.2-vm-build.log).
+- **Workspace tests.** `cargo test --locked --workspace` finished with
+  `TEST_RC=0`: **162 passed, 0 failed**. Breakdown: CLI 5, compositor 11,
+  core 46, File Manager 12, runtime 3, SDK 6, Settings 0, UI 79 (the remaining
+  runs were doc-tests with 0 tests). Log:
+  [`test-reports/2026-12-30-jiuxiao-1.1.2-vm-tests.log`](test-reports/2026-12-30-jiuxiao-1.1.2-vm-tests.log).
+- **Lock screen.** `Super+L` from the File Manager/Settings desktop showed the
+  lock screen over the wallpaper with the clock, localized date, avatar
+  placeholder, `arch` display name and status symbols; the two client windows
+  were hidden. Clicking the avatar revealed the password field. A wrong
+  password showed `Sai mật khẩu` and kept the session locked; the correct local
+  account password returned to the desktop with both applications still
+  running. PAM ran against the `/etc/pam.d/system-auth` fallback because
+  `/etc/pam.d/jiuxiao-lock` was not installed on the VM. Screenshots:
+  [`locked`](test-reports/2026-12-30-jiuxiao-1.1.2-lock.png),
+  [`wrong password`](test-reports/2026-12-30-jiuxiao-1.1.2-lock-wrong-password.png)
+  and [`unlocked`](test-reports/2026-12-30-jiuxiao-1.1.2-unlocked.png).
+- **Lock idle behavior.** With the lock screen left idle for 5 seconds, a
+  `drm_mode_atomic_ioctl` kprobe recorded **0 calls** and the debug compositor
+  used 14 CPU ticks (HZ=100, about 2.8% of one core). With the desktop
+  unlocked and idle it recorded **0 calls** and 16 ticks (about 3.2%),
+  with both clients still alive.
+- **Account page.** The Settings **Tài khoản cục bộ** page rendered the login
+  name `arch`, standard-user type, UID 1000, home `/home/arch`, shell
+  `/usr/bin/bash`, the display-name field, the avatar path field and the
+  password section. Clicking **Lưu** with the existing name `arch` created
+  `~/.config/jiuxiao-os/display-name` containing `arch` (4 bytes) and showed
+  `Đã lưu`. Writing `Demo 112` to that file and locking showed `Demo 112` on
+  the lock screen; the file was restored to `arch`, Settings was reopened
+  under the `arch` user, and the sidebar and page again showed `arch`.
+  Screenshots:
+  [`saved account page`](test-reports/2026-12-30-jiuxiao-1.1.2-account-saved.png)
+  and [`display name on the lock screen`](test-reports/2026-12-30-jiuxiao-1.1.2-lock-display-name.png).
+- **Not exercised end to end in 1.1.2.** Setting or removing an avatar,
+  changing the account password through Settings, the optional AccountsService
+  `busctl` calls and auto-lock were not performed. Synthetic `ydotool` typing
+  into the display-name field was unreliable (dropped keys and Telex
+  composition), so the changed-name path was checked at the file-to-lock
+  boundary; the run does not establish whether that synthetic-input behavior
+  is an application issue.
+
+The runtime log is
+[`test-reports/2026-12-30-jiuxiao-1.1.2-drm-runtime.log`](test-reports/2026-12-30-jiuxiao-1.1.2-drm-runtime.log).
+The earlier hardware-GL verification (launcher blur, window-preview hover and
+window drag) remains in [`DRM.md`](DRM.md); its source tree was the 1.1.1
+baseline.
+
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
 backdrop blur, the power menu, dark mode, taskbar flyout/context menus, the
@@ -277,6 +341,12 @@ not run either. No formatting or lint claim is made.
   geometry/token tests and manual inspection against supplied references.
 - Fuzzing of `.desktop` parsing, config decoding, or protocol input.
 - Packaging tests (`makepkg`, install, uninstall, upgrade).
+- Automated coverage for the built-in lock screen and local account page. The
+  1.1.2 archive added no dedicated unit tests for `lock.rs` or `account.rs`;
+  PAM acceptance/rejection, display-name persistence, avatar editing and
+  password change remain manual or untested as described above.
+- A PAM stack installed as `/etc/pam.d/jiuxiao-lock` with multi-factor or other
+  custom conversation items, logind lock signals and automatic idle locking.
 - Sound volume/mute was implemented through `wpctl`; the PulseAudio fallback
   and a machine with no audio server remain untested.
 - Background-application detection in the tray chevron reads `/proc` and

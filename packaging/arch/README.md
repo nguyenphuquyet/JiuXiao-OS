@@ -1,8 +1,11 @@
 # Arch packaging scaffold (JiuXiao OS itself)
 
-**Status: unexecuted scaffold.** None of the files in this directory has been
-used to build or install a package. The compositor has never been linked or
-run on Linux, and `makepkg`/`pacman` have not been invoked.
+**Status: unexecuted install scaffold.** The compositor, File Manager and
+Settings have been built and run from source in an Arch Linux VM, including the
+DRM/KMS backend on VMware SVGA3D hardware GL, but none of the files in this
+directory has been used to build or install a package. `makepkg` and `pacman`
+have not been invoked, and the dependency list is not a validated package
+closure.
 
 ## Intended use (not yet validated)
 
@@ -12,17 +15,25 @@ run on Linux, and `makepkg`/`pacman` have not been invoked.
 2. Put it next to the `PKGBUILD` and replace the placeholder `source` name and
    `sha256sums=('SKIP')` with the real checksum.
 3. Review dependencies against the first real Linux link. Current lists are
-   expected packages for the winit/GLES stack, not a validated closure.
+   expected packages for the winit/GLES and DRM/KMS stacks, not a validated
+   closure. `pam` and `shadow` are included for the 1.1.2 lock screen and
+   Settings password change; `accountsservice` is optional. The PKGBUILD
+   installs `jiuxiao-lock.pam` as `/etc/pam.d/jiuxiao-lock`.
 4. `makepkg -f` in this directory, then inspect the package contents with
    `pacman -Qlp` before considering installation.
 
 ## Known blockers
 
-- **No working Linux build yet.** A PKGBUILD cannot fix missing linking or
-  runtime validation of the compositor.
-- **Session entry is not usable for login.** The only backend is nested winit,
-  which needs an existing Wayland/X11 session. A standalone session requires
-  DRM/KMS, libinput/udev, and a seat/session model.
+- **Package build and install are not validated.** Source builds and runtime
+  behavior have been checked, but the source tarball, checksums, installed file
+  set, upgrade path and dependency closure have not been tested with
+  `makepkg`/`pacman`.
+- **Session entry is not a display-manager login.** The compositor has nested
+  winit and native DRM/KMS backends and can run from an active TTY/seat, but
+  this scaffold's systemd user unit is a draft. Display-manager/greeter
+  integration, session lifecycle and restart behaviour are not implemented or
+  tested. The built-in lock screen is not a substitute for logind session
+  locking or a display-manager greeter.
 - **SDK/templates are not self-contained in an installed package.** Generated
   Rust templates reference a checkout of `jiuxiao-sdk` (and its workspace
   metadata) at `JIUXIAO_ROOT`. The scaffold installs the template files, but

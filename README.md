@@ -15,8 +15,9 @@ native Rust/Wayland File Manager and Settings clients, a software-rendered
 shell (taskbar with auto-hide, pinning, drag-to-reorder, context menus and tray
 flyouts including a background-app list and input-method menu;
 launcher with backdrop blur; Task View; window previews; power menu; Control
-Center; calendar; on-screen keyboard and window chrome) and a nested Smithay
-compositor. The interface is available in Vietnamese, English and Chinese, and
+Center; calendar; on-screen keyboard and window chrome) and a Smithay
+compositor with nested (`winit`) and native DRM/KMS backends. The interface is
+available in Vietnamese, English and Chinese, and
 Settings and File Manager follow the chosen language (see
 [Interface languages](docs/I18N.md)). Settings adds nested pages for appearance,
 text size, wallpaper, taskbar, app grid, network details, volume/mute,
@@ -24,39 +25,50 @@ accessibility and restoring defaults. **Cài đặt chung > Bàn phím** manages
 shared input-method configuration (typing method, tone style, English
 auto-restore, shortcut and the macro table); input-method support targets
 fcitx5 and IBus, with Telex/VNI switching from the taskbar and candidate
-popups (see [Input methods](docs/IME.md)). The compositor, File Manager and Settings
-have been built and exercised in an Arch Linux guest VM (VMware Workstation) at
-1280x800. Browser, App Store, System Monitor and the other first-party
-applications do not exist yet.
+popups (see [Input methods](docs/IME.md)). JiuXiao OS 1.1.2 adds a built-in
+PAM lock screen (`Super+L` or the power menu) and a **Tài khoản cục bộ**
+(local account) page in Settings for the display name, avatar and password
+(see [Lock screen and account](docs/LOCK_SCREEN.md)). The compositor, File
+Manager and Settings have been built and exercised in an Arch Linux guest VM
+(VMware Workstation) at 1280x800. Browser, App Store, System Monitor and the
+other first-party applications do not exist yet.
 
 ## Status at a glance
 
-Updated 2026-12-29. "Host tests" means `cargo test` on the Windows development
+Updated 2026-12-30. "Host tests" means `cargo test` on the Windows development
 host described in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md), with the
-compositor and File Manager excluded from the default members.
+compositor and File Manager excluded from the default members. The counts in
+this table are the last recorded host run (1.1.1); the complete 1.1.2 workspace
+was tested in the Arch Linux guest: **162 passed, 0 failed** (see
+[Testing](docs/TESTING.md)).
 
 | Area | State | Evidence |
 |---|---|---|
-| `jiuxiao-core` config, `.desktop` discovery (including user `Hidden=true` overrides), launch plans, motion/material tokens, icons, interface translations, shared IME configuration | Implemented | 46 host tests |
+| `jiuxiao-core` config, `.desktop` discovery (including user `Hidden=true` overrides), launch plans, motion/material tokens, icons, interface translations, shared IME configuration, local account data | Implemented | 46 host tests; 46 in the 1.1.2 guest workspace run |
 | `jiuxiao-ui` software shell scenes, tokens, themes, typography, controls, window chrome, flyouts | Implemented; not a complete application toolkit | 79 host tests; taskbar/window-chrome preview examples |
 | `jiuxiao-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
 | `jiuxiao-runtime` discovery and launch environment | Implemented | 3 host tests |
 | `jiuxiao` CLI and six project templates | Implemented | 5 host tests; generated projects built and ran end to end |
-| `jiuxiao-compositor` (winit + DRM/KMS backends) | Runs nested in an existing Wayland/X11 session, or directly on a single Linux DRM/KMS output | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); DRM/KMS verified on the Arch VM with `vmwgfx` and Mesa `llvmpipe` (virtual GPU, no 3D acceleration). See [DRM/KMS backend](docs/DRM.md) and [Performance](docs/PERFORMANCE.md). |
+| `jiuxiao-compositor` (winit + DRM/KMS backends) | Runs nested in an existing Wayland/X11 session, or directly on a single Linux DRM/KMS output | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); DRM/KMS verified on the Arch VM with `vmwgfx` on both Mesa `llvmpipe` and VMware SVGA3D hardware GL; the 1.1.2 PAM lock screen (`Super+L` and power menu) was exercised on the DRM backend. See [DRM/KMS backend](docs/DRM.md), [Lock screen and account](docs/LOCK_SCREEN.md) and [Performance](docs/PERFORMANCE.md). |
 | Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; integrated with the nested compositor | 79 `jiuxiao-ui` host tests; live shell verified in the VM |
 | Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; interface localized; no dedicated end-to-end tests yet |
-| Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark), Language, **Cài đặt chung > Bàn phím** (shared IME settings, macros and live fcitx5 test box) and nested preference pages; volume/mute uses `wpctl` when available |
+| Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark), Language, **Tài khoản cục bộ** (local account: display name, avatar and password), **Cài đặt chung > Bàn phím** (shared IME settings, macros and live fcitx5 test box) and nested preference pages; volume/mute uses `wpctl` when available |
 | Browser, App Store, System Monitor and other first-party apps | Not implemented | Scope notes only in [`applications/`](applications/) |
 | XWayland, window shadows, window animations, multi-output, StatusNotifier tray services | Not implemented | Blur is limited to the launcher and window previews; the tray chevron lists background applications found in `/proc`, not a real tray protocol; see [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
 What has **not** been verified:
 
 - The DRM/KMS path was exercised only on a virtual display (`vmwgfx` /
-  `Virtual-1`, 1280 x 800) with Mesa `llvmpipe`; a hardware GPU and multi-output
-  configurations are not verified. It is not yet packaged as a display-manager
-  login session, and the shell UI is still rasterized on the CPU before GLES
-  composition (the display-list / SDF / Dual Kawase GPU UI redesign is not
-  implemented).
+  `Virtual-1`, 1280 x 800) with Mesa `llvmpipe` and with VMware SVGA3D hardware
+  GL; bare-metal PCI GPUs, GPU passthrough, multi-output and hotplug are not
+  verified. It is not yet packaged as a display-manager login session, and the
+  shell UI is still rasterized on the CPU before GLES composition (the
+  display-list / SDF / Dual Kawase GPU UI redesign is not implemented).
+- The 1.1.2 lock screen was verified for PAM password unlock, wrong-password
+  handling, client hiding and idle rendering. Avatar editing and password
+  change were not exercised end to end. The display name is stored in
+  `~/.config/jiuxiao-os/display-name` and was checked both through **Lưu** in
+  Settings and by the name shown on the lock screen.
 - No real GTK/Qt/Electron/XWayland compatibility matrix has been run.
 - No visual-fidelity percentage is claimed. Pixel measurements inform layout;
   no automated pixel-similarity gate exists.
@@ -113,7 +125,10 @@ The compositor can take over one DRM/KMS output from an active TTY/seat
 session through `libseat`; in the VM it was started on `tty2` as a transient
 logind session. It is not installed as a display-manager session yet and has
 no XWayland. See [DRM/KMS backend](docs/DRM.md) for the presentation pipeline,
-software-GL fallback and current limits.
+software-GL fallback and current limits. A running session can be locked with
+`Super+L` or the **Khóa màn hình** power-menu action; unlocking uses PAM and
+the local account password. See [Lock screen and account](docs/LOCK_SCREEN.md)
+for the PAM service search order, account files and known limits.
 
 ### VM testing display policy
 
@@ -147,7 +162,8 @@ enough evidence that the UI is visible or correctly laid out.
 - Project: [Environment](docs/ENVIRONMENT.md) - [Building](docs/BUILDING.md) -
   [Testing](docs/TESTING.md) - [Performance](docs/PERFORMANCE.md) -
   [Architecture](docs/ARCHITECTURE.md) - [Roadmap](docs/ROADMAP.md) -
-  [DRM/KMS backend](docs/DRM.md) - [Interface languages](docs/I18N.md)
+  [DRM/KMS backend](docs/DRM.md) - [Lock screen and account](docs/LOCK_SCREEN.md) -
+  [Interface languages](docs/I18N.md)
 - Architecture: [Shell integration](docs/architecture/SHELL_INTEGRATION.md) -
   [Rendering](docs/architecture/RENDERING.md) -
   [Window management](docs/architecture/WINDOW_MANAGEMENT.md)
