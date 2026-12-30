@@ -159,6 +159,8 @@ pub fn init(
         },
     )?;
 
+    data.state.inhibit_logind_power_key();
+
     info!(
         socket = %data.state.socket_name.to_string_lossy(),
         seat = %seat_name,

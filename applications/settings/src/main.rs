@@ -1,15 +1,22 @@
 //! Native Wayland client for the jiuxiao-ui Settings window.
+mod live;
 mod system;
 
 use jiuxiao_core::i18n::{set_language, tr, trf};
 use jiuxiao_core::ime::{self, ImeConfig, ImeMacro};
-use std::{error::Error, io::Write, os::fd::AsFd};
+use std::{
+    error::Error,
+    io::Write,
+    os::fd::{AsFd, AsRawFd},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::{Duration, Instant},
+};
 
-use jiuxiao_core::{account, config, default_config_path};
+use jiuxiao_core::{account, config, config::DisplayConfig, default_config_path};
 use jiuxiao_ui::{
     components::settings::{
-        apply, apply_ime, render, ImeField, ImeMacroEditor, SettingsAction as Action,
-        SettingsFrame, SettingsModel, SettingsPage, SubPage,
+        apply, apply_ime, render, ImeField, ImeMacroEditor, LiveRow, SettingsAction as Action,
+        SettingsFrame, SettingsModel, SettingsPage, SubPage, WifiSecurity, SIDEBAR_WIDTH,
     },
     typography::Fonts,
 };
@@ -42,6 +49,17 @@ fn is_ime_action(action: Action) -> bool {
             | Action::SetImeShortcut(_)
             | Action::ToggleImeShortcuts
     )
+}
+
+/// Result of work too slow to run on the UI thread.
+enum Done {
+    Scanned(Result<Vec<(String, String)>, String>),
+    Paired(Result<(), String>),
+    Joined(Result<(), String>),
+}
+
+fn live_info(text: &str) -> LiveRow {
+    LiveRow { label: text.to_string(), ..LiveRow::default() }
 }
 
 fn char_to_byte(text: &str, index: usize) -> usize {
@@ -129,6 +147,10 @@ struct State {
     configured: bool,
     dirty: bool,
     running: bool,
+    job: Option<Receiver<Done>>,
+    scan: Option<Receiver<[u64; 4]>>,
+    /// Previous resolution and when to restore it unless confirmed.
+    revert: Option<(DisplayConfig, Instant)>,
 }
 
 impl State {
@@ -144,6 +166,128 @@ impl State {
         self.apply_language();
         self.sync_text_input();
         self.dirty = true;
+    }
+
+    fn start(&mut self, status: &str, work: impl FnOnce() -> Done + Send + 'static) {
+        if self.job.is_some() {
+            return;
+        }
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(work());
+        });
+        self.job = Some(receive);
+        self.model.status = Some(status.into());
+        self.model.busy = true;
+        self.dirty = true;
+    }
+
+    fn scan_bluetooth(&mut self) {
+        if self.job.is_none() {
+            self.model.found_devices.clear();
+        }
+        self.start(tr("正在搜索…"), || Done::Scanned(live::scan_bluetooth()));
+    }
+
+    fn pair_device(&mut self, index: usize) {
+        let Some((mac, _)) = self.model.found_devices.get(index).cloned() else { return };
+        self.start(tr("正在配对…"), move || Done::Paired(live::pair_bluetooth(&mac)));
+    }
+
+    fn connect_hidden(&mut self) {
+        let form = &self.model.account;
+        let (ssid, security) = (form.hidden_ssid.clone(), form.hidden_security);
+        let password = form.hidden_password.clone();
+        if ssid.is_empty() || (security != WifiSecurity::Open && password.chars().count() < 8) {
+            self.model.status = Some(tr("请输入网络名称和至少 8 位密码").into());
+            return;
+        }
+        self.start(tr("正在连接…"), move || {
+            Done::Joined(live::connect_hidden(&ssid, security.key_mgmt(), &password))
+        });
+    }
+
+    /// Collect finished background work and run the resolution countdown.
+    fn tick(&mut self) {
+        if let Some(usage) = self.scan.as_ref().and_then(|scan| scan.try_recv().ok()) {
+            self.scan = None;
+            self.model.usage = Some(usage);
+            self.dirty = true;
+        }
+        if let Some(job) = &self.job {
+            let done = match job.try_recv() {
+                Ok(done) => Some(done),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    self.job = None;
+                    self.model.busy = false;
+                    self.dirty = true;
+                    None
+                }
+            };
+            if let Some(done) = done {
+                self.job = None;
+                self.model.busy = false;
+                self.dirty = true;
+                let failed = |e: String| trf("保存失败：{0}", &[&e]);
+                self.model.status = match done {
+                    Done::Scanned(Ok(found)) => {
+                        let status = found.is_empty().then(|| tr("未发现新设备").into());
+                        self.model.found_devices = found;
+                        status
+                    }
+                    Done::Paired(Ok(())) => {
+                        self.model.found_devices.clear();
+                        self.refresh_live();
+                        Some(tr("配对成功").into())
+                    }
+                    Done::Joined(Ok(())) => {
+                        self.model.account.hidden_password.clear();
+                        self.refresh_live();
+                        Some(tr("已连接").into())
+                    }
+                    Done::Scanned(Err(e)) | Done::Paired(Err(e)) | Done::Joined(Err(e)) => Some(failed(e)),
+                };
+            }
+        }
+        if let Some((_, deadline)) = self.revert {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.revert_resolution();
+            } else {
+                let seconds = left.as_secs() + 1;
+                self.dirty |= self.model.revert_seconds != Some(seconds);
+                self.model.revert_seconds = Some(seconds);
+            }
+        }
+    }
+
+    fn set_resolution(&mut self, width: u32, height: u32) {
+        self.reload();
+        // A second change before confirming still returns to the confirmed mode.
+        let previous = self.revert.map_or(self.model.config.display, |(old, _)| old);
+        if self.model.config.display == (DisplayConfig { width, height }) {
+            return;
+        }
+        self.change(Action::SetResolution(width, height));
+        if self.model.error.is_none() {
+            self.revert = Some((previous, Instant::now() + Duration::from_secs(15)));
+            self.model.revert_seconds = Some(15);
+            self.model.scroll = 0.0;
+        }
+    }
+
+    fn keep_resolution(&mut self) {
+        self.revert = None;
+        self.model.revert_seconds = None;
+        self.dirty = true;
+    }
+
+    fn revert_resolution(&mut self) {
+        if let Some((old, _)) = self.revert {
+            self.change(Action::SetResolution(old.width, old.height));
+        }
+        self.keep_resolution();
     }
 
     fn refresh_account(&mut self) {
@@ -189,6 +333,57 @@ impl State {
         };
         self.clear_ime_focus();
         self.refresh_account();
+    }
+
+    /// Load what only the open page needs.
+    fn refresh_page(&mut self) {
+        if self.model.page == SettingsPage::Apps {
+            self.model.apps = live::apps();
+        }
+        if self.model.page == SettingsPage::Storage && self.scan.is_none() {
+            let (send, receive) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(system::usage());
+            });
+            self.scan = Some(receive);
+        }
+    }
+
+    fn refresh_live(&mut self) {
+        self.model.live = live::cards(self.model.page);
+    }
+
+    fn live_action(&mut self, index: usize) {
+        let Some(row) = self.model.live.iter().flatten().nth(index).cloned() else { return };
+        // nmcli --ask reads the Wi-Fi password from stdin, keeping it out of `ps`.
+        let input = format!("{}\n", self.model.account.wifi);
+        let result = live::run(&row.cmd, &input);
+        if row.cmd.first().is_some_and(|c| c == "checkupdates") {
+            // checkupdates exits with 2 and no message when nothing is pending.
+            let found = match result {
+                Ok(list) => list.lines().map(|l| live_info(l)).collect(),
+                Err(error) if error.is_empty() => vec![live_info(tr("已是最新版本"))],
+                Err(error) => vec![live_info(&error)],
+            };
+            self.model.live.truncate(1);
+            self.model.live.push(found);
+            return;
+        }
+        self.model.account.wifi.clear();
+        self.refresh_live();
+        self.model.error = result.err().map(|e| trf("保存失败：{0}", &[&e]));
+    }
+
+    fn apply_static_ip(&mut self) {
+        let form = &self.model.account;
+        let device = self.model.live.first().and_then(|card| card.first()).map(|row| row.label.clone());
+        let Some(device) = device else { return };
+        let script = "c=$(nmcli -g GENERAL.CONNECTION device show \"$1\") && nmcli connection modify \"$c\" ipv4.method manual ipv4.addresses \"$2\" ipv4.gateway \"$3\" && nmcli connection up \"$c\"";
+        let cmd: Vec<String> = ["sh", "-c", script, "sh", &device, form.ip.trim(), form.gateway.trim()]
+            .iter().map(|s| s.to_string()).collect();
+        let result = live::run(&cmd, "");
+        self.refresh_live();
+        self.model.error = result.err().map(|e| trf("保存失败：{0}", &[&e]));
     }
 
     fn apply_language(&mut self) {
@@ -272,6 +467,9 @@ impl State {
             return;
         }
         self.model.ime_focus = field;
+        if field == ImeField::Search {
+            self.model.side_scroll = 0.0;
+        }
         self.model.ime_preedit.clear();
         if let Some(text) = self.model.account.field_mut(field) {
             self.model.ime_macro_cursor = text.chars().count();
@@ -559,7 +757,13 @@ impl State {
             xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter => {
                 if self.model.ime_editor.is_some() {
                     self.save_ime_macro();
-                } else if self.model.ime_focus.is_password() {
+                } else if matches!(self.model.ime_focus, ImeField::HiddenSsid | ImeField::HiddenPassword) {
+                    self.connect_hidden();
+                    self.dirty = true;
+                } else if matches!(
+                    self.model.ime_focus,
+                    ImeField::OldPassword | ImeField::NewPassword | ImeField::ConfirmPassword
+                ) {
                     self.account_action(Action::ChangePassword);
                 } else if self.model.ime_focus == ImeField::DisplayName {
                     self.account_action(Action::SaveDisplayName);
@@ -615,12 +819,16 @@ impl State {
             Some(Action::Drag) => toplevel._move(&seat, serial),
             Some(Action::Select(page)) => {
                 self.model.page = page;
+                self.model.error = None;
                 self.model.sub = None;
                 self.model.ime_editor = None;
                 self.model.scroll = 0.0;
+                self.model.status = None;
                 // Never keep typed passwords around after leaving the page.
                 self.model.account = Default::default();
                 self.refresh_account();
+                self.refresh_live();
+                self.refresh_page();
                 self.model.system = system::gather(self.model.system.resolution);
                 self.reload();
                 self.clear_ime_focus();
@@ -629,6 +837,12 @@ impl State {
                 self.model.sub = Some(sub);
                 self.model.scroll = 0.0;
                 self.clear_ime_focus();
+                if self.job.is_none() {
+                    self.model.status = None;
+                }
+                if sub == SubPage::PairBluetooth {
+                    self.scan_bluetooth();
+                }
             }
             Some(Action::Back) => {
                 self.model.sub = None;
@@ -674,6 +888,32 @@ impl State {
                 action @ (Action::SaveDisplayName | Action::SetAvatarFromPath | Action::UseAvatar(_)
                 | Action::RemoveAvatar | Action::ChangePassword),
             ) => self.account_action(action),
+            Some(Action::Live(index)) => self.live_action(index),
+            Some(Action::ApplyStaticIp) => self.apply_static_ip(),
+            Some(Action::SetResolution(width, height)) => self.set_resolution(width, height),
+            Some(Action::KeepResolution) => self.keep_resolution(),
+            Some(Action::RevertResolution) => self.revert_resolution(),
+            Some(Action::SetWifiSecurity(security)) => {
+                self.model.account.hidden_security = security;
+                self.clear_ime_focus();
+            }
+            Some(Action::ConnectHiddenWifi) => self.connect_hidden(),
+            Some(Action::SetVolume(percent)) => {
+                system::set_volume(Action::SetVolume(percent));
+                self.model.system.volume = system::volume();
+            }
+            Some(Action::LaunchItem(index)) => {
+                if let Some(app) = self.model.apps.get(index) {
+                    let cmd = ["sh", "-c", "gio launch \"$1\" >/dev/null 2>&1 &", "sh", &app.path].map(String::from);
+                    self.model.error = live::run(&cmd, "").err();
+                }
+            }
+            Some(Action::ManageStorage) => {
+                let cmd = ["sh", "-c", "jiuxiao-file-manager >/dev/null 2>&1 &"].map(String::from);
+                self.model.error = live::run(&cmd, "").err();
+            }
+            Some(Action::ScanBluetooth) => self.scan_bluetooth(),
+            Some(Action::PairDevice(index)) => self.pair_device(index),
             Some(action) => self.change(action),
             None => {}
         }
@@ -721,6 +961,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     s.text_input_manager = Some(r.bind(name, version.min(1), qh, ()));
                 }
                 "wl_output" => {
+                    // A replaced monitor brings its own list.
+                    s.model.modes.clear();
                     r.bind::<wl_output::WlOutput, _, _>(name, version.min(2), qh, ());
                 }
                 _ => {}
@@ -731,7 +973,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 
 impl Dispatch<wl_output::WlOutput, ()> for State {
     fn event(s: &mut Self, _: &wl_output::WlOutput, e: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_output::Event::Geometry { model, .. } = &e {
+            s.model.nested = model.starts_with("Winit");
+        }
         if let wl_output::Event::Mode { flags: WEnum::Value(flags), width, height, .. } = e {
+            let modes = &mut s.model.modes;
+            if !modes.contains(&(width, height)) {
+                modes.push((width, height));
+                modes.sort_by_key(|&(w, h)| std::cmp::Reverse((w * h, w)));
+            }
             if flags.contains(wl_output::Mode::Current) {
                 s.model.system.resolution = Some((width, height));
                 s.dirty = true;
@@ -776,6 +1026,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 s.dirty = true;
             }
             E::Axis { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value, .. } => {
+                if s.pointer.0 < f64::from(SIDEBAR_WIDTH) {
+                    let max = s.frame.as_ref().map_or(0.0, |f| f.side_max_scroll);
+                    s.model.side_scroll = (s.model.side_scroll + value as f32 * 3.0).clamp(0.0, max);
+                    s.dirty = true;
+                    return;
+                }
                 let max = s.frame.as_ref().map_or(0.0, |f| f.max_scroll);
                 s.model.scroll = (s.model.scroll + value as f32 * 3.0).clamp(0.0, max);
                 s.dirty = true;
@@ -931,6 +1187,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.model.system = system::gather(None);
     state.reload();
     state.refresh_account();
+    state.refresh_live();
     queue.roundtrip(&mut state)?;
     state.text_input = match (state.text_input_manager.as_ref(), state.seat.as_ref()) {
         (Some(manager), Some(seat)) => Some(manager.get_text_input(seat, &qh, ())),
@@ -940,7 +1197,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(position) = args.iter().position(|arg| arg == "--page") {
         match args.get(position + 1).map(String::as_str) {
             Some("keyboard") => {
-                state.model.page = SettingsPage::General;
+                state.model.page = SettingsPage::Language;
                 state.model.sub = Some(SubPage::Keyboard);
             }
             Some("general") => {
@@ -963,11 +1220,34 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.sync_text_input();
 
     while state.running {
-        queue.blocking_dispatch(&mut state)?;
+        if state.job.is_none() && state.scan.is_none() && state.revert.is_none() {
+            queue.blocking_dispatch(&mut state)?;
+        } else {
+            // Wake regularly for background results and the countdown.
+            queue.dispatch_pending(&mut state)?;
+            connection.flush()?;
+            if let Some(guard) = queue.prepare_read() {
+                let mut fd = libc::pollfd {
+                    fd: guard.connection_fd().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd that lives across the call.
+                if unsafe { libc::poll(&mut fd, 1, 200) } > 0 {
+                    guard.read()?;
+                }
+            }
+            queue.dispatch_pending(&mut state)?;
+            state.tick();
+        }
         if state.configured && state.dirty {
             state.dirty = false;
             state.draw(&qh)?;
         }
+    }
+    // Closing the window without confirming restores the old resolution.
+    if state.revert.is_some() {
+        state.revert_resolution();
     }
     Ok(())
 }

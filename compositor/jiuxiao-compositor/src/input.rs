@@ -148,6 +148,27 @@ impl JiuXiaoState {
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        if !matches!(event, InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }) {
+            self.last_input = std::time::Instant::now();
+            self.idle_slept = false;
+        }
+        if self.screen_off {
+            // A press or movement only wakes the screen. Releases pass through,
+            // otherwise letting go of the power button would wake it again.
+            let wakes = match &event {
+                InputEvent::Keyboard { event, .. } => event.state() == KeyState::Pressed,
+                InputEvent::PointerButton { event, .. } => event.state() == ButtonState::Pressed,
+                InputEvent::PointerMotion { .. }
+                | InputEvent::PointerMotionAbsolute { .. }
+                | InputEvent::PointerAxis { .. }
+                | InputEvent::TouchDown { .. } => true,
+                _ => false,
+            };
+            if wakes {
+                self.screen_off = false;
+                return;
+            }
+        }
         match event {
             InputEvent::Keyboard { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
@@ -508,6 +529,13 @@ impl JiuXiaoState {
             |state, modifiers, handle| {
                 let keysym = handle.modified_sym();
                 let pressed = key_state == KeyState::Pressed;
+
+                if keysym.raw() == xkb::KEY_XF86PowerOff {
+                    if pressed {
+                        state.power_button_pressed();
+                    }
+                    return FilterResult::Intercept(());
+                }
 
                 if let Some(lock) = state.lock.as_mut() {
                     if (xkb::KEY_XF86Switch_VT_1..=xkb::KEY_XF86Switch_VT_12).contains(&keysym.raw()) {

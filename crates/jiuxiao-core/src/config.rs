@@ -142,6 +142,40 @@ pub struct JiuXiaoConfig {
     pub taskbar: TaskbarConfig,
     pub launcher: LauncherConfig,
     pub notifications: NotificationConfig,
+    pub session: SessionConfig,
+    pub display: DisplayConfig,
+}
+
+/// Idle behaviour and clock format. Zero minutes means never.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionConfig {
+    pub lock_minutes: u32,
+    pub sleep_minutes: u32,
+    pub clock_12h: bool,
+    pub screen_off_minutes: u32,
+    pub power_button: PowerButtonAction,
+}
+
+/// What a short press of the hardware power button does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerButtonAction {
+    #[default]
+    PowerOff,
+    Sleep,
+    Lock,
+    ScreenOff,
+    Menu,
+    Nothing,
+}
+
+/// Requested screen mode. Zero means the monitor's preferred mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayConfig {
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Default for JiuXiaoConfig {
@@ -152,6 +186,8 @@ impl Default for JiuXiaoConfig {
             taskbar: TaskbarConfig::default(),
             launcher: LauncherConfig::default(),
             notifications: NotificationConfig::default(),
+            session: SessionConfig::default(),
+            display: DisplayConfig::default(),
         }
     }
 }

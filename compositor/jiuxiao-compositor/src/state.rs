@@ -227,6 +227,13 @@ pub struct JiuXiaoState {
     pub task_view_open: bool,
     /// Present while the session is locked.
     pub lock: Option<crate::lock::LockScreen>,
+    pub last_input: std::time::Instant,
+    pub idle_slept: bool,
+    /// The display is blanked until the next key, button or pointer motion.
+    pub screen_off: bool,
+    /// Wall clock of the previous idle tick, used to notice a resume.
+    last_tick: std::time::SystemTime,
+    resumed_at: Option<Instant>,
     /// Cached scene, built by the renderer while Task View is open.
     pub task_view: Option<crate::task_view::TaskView>,
 }
@@ -334,6 +341,11 @@ impl JiuXiaoState {
             super_chord_used: false,
             task_view_open: false,
             lock: None,
+            last_input: std::time::Instant::now(),
+            idle_slept: false,
+            screen_off: false,
+            last_tick: std::time::SystemTime::now(),
+            resumed_at: None,
             task_view: None,
         }
     }
@@ -1475,6 +1487,38 @@ impl JiuXiaoState {
         }
     }
 
+    /// Lock or suspend once the configured idle time has passed.
+    pub fn check_idle(&mut self) -> bool {
+        // The wall clock keeps running during suspend, so a gap means resume.
+        let now = std::time::SystemTime::now();
+        let gap = now.duration_since(self.last_tick).unwrap_or_default();
+        self.last_tick = now;
+        let mut changed = false;
+        if gap.as_secs() >= 5 {
+            self.resumed_at = Some(Instant::now());
+            self.last_input = Instant::now();
+            changed = std::mem::take(&mut self.screen_off);
+        }
+        let idle = self.last_input.elapsed().as_secs() / 60;
+        let session = self.shell.config.session.clone();
+        let due = |minutes: u32| minutes > 0 && idle >= u64::from(minutes);
+        if due(session.screen_off_minutes) && !self.screen_off {
+            self.screen_off = true;
+            changed = true;
+        }
+        if due(session.lock_minutes) && self.lock.is_none() {
+            self.lock_session();
+            changed = true;
+        }
+        if due(session.sleep_minutes) && !self.idle_slept {
+            self.idle_slept = true;
+            self.lock_session();
+            self.run_session_command("systemctl", &["suspend"]);
+            changed = true;
+        }
+        changed
+    }
+
     pub fn lock_session(&mut self) {
         if self.lock.is_some() {
             return;
@@ -1491,6 +1535,85 @@ impl JiuXiaoState {
             keyboard.set_focus(self, None, serial);
         }
         self.lock = Some(crate::lock::LockScreen::new());
+    }
+
+    /// Apply the configured action for a press of the power button.
+    pub fn power_button_pressed(&mut self) {
+        use jiuxiao_core::config::PowerButtonAction as Power;
+        // The press that woke the machine must not put it back to sleep.
+        if self.resumed_at.is_some_and(|at| at.elapsed().as_secs() < 3) {
+            return;
+        }
+        match self.shell.config.session.power_button {
+            Power::PowerOff => self.handle_shell_action(jiuxiao_ui::ShellAction::PowerOff),
+            Power::Sleep => self.handle_shell_action(jiuxiao_ui::ShellAction::Sleep),
+            Power::Lock => self.lock_session(),
+            Power::ScreenOff => self.screen_off = true,
+            Power::Menu if self.lock.is_none() => {
+                self.close_task_view();
+                self.shell.toggle_power_menu();
+            }
+            Power::Menu | Power::Nothing => {}
+        }
+    }
+
+    /// Stop logind from powering off on the key, so the setting decides.
+    /// The inhibitor lives only as long as the pipe to this process does.
+    pub fn inhibit_logind_power_key(&mut self) {
+        match Command::new("systemd-inhibit")
+            .args(["--what=handle-power-key", "--who=JiuXiao", "--why=power button setting", "--mode=block", "cat"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => self.children.push(child),
+            Err(error) => warn!(%error, "logind keeps handling the power button"),
+        }
+    }
+
+    /// Re-fit layers and windows after the screen resolution changed.
+    pub fn output_resized(&mut self) {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as Xdg;
+        let Some(output) = self.output.clone() else {
+            return;
+        };
+        layer_map_for_output(&output).arrange();
+        self.space.refresh();
+        self.shell.invalidate();
+        let (Some(screen), Some(area)) = (self.output_geometry(), self.usable_geometry()) else {
+            return;
+        };
+        for window in self.space.elements().cloned().collect::<Vec<_>>() {
+            let Some(toplevel) = window.toplevel() else {
+                continue;
+            };
+            let states = toplevel.current_state().states;
+            let titlebar = self.system_decoration_height(&window);
+            let (location, size) = if states.contains(Xdg::Fullscreen) {
+                (screen.loc, Some(screen.size))
+            } else if states.contains(Xdg::Maximized) {
+                (
+                    Point::from((area.loc.x, area.loc.y + titlebar)),
+                    Some(Size::from((area.size.w, (area.size.h - titlebar).max(1)))),
+                )
+            } else {
+                // Pull windows that ended up off screen back into view.
+                let Some(mut location) = self.space.element_location(&window) else {
+                    continue;
+                };
+                let size = window.geometry().size;
+                let max_x = (area.loc.x + area.size.w - size.w).max(area.loc.x);
+                let max_y = (area.loc.y + area.size.h - size.h).max(area.loc.y + titlebar);
+                location.x = location.x.clamp(area.loc.x, max_x);
+                location.y = location.y.clamp(area.loc.y + titlebar, max_y);
+                (location, None)
+            };
+            if let Some(size) = size {
+                toplevel.with_pending_state(|state| state.size = Some(size));
+                toplevel.send_pending_configure();
+            }
+            self.space.map_element(window, location, false);
+        }
     }
 
     pub fn handle_shell_action(&mut self, action: jiuxiao_ui::ShellAction) {

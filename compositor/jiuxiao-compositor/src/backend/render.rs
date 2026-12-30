@@ -153,6 +153,11 @@ pub fn build_scene(
 ) -> anyhow::Result<Vec<JiuXiaoRenderElement>> {
     let layer_scale = Scale::from(1.0);
 
+    // Blanked: draw nothing, leaving the clear colour.
+    if state.screen_off {
+        return Ok(Vec::new());
+    }
+
     // Locked: nothing but the wallpaper and the lock screen is ever drawn.
     if let Some(lock) = state.lock.as_mut() {
         lock.prepare(size.w, size.h);
@@ -430,7 +435,7 @@ pub fn render_winit_frame(
                 &mut framebuffer,
                 age,
                 &elements,
-                [0.02, 0.02, 0.03, 1.0],
+                if state.screen_off { [0.0, 0.0, 0.0, 1.0] } else { [0.02, 0.02, 0.03, 1.0] },
             )?;
         }
         if state.software_gl {

@@ -13,6 +13,10 @@ pub fn volume() -> Option<(u32, bool)> {
 }
 
 pub fn set_volume(action: SettingsAction) {
+    if let SettingsAction::SetVolume(percent) = action {
+        let _ = Command::new("wpctl").args(["set-volume", SINK, &format!("{percent}%")]).status();
+        return;
+    }
     let args = match action {
         SettingsAction::AdjustVolume(step) if step > 0 => ["set-volume", SINK, "5%+"],
         SettingsAction::AdjustVolume(_) => ["set-volume", SINK, "5%-"],
@@ -47,6 +51,37 @@ fn storage() -> Option<(u64, u64)> {
     }
     let unit = s.f_frsize as u64;
     Some((s.f_bavail as u64 * unit, s.f_blocks as u64 * unit))
+}
+
+/// Bytes used by applications, documents, pictures and media. Slow: walks
+/// the install prefixes and the home directory without following links.
+pub fn usage() -> [u64; 4] {
+    use std::os::unix::fs::MetadataExt;
+    let mut totals = [0u64; 4];
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let mut pending: Vec<(std::path::PathBuf, bool)> = ["/usr", "/opt", "/var/lib/flatpak"]
+        .iter().map(|p| (p.into(), true)).collect();
+    pending.extend(home.map(|h| (h, false)));
+    while let Some((dir, system)) = pending.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            // `DirEntry::metadata` does not traverse symlinks.
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                pending.push((entry.path(), system));
+            } else if meta.is_file() {
+                let ext = entry.path().extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let kind = match ext.as_str() {
+                    _ if system => 0,
+                    "pdf" | "txt" | "md" | "doc" | "docx" | "odt" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" => 1,
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "heic" => 2,
+                    "mp3" | "flac" | "wav" | "ogg" | "m4a" | "mp4" | "mkv" | "webm" | "mov" | "avi" => 3,
+                    _ => continue,
+                };
+                totals[kind] += meta.blocks() * 512;
+            }
+        }
+    }
+    totals
 }
 
 fn entries(dir: &str) -> Vec<(String, std::path::PathBuf)> {

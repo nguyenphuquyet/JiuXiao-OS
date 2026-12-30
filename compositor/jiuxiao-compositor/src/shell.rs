@@ -186,7 +186,7 @@ impl ShellHost {
             apps,
             pinned: config.taskbar.pinned.clone(),
             active_app: None,
-            time: format!("{:02}:{:02}", now.hour(), now.minute()),
+            time: format!("{:02}:{:02}", if config.session.clock_12h { (now.hour() + 11) % 12 + 1 } else { now.hour() }, now.minute()),
             date: trf("{0}月{1}日", &[&now.month(), &now.day()]),
             user_name: current_user_name(),
             dark,
@@ -323,7 +323,8 @@ impl ShellHost {
     /// Refresh the clock text and invalidate only when the visible text changes.
     pub fn refresh_clock(&mut self) -> bool {
         let now = Local::now();
-        let time = format!("{:02}:{:02}", now.hour(), now.minute());
+        let hour = if self.config.session.clock_12h { (now.hour() + 11) % 12 + 1 } else { now.hour() };
+        let time = format!("{:02}:{:02}", hour, now.minute());
         let date = trf("{0}月{1}日", &[&now.month(), &now.day()]);
         if self.snapshot.time != time || self.snapshot.date != date {
             self.snapshot.today = (now.year(), now.month(), now.day());

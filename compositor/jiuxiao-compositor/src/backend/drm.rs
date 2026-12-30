@@ -57,6 +57,8 @@ use smithay::{
 };
 use tracing::{debug, error, info, warn};
 
+use jiuxiao_core::config::DisplayConfig;
+
 use crate::{
     backend::{input, render, Backend},
     effects::RenderEffects,
@@ -96,6 +98,8 @@ pub struct DrmState {
     vblank_fallback_warned: bool,
     needs_redraw: Arc<AtomicBool>,
     cursor_cache: HashMap<u8, (MemoryRenderBuffer, (i32, i32))>,
+    /// True while the CRTC is switched off for the screen-off setting.
+    blanked: bool,
 }
 
 struct GpuBackend {
@@ -111,6 +115,9 @@ struct ActiveOutput {
     output: Output,
     global: GlobalId,
     drm_output: OutputHandle,
+    /// Every mode the connector offers, and the setting last acted upon.
+    modes: Vec<DrmMode>,
+    requested: DisplayConfig,
     awaiting_vblank: bool,
     /// When the last frame was queued. Used by the fallback pacing timer when
     /// a virtual DRM driver never delivers a VBlank event.
@@ -136,6 +143,7 @@ impl DrmState {
             // created.
             needs_redraw: Arc::new(AtomicBool::new(true)),
             cursor_cache: HashMap::new(),
+            blanked: false,
         }
     }
 
@@ -477,7 +485,7 @@ impl DrmState {
             return;
         }
 
-        let Some((info, crtc, mode)) = choose_connector(gpu.manager.device()) else {
+        let Some((info, crtc, preferred)) = choose_connector(gpu.manager.device()) else {
             info!("no connected DRM connector with a usable mode; waiting for hotplug");
             return;
         };
@@ -485,6 +493,8 @@ impl DrmState {
             return;
         };
 
+        let requested = state.shell.config.display;
+        let mode = configured_mode(info.modes(), requested).unwrap_or(preferred);
         let wl_mode = WlMode::from(mode);
         let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
         let (phys_w, phys_h) = info.size().unwrap_or((0, 0));
@@ -498,7 +508,11 @@ impl DrmState {
             },
         );
         let global = output.create_global::<JiuXiaoState>(&state.display_handle);
-        output.set_preferred(wl_mode);
+        // Advertised to clients so Settings can list them.
+        for &offered in info.modes() {
+            output.add_mode(WlMode::from(offered));
+        }
+        output.set_preferred(WlMode::from(preferred));
         output.change_current_state(Some(wl_mode), None, None, Some((0, 0).into()));
         state.space.map_output(&output, (0, 0));
 
@@ -540,9 +554,49 @@ impl DrmState {
             output,
             global,
             drm_output,
+            modes: info.modes().to_vec(),
+            requested,
             awaiting_vblank: false,
             submitted_at: None,
         });
+        self.set_redraw();
+    }
+
+    /// Switch modes when the resolution setting changes.
+    pub fn apply_display_config(&mut self, state: &mut JiuXiaoState) {
+        let wanted = state.shell.config.display;
+        if self.paused {
+            return;
+        }
+        let (Some(gpu), Some(renderer)) = (self.gpu.as_mut(), self.renderer.as_mut()) else {
+            return;
+        };
+        let Some(active) = gpu.output.as_mut() else {
+            return;
+        };
+        if active.requested == wanted {
+            return;
+        }
+        active.requested = wanted;
+        let Some(mode) = configured_mode(&active.modes, wanted).or_else(|| preferred_mode(&active.modes)) else {
+            return;
+        };
+        let wl_mode = WlMode::from(mode);
+        if active.output.current_mode() == Some(wl_mode) {
+            return;
+        }
+        if let Err(error) = active.drm_output.use_mode::<GlesRenderer, render::JiuXiaoRenderElement>(
+            mode,
+            renderer,
+            &DrmOutputRenderElements::default(),
+        ) {
+            warn!(%error, "could not change the resolution");
+            return;
+        }
+        active.awaiting_vblank = false;
+        active.submitted_at = None;
+        active.output.change_current_state(Some(wl_mode), None, None, None);
+        state.output_resized();
         self.set_redraw();
     }
 
@@ -562,6 +616,7 @@ impl DrmState {
             cursor_cache,
             needs_redraw,
             software_gl,
+            blanked,
             ..
         } = self;
         let Some(gpu) = gpu.as_mut() else {
@@ -573,6 +628,25 @@ impl DrmState {
         let Some(active) = gpu.output.as_mut() else {
             return;
         };
+        if state.screen_off {
+            if !*blanked {
+                // Disabling the CRTC lets the monitor enter standby. If the
+                // driver refuses, the black scene below is shown instead.
+                match active.drm_output.with_compositor(|compositor| compositor.clear()) {
+                    Ok(()) => {
+                        *blanked = true;
+                        active.awaiting_vblank = false;
+                        active.submitted_at = None;
+                    }
+                    Err(error) => debug!(%error, "could not switch the display off"),
+                }
+            }
+            if *blanked {
+                return;
+            }
+        } else if std::mem::take(blanked) {
+            active.drm_output.with_compositor(|compositor| compositor.reset_buffer_ages());
+        }
         if active.awaiting_vblank {
             // Stay dirty; the VBlank notifier will wake us again.
             needs_redraw.store(true, Ordering::Release);
@@ -599,7 +673,7 @@ impl DrmState {
         // scene, above everything else. No DRM cursor plane is involved.
         // The element keeps its buffer id while moving, so DrmCompositor
         // damages both the old and new cursor rectangle and leaves no ghost.
-        if let Some(geometry) = state.space.output_geometry(&active.output) {
+        if let Some(geometry) = state.space.output_geometry(&active.output).filter(|_| !state.screen_off) {
             if let Some(pointer) = state
                 .seat
                 .get_pointer()
@@ -742,7 +816,22 @@ fn connector_rank(info: &connector::Info) -> (u64, u32, u8) {
 /// resolution with the highest refresh rate. VMware's virtual connector
 /// reports 1280x800 as preferred, which matches the nested VM target size.
 fn pick_mode(info: &connector::Info) -> Option<DrmMode> {
-    let modes = info.modes();
+    preferred_mode(info.modes())
+}
+
+/// The mode of the requested size with the highest refresh rate, if offered.
+fn configured_mode(modes: &[DrmMode], wanted: DisplayConfig) -> Option<DrmMode> {
+    modes
+        .iter()
+        .copied()
+        .filter(|mode| {
+            let (w, h) = mode.size();
+            (u32::from(w), u32::from(h)) == (wanted.width, wanted.height)
+        })
+        .max_by_key(|mode| mode.vrefresh())
+}
+
+fn preferred_mode(modes: &[DrmMode]) -> Option<DrmMode> {
     if modes.is_empty() {
         return None;
     }

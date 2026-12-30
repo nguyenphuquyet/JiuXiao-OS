@@ -110,6 +110,11 @@ pub fn periodic_tick(data: &mut CalloopData) {
         data.state.tick_window_preview();
         changed |= was_open && !data.state.shell.snapshot.preview.open;
     }
+    changed |= data.state.check_idle();
+    #[cfg(target_os = "linux")]
+    if let Some(Backend::Drm(drm)) = data.backend.as_mut() {
+        drm.apply_display_config(&mut data.state);
+    }
     if let Some(lock) = data.state.lock.as_mut() {
         if lock.poll() {
             data.state.lock = None;

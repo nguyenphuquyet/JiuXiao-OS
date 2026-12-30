@@ -5,7 +5,9 @@
 //! `jiuxiao-settings` client owns Wayland, persistence and system probing.
 
 use jiuxiao_core::i18n::{current as current_language, tr, trf, Language};
-use jiuxiao_core::config::{JiuXiaoConfig, TaskbarPosition, ThemeMode};
+use jiuxiao_core::config::{
+    DisplayConfig, JiuXiaoConfig, PowerButtonAction, TaskbarPosition, ThemeMode,
+};
 use jiuxiao_core::ime::{ImeConfig, ImeInputMethod, ImeShortcut, ImeToneStyle};
 use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 
@@ -45,38 +47,45 @@ pub enum SettingsPage {
     About,
     /// Opened from the account card, not the category list.
     Account,
+    Bluetooth,
+    Distributed,
+    Apps,
+    Permissions,
+    Security,
+    Update,
+    Reset,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 12] = [
-        Self::About,
-        Self::General,
-        Self::Wlan,
-        Self::Network,
-        Self::Display,
-        Self::Sound,
-        Self::Notifications,
-        Self::Desktop,
-        Self::Storage,
-        Self::Battery,
-        Self::Language,
-        Self::Accessibility,
+    pub const ALL: [SettingsPage; 18] = [
+        Self::Wlan, Self::Network, Self::Bluetooth, Self::Distributed,
+        Self::Display, Self::Sound, Self::Desktop, Self::Language,
+        Self::Apps, Self::Notifications, Self::Storage, Self::Battery, Self::Permissions,
+        Self::Account, Self::Security,
+        Self::Update, Self::About, Self::Reset,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Account => tr("本地账户"),
-            Self::About => tr("关于本机"),
+            Self::Account => tr("用户中心"),
+            Self::Bluetooth => tr("蓝牙"),
+            Self::Distributed => tr("分布式能力中心"),
+            Self::Apps => tr("应用管理"),
+            Self::Permissions => tr("权限管理"),
+            Self::Security => tr("安全中心"),
+            Self::Update => tr("系统更新"),
+            Self::Reset => tr("设备重置"),
+            Self::About => tr("关于"),
             Self::General => tr("通用设置"),
             Self::Wlan => "WLAN",
-            Self::Network => tr("网络"),
-            Self::Display => tr("显示和亮度"),
+            Self::Network => tr("以太网"),
+            Self::Display => tr("显示器"),
             Self::Sound => tr("声音"),
-            Self::Notifications => tr("通知"),
-            Self::Desktop => tr("桌面和任务栏"),
-            Self::Storage => tr("存储"),
-            Self::Battery => tr("电源和电池"),
-            Self::Language => tr("语言"),
+            Self::Notifications => tr("通知管理"),
+            Self::Desktop => tr("个性化"),
+            Self::Storage => tr("存储管理"),
+            Self::Battery => tr("电源管理"),
+            Self::Language => tr("时间和语言"),
             Self::Accessibility => tr("辅助功能"),
         }
     }
@@ -84,6 +93,13 @@ impl SettingsPage {
     fn badge(self) -> (Symbol, [u8; 3]) {
         match self {
             Self::Account => (Symbol::User, [20, 96, 246]),
+            Self::Bluetooth => (Symbol::Hotspot, [32, 160, 250]),
+            Self::Distributed => (Symbol::Desktop, [232, 156, 20]),
+            Self::Apps => (Symbol::Settings, [32, 160, 250]),
+            Self::Permissions => (Symbol::Lock, [20, 96, 246]),
+            Self::Security => (Symbol::Lock, [45, 190, 96]),
+            Self::Update => (Symbol::Info, [232, 156, 20]),
+            Self::Reset => (Symbol::Settings, [32, 160, 250]),
             Self::About => (Symbol::Info, [95, 108, 130]),
             Self::General => (Symbol::Settings, [95, 108, 130]),
             Self::Wlan => (Symbol::Wifi, [20, 96, 246]),
@@ -109,7 +125,14 @@ pub enum SubPage {
     Taskbar,
     AppGrid,
     Reset,
+    Login,
     Keyboard,
+    Resolution,
+    /// Index into [`SettingsModel::apps`].
+    App(usize),
+    PowerButton,
+    HiddenWifi,
+    PairBluetooth,
     /// Index into [`SystemInfo::interfaces`].
     Interface(usize),
 }
@@ -124,6 +147,12 @@ impl SubPage {
             Self::AppGrid => tr("应用网格"),
             Self::Reset => tr("恢复默认设置"),
             Self::Keyboard => tr("键盘"),
+            Self::Login => tr("登录选项"),
+            Self::Resolution => tr("分辨率和比例"),
+            Self::App(_) => tr("应用详情"),
+            Self::PowerButton => tr("电源按钮"),
+            Self::HiddenWifi => tr("添加隐藏网络"),
+            Self::PairBluetooth => tr("配对新设备"),
             Self::Interface(_) => tr("网络详情"),
         }
     }
@@ -141,11 +170,36 @@ pub enum ImeField {
     OldPassword,
     NewPassword,
     ConfirmPassword,
+    Search,
+    WifiPassword,
+    IpAddress,
+    Gateway,
+    HiddenSsid,
+    HiddenPassword,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WifiSecurity {
+    Open,
+    #[default]
+    Wpa2,
+    Wpa3,
+}
+
+impl WifiSecurity {
+    /// NetworkManager's `key-mgmt` value; empty for an open network.
+    pub fn key_mgmt(self) -> &'static str {
+        match self {
+            Self::Open => "",
+            Self::Wpa2 => "wpa-psk",
+            Self::Wpa3 => "sae",
+        }
+    }
 }
 
 impl ImeField {
     pub fn is_password(self) -> bool {
-        matches!(self, Self::OldPassword | Self::NewPassword | Self::ConfirmPassword)
+        matches!(self, Self::WifiPassword | Self::HiddenPassword | Self::OldPassword | Self::NewPassword | Self::ConfirmPassword)
     }
 }
 
@@ -160,11 +214,34 @@ pub struct AccountForm {
     pub new: String,
     pub confirm: String,
     pub message: String,
+    pub search: String,
+    pub wifi: String,
+    pub ip: String,
+    pub gateway: String,
+    pub hidden_ssid: String,
+    pub hidden_password: String,
+    pub hidden_security: WifiSecurity,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LiveRow {
+    pub label: String,
+    pub value: String,
+    /// `Some` draws a switch.
+    pub on: Option<bool>,
+    /// Empty for read-only rows.
+    pub cmd: Vec<String>,
 }
 
 impl AccountForm {
     pub fn field_mut(&mut self, field: ImeField) -> Option<&mut String> {
         match field {
+            ImeField::Search => Some(&mut self.search),
+            ImeField::WifiPassword => Some(&mut self.wifi),
+            ImeField::IpAddress => Some(&mut self.ip),
+            ImeField::HiddenSsid => Some(&mut self.hidden_ssid),
+            ImeField::HiddenPassword => Some(&mut self.hidden_password),
+            ImeField::Gateway => Some(&mut self.gateway),
             ImeField::DisplayName => Some(&mut self.name),
             ImeField::AvatarPath => Some(&mut self.path),
             ImeField::OldPassword => Some(&mut self.old),
@@ -191,6 +268,23 @@ pub enum SettingsAction {
     UseAvatar(usize),
     RemoveAvatar,
     ChangePassword,
+    /// Index into the flattened [`SettingsModel::live`] rows.
+    Live(usize),
+    ApplyStaticIp,
+    ToggleClock12h,
+    AdjustLockMinutes(i32),
+    AdjustSleepMinutes(i32),
+    AdjustScreenOffMinutes(i32),
+    SetPowerButton(PowerButtonAction),
+    /// Zero by zero selects the monitor's preferred mode.
+    SetResolution(u32, u32),
+    KeepResolution,
+    RevertResolution,
+    SetWifiSecurity(WifiSecurity),
+    ConnectHiddenWifi,
+    ScanBluetooth,
+    /// Index into [`SettingsModel::found_devices`].
+    PairDevice(usize),
     Back,
     ToggleAutoHide,
     ToggleReduceMotion,
@@ -199,6 +293,10 @@ pub enum SettingsAction {
     /// Handled by the client, not stored in the configuration.
     AdjustVolume(i32),
     ToggleMute,
+    SetVolume(u32),
+    /// Index into [`SettingsModel::apps`].
+    LaunchItem(usize),
+    ManageStorage,
     Select(SettingsPage),
     SetTheme(ThemeMode),
     SetLanguage(Language),
@@ -283,10 +381,51 @@ pub fn apply(action: SettingsAction, config: &mut JiuXiaoConfig) -> bool {
         SettingsAction::AdjustRows(step) => {
             config.launcher.rows = (config.launcher.rows as i32 + step).clamp(3, 8) as usize
         }
+        SettingsAction::ToggleClock12h => config.session.clock_12h = !config.session.clock_12h,
+        SettingsAction::AdjustLockMinutes(step) => {
+            config.session.lock_minutes = (config.session.lock_minutes as i32 + step).clamp(0, 120) as u32
+        }
+        SettingsAction::AdjustSleepMinutes(step) => {
+            config.session.sleep_minutes = (config.session.sleep_minutes as i32 + step * 5).clamp(0, 240) as u32
+        }
+        SettingsAction::AdjustScreenOffMinutes(step) => {
+            config.session.screen_off_minutes =
+                (config.session.screen_off_minutes as i32 + step).clamp(0, 120) as u32
+        }
+        SettingsAction::SetPowerButton(action) => config.session.power_button = action,
+        SettingsAction::SetResolution(width, height) => {
+            config.display = DisplayConfig { width, height }
+        }
         _ => {}
     }
     *config != before
 }
+
+/// Familiar name of a mode's shape, e.g. 1366 × 768 counts as 16:9.
+pub fn aspect_label(width: i32, height: i32) -> String {
+    const NAMED: [(i32, i32); 7] = [(16, 9), (16, 10), (4, 3), (5, 4), (3, 2), (21, 9), (32, 9)];
+    let (w, h) = (width.max(1), height.max(1));
+    let ratio = w as f32 / h as f32;
+    for (a, b) in NAMED {
+        if (ratio / (a as f32 / b as f32) - 1.0).abs() < 0.03 {
+            return format!("{a}:{b}");
+        }
+    }
+    let (mut a, mut b) = (w, h);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    format!("{}:{}", w / a, h / a)
+}
+
+pub const POWER_BUTTON_ACTIONS: [(PowerButtonAction, &str); 6] = [
+    (PowerButtonAction::PowerOff, "关机"),
+    (PowerButtonAction::Sleep, "睡眠"),
+    (PowerButtonAction::Lock, "锁定"),
+    (PowerButtonAction::ScreenOff, "关闭屏幕"),
+    (PowerButtonAction::Menu, "显示电源菜单"),
+    (PowerButtonAction::Nothing, "不执行任何操作"),
+];
 
 /// Apply a shared IME preference. The caller persists the JSON and notifies
 /// the compositor; this function only owns the pure state transition.
@@ -353,8 +492,30 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// One installed application, with its icon already rasterised.
+#[derive(Debug, Clone)]
+pub struct AppItem {
+    pub name: String,
+    /// Empty when no package owns the desktop entry.
+    pub version: String,
+    pub path: String,
+    pub icon: Pixmap,
+}
+
+/// Legend of the storage bar: applications, documents, pictures, media, other.
+const STORAGE_KINDS: [(&str, [u8; 3]); 5] = [
+    ("应用", [229, 45, 37]),
+    ("文档", [232, 198, 70]),
+    ("图片", [44, 90, 224]),
+    ("音乐和视频", [96, 200, 116]),
+    ("其他文件", [86, 86, 88]),
+];
+
 #[derive(Debug, Clone, Default)]
 pub struct SettingsModel {
+    pub apps: Vec<AppItem>,
+    /// Bytes used by apps, documents, pictures and media; `None` while counting.
+    pub usage: Option<[u64; 4]>,
     pub page: SettingsPage,
     pub sub: Option<SubPage>,
     pub config: JiuXiaoConfig,
@@ -367,6 +528,19 @@ pub struct SettingsModel {
     pub ime_preedit: String,
     pub system: SystemInfo,
     pub account: AccountForm,
+    pub live: Vec<Vec<LiveRow>>,
+    pub side_scroll: f32,
+    /// Screen sizes the output offers, largest first.
+    pub modes: Vec<(i32, i32)>,
+    /// The session is a nested window, whose size the host controls.
+    pub nested: bool,
+    /// Seconds left to confirm a resolution change.
+    pub revert_seconds: Option<u64>,
+    /// Unpaired Bluetooth devices as (address, name).
+    pub found_devices: Vec<(String, String)>,
+    /// Progress or result of a background network or Bluetooth task.
+    pub status: Option<String>,
+    pub busy: bool,
     /// Content scroll offset in pixels.
     pub scroll: f32,
     pub hover: Option<SettingsAction>,
@@ -389,6 +563,7 @@ pub struct SettingsFrame {
     pub hits: Vec<SettingsHit>,
     /// Largest useful value for [`SettingsModel::scroll`].
     pub max_scroll: f32,
+    pub side_max_scroll: f32,
     /// Window-space rectangle of the focused IME field, for candidate popups.
     pub text_cursor_rect: Option<(i32, i32, i32, i32)>,
 }
@@ -420,6 +595,19 @@ enum Row {
     Link(String, String, SubPage),
     Button(&'static str, SettingsAction),
     Pick(String, SettingsAction),
+    /// One option of a list, ticked when selected.
+    Check(String, bool, SettingsAction),
+    App(AppItem, usize),
+    /// A live Wi-Fi (`true`) or Bluetooth entry with its badge.
+    Device(LiveRow, usize, bool),
+    Legend,
+    Disk { title: String, free: u64, total: u64, usage: Option<[u64; 4]> },
+    /// Coloured dot, label and size.
+    Amount([u8; 3], &'static str, String),
+    Slider(&'static str, u32),
+    /// Picture of the screen at its current size.
+    Screen(i32, i32),
+    Live(LiveRow, usize),
     Macro { index: usize, from: String, to: String },
     TextField {
         label: &'static str,
@@ -445,12 +633,47 @@ impl Row {
             Self::TextField { .. } => 76.0,
             Self::ImeTestBox { .. } => 112.0,
             Self::Macro { .. } => 50.0,
+            Self::App(..) => 46.0,
+            Self::Device(..) => 56.0,
+            Self::Legend => 40.0,
+            Self::Disk { .. } => 112.0,
+            Self::Slider(..) => 80.0,
+            Self::Screen(..) => 180.0,
             _ => 48.0,
         }
     }
 }
 
 fn cards(model: &SettingsModel) -> Vec<Vec<Row>> {
+    let mut list = static_cards(model);
+    let mut index = 0;
+    for card in &model.live {
+        if !card.is_empty() {
+            list.push(card.iter().map(|row| {
+                index += 1;
+                let device = matches!(model.page, SettingsPage::Wlan | SettingsPage::Bluetooth) && row.on.is_none();
+                if device {
+                    Row::Device(row.clone(), index - 1, model.page == SettingsPage::Wlan)
+                } else {
+                    Row::Live(row.clone(), index - 1)
+                }
+            }).collect());
+        }
+    }
+    // The switch (WLAN, Bluetooth) or the device (Ethernet) leads, as in the reference layout.
+    let fixed = list.len() - model.live.iter().filter(|card| !card.is_empty()).count();
+    if fixed > 0 && list.len() > fixed {
+        match model.page {
+            SettingsPage::Wlan | SettingsPage::Bluetooth => list[..=fixed].rotate_left(fixed),
+            SettingsPage::Network => list.rotate_left(fixed),
+            _ => {}
+        }
+    }
+    list
+}
+
+fn static_cards(model: &SettingsModel) -> Vec<Vec<Row>> {
+    let minutes = |m: u32| if m == 0 { tr("从不").to_string() } else { format!("{m} min") };
     use SettingsAction as A;
     let config = &model.config;
     let system = &model.system;
@@ -531,24 +754,41 @@ fn cards(model: &SettingsModel) -> Vec<Vec<Row>> {
                 ),
             ],
         ],
-        SettingsPage::Wlan | SettingsPage::Network => {
-            let wireless = model.page == SettingsPage::Wlan;
-            let mut rows: Vec<Row> = system
-                .interfaces
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| item.wireless == wireless)
-                .map(|(index, item)| {
-                    let state = if item.up { tr("已连接") } else { tr("未连接") };
-                    Row::Link(item.name.clone(), state.into(), SubPage::Interface(index))
-                })
-                .collect();
-            if rows.is_empty() {
-                rows.push(Row::Note(tr("未检测到网络设备").into()));
-            }
-            vec![rows, vec![Row::Note(tr("暂不支持在此配置网络").into())]]
+        SettingsPage::Wlan => {
+            let value = "•".repeat(model.account.wifi.chars().count());
+            vec![
+                vec![text_field(model, tr("WLAN 密码"), value, ImeField::WifiPassword)],
+                vec![link(SubPage::HiddenWifi, String::new())],
+            ]
         }
+        SettingsPage::Network => vec![vec![
+            text_field(model, tr("IP地址/前缀"), model.account.ip.clone(), ImeField::IpAddress),
+            text_field(model, tr("网关"), model.account.gateway.clone(), ImeField::Gateway),
+            Row::Button(tr("设置IP地址"), A::ApplyStaticIp),
+        ]],
+        SettingsPage::Bluetooth => {
+            let on = model.live.iter().flatten().next().is_some_and(|row| row.on == Some(true));
+            if on {
+                vec![vec![link(SubPage::PairBluetooth, String::new())]]
+            } else {
+                Vec::new()
+            }
+        }
+        SettingsPage::Distributed
+        | SettingsPage::Permissions | SettingsPage::Update => Vec::new(),
+        SettingsPage::Security => vec![
+            vec![Row::Link(tr("登录选项").into(), String::new(), SubPage::Login)],
+            vec![Row::Stepper(tr("无操作时锁定"), minutes(config.session.lock_minutes), A::AdjustLockMinutes(-1), A::AdjustLockMinutes(1))],
+        ],
+        SettingsPage::Reset => sub_cards(model, SubPage::Reset),
         SettingsPage::Display => vec![vec![
+            Row::Screen(system.resolution.unwrap_or((16, 9)).0, system.resolution.unwrap_or((16, 9)).1),
+        ], vec![
+            link(SubPage::Resolution, system.resolution.map_or_else(unknown, |(w, h)| {
+                format!("{w} × {h} ({})", aspect_label(w, h))
+            })),
+            Row::Stepper(tr("无操作时关闭屏幕"), minutes(config.session.screen_off_minutes), A::AdjustScreenOffMinutes(-1), A::AdjustScreenOffMinutes(1)),
+        ], vec![
             link(SubPage::Theme, match config.appearance.theme {
                 ThemeMode::Dark => tr("深色"),
                 // An unset theme renders light.
@@ -563,7 +803,7 @@ fn cards(model: &SettingsModel) -> Vec<Vec<Row>> {
         ]],
         SettingsPage::Sound => vec![match system.volume {
             Some((percent, muted)) => vec![
-                Row::Stepper(tr("音量"), format!("{percent}%"), A::AdjustVolume(-1), A::AdjustVolume(1)),
+                Row::Slider(tr("音量"), percent),
                 Row::Toggle(tr("静音"), muted, A::ToggleMute),
             ],
             None => vec![Row::Note(tr("声音服务暂不可用").into())],
@@ -574,23 +814,39 @@ fn cards(model: &SettingsModel) -> Vec<Vec<Row>> {
             A::ToggleDoNotDisturb,
         )]],
         SettingsPage::Desktop => vec![vec![
+            link(SubPage::Theme, String::new()),
+            link(SubPage::Wallpaper, String::new()),
             link(SubPage::Taskbar, String::new()),
             link(SubPage::AppGrid, format!("{} × {}", config.launcher.columns, config.launcher.rows)),
+            Row::Toggle(tr("减少动态效果"), config.appearance.reduce_motion, A::ToggleReduceMotion),
         ]],
-        SettingsPage::Accessibility => vec![vec![Row::Toggle(
-            tr("减少动态效果"),
-            config.appearance.reduce_motion,
-            A::ToggleReduceMotion,
-        )]],
-        SettingsPage::Storage => vec![match system.storage {
-            Some((free, total)) => vec![
-                Row::Info(tr("总容量"), format_bytes(total)),
-                Row::Info(tr("已用空间"), format_bytes(total.saturating_sub(free))),
-                Row::Info(tr("可用空间"), format_bytes(free)),
-            ],
-            None => vec![Row::Note(tr("无法读取存储信息").into())],
-        }],
-        SettingsPage::Battery => vec![if system.batteries.is_empty() {
+        SettingsPage::Accessibility => Vec::new(),
+        SettingsPage::Apps => vec![model.apps.iter().enumerate()
+            .map(|(index, app)| Row::App(app.clone(), index))
+            .collect()],
+        SettingsPage::Storage => match system.storage {
+            Some((free, total)) => {
+                let used = total.saturating_sub(free);
+                let amounts = model.usage.map(|u| [u[0], u[1], u[2], u[3], used.saturating_sub(u.iter().sum())]);
+                vec![
+                    vec![Row::Legend],
+                    vec![Row::Disk { title: system.device_name.clone(), free, total, usage: model.usage }],
+                    STORAGE_KINDS.iter().enumerate().map(|(i, &(label, color))| {
+                        let size = amounts.map_or_else(|| tr("正在计算…").into(), |a| format_bytes(a[i]));
+                        Row::Amount(color, tr(label), size)
+                    }).collect(),
+                    vec![Row::Button(tr("管理存储空间"), A::ManageStorage)],
+                ]
+            }
+            None => vec![vec![Row::Note(tr("无法读取存储信息").into())]],
+        },
+        SettingsPage::Battery => vec![vec![
+            Row::Stepper(tr("无操作时关闭屏幕"), minutes(config.session.screen_off_minutes), A::AdjustScreenOffMinutes(-1), A::AdjustScreenOffMinutes(1)),
+            Row::Stepper(tr("无操作时睡眠"), minutes(config.session.sleep_minutes), A::AdjustSleepMinutes(-1), A::AdjustSleepMinutes(1)),
+            link(SubPage::PowerButton, POWER_BUTTON_ACTIONS.iter()
+                .find(|(action, _)| *action == config.session.power_button)
+                .map_or_else(String::new, |(_, label)| tr(label).into())),
+        ], if system.batteries.is_empty() {
             vec![Row::Note(tr("未检测到电池").into())]
         } else {
             system
@@ -605,7 +861,10 @@ fn cards(model: &SettingsModel) -> Vec<Vec<Row>> {
                 })
                 .collect()
         }],
-        SettingsPage::Language => vec![vec![Row::Choice(
+        SettingsPage::Language => vec![vec![
+            Row::Toggle(tr("24小时制"), !config.session.clock_12h, A::ToggleClock12h),
+            Row::Link(tr("键盘").into(), model.ime.input_method.label().into(), SubPage::Keyboard),
+        ], vec![Row::Choice(
             tr("界面语言"),
             Language::ALL
                 .into_iter()
@@ -618,6 +877,10 @@ fn cards(model: &SettingsModel) -> Vec<Vec<Row>> {
                 .collect(),
         )]],
     }
+}
+
+fn text_field(model: &SettingsModel, label: &'static str, value: String, field: ImeField) -> Row {
+    Row::TextField { label, value, placeholder: "", field, focused: model.ime_focus == field, cursor: model.ime_macro_cursor }
 }
 
 fn link(sub: SubPage, value: String) -> Row {
@@ -679,6 +942,10 @@ fn sub_cards(model: &SettingsModel, sub: SubPage) -> Vec<Vec<Row>> {
         SubPage::Reset => vec![vec![
             Row::Note(tr("固定的应用和语言会保留").into()),
             Row::Button(tr("恢复默认设置"), A::ResetDefaults),
+        ]],
+        SubPage::Login => vec![vec![
+            Row::Note(tr("使用本地账户密码登录和解锁").into()),
+            Row::Button(tr("修改密码"), A::Select(SettingsPage::Account)),
         ]],
         SubPage::Keyboard => {
             let ime = &model.ime;
@@ -765,6 +1032,58 @@ fn sub_cards(model: &SettingsModel, sub: SubPage) -> Vec<Vec<Row>> {
             ]);
             cards
         }
+        SubPage::Resolution => resolution_cards(model),
+        SubPage::App(index) => match model.apps.get(index) {
+            Some(app) => vec![
+                vec![Row::App(app.clone(), index)],
+                vec![Row::Info(tr("版本"), if app.version.is_empty() { tr("不可用").into() } else { app.version.clone() })],
+                vec![Row::Button(tr("打开"), A::LaunchItem(index))],
+            ],
+            None => Vec::new(),
+        },
+        SubPage::PowerButton => vec![POWER_BUTTON_ACTIONS
+            .iter()
+            .map(|&(action, label)| {
+                Row::Check(tr(label).into(), config.session.power_button == action, A::SetPowerButton(action))
+            })
+            .collect()],
+        SubPage::HiddenWifi => {
+            let form = &model.account;
+            let security = [
+                (tr("无"), WifiSecurity::Open),
+                ("WPA2", WifiSecurity::Wpa2),
+                ("WPA3", WifiSecurity::Wpa3),
+            ]
+            .map(|(label, value)| (label, form.hidden_security == value, A::SetWifiSecurity(value)));
+            let mut fields = vec![
+                text_field(model, tr("网络名称 (SSID)"), form.hidden_ssid.clone(), ImeField::HiddenSsid),
+                Row::Choice(tr("安全性"), security.to_vec()),
+            ];
+            if form.hidden_security != WifiSecurity::Open {
+                let masked = "•".repeat(form.hidden_password.chars().count());
+                fields.push(text_field(model, tr("密码"), masked, ImeField::HiddenPassword));
+            }
+            fields.push(Row::Button(tr("连接"), A::ConnectHiddenWifi));
+            let mut cards = vec![fields];
+            if let Some(status) = &model.status {
+                cards.push(vec![Row::Note(status.clone())]);
+            }
+            cards
+        }
+        SubPage::PairBluetooth => {
+            let mut cards = vec![vec![Row::Note(
+                model.status.clone().unwrap_or_else(|| tr("请将设备设为配对模式").into()),
+            )]];
+            if !model.found_devices.is_empty() {
+                cards.push(model.found_devices.iter().enumerate()
+                    .map(|(index, (_, name))| Row::Pick(name.clone(), A::PairDevice(index)))
+                    .collect());
+            }
+            if !model.busy {
+                cards.push(vec![Row::Button(tr("重新搜索"), A::ScanBluetooth)]);
+            }
+            cards
+        }
         SubPage::Interface(index) => vec![match model.system.interfaces.get(index) {
             Some(item) => vec![
                 Row::Info(tr("设备名称"), item.name.clone()),
@@ -774,6 +1093,42 @@ fn sub_cards(model: &SettingsModel, sub: SubPage) -> Vec<Vec<Row>> {
             None => vec![Row::Note(tr("未检测到网络设备").into())],
         }],
     }
+}
+
+/// Aspect ratios first, then the sizes that share the current one.
+fn resolution_cards(model: &SettingsModel) -> Vec<Vec<Row>> {
+    use SettingsAction as A;
+    if model.nested || model.modes.is_empty() {
+        return vec![vec![Row::Note(tr("嵌套窗口模式下无法更改分辨率").into())]];
+    }
+    let current = model.system.resolution.unwrap_or_default();
+    let shape = aspect_label(current.0, current.1);
+    let mut ratios: Vec<(String, (i32, i32))> = Vec::new();
+    // `modes` is largest first, so each ratio keeps its largest size.
+    for &(w, h) in &model.modes {
+        let label = aspect_label(w, h);
+        if !ratios.iter().any(|(known, _)| *known == label) {
+            ratios.push((label, (w, h)));
+        }
+    }
+    let auto = model.config.display == DisplayConfig::default();
+    let mut sizes = vec![Row::Check(tr("自动（推荐）").into(), auto, A::SetResolution(0, 0))];
+    sizes.extend(model.modes.iter().filter(|&&(w, h)| aspect_label(w, h) == shape).map(|&(w, h)| {
+        Row::Check(format!("{w} × {h}"), !auto && (w, h) == current, A::SetResolution(w as u32, h as u32))
+    }));
+    let ratios = ratios
+        .into_iter()
+        .map(|(label, (w, h))| {
+            let selected = label == shape;
+            let size = if selected { current } else { (w, h) };
+            Row::Check(
+                format!("{} {label}", tr("屏幕比例")),
+                selected,
+                A::SetResolution(size.0 as u32, size.1 as u32),
+            )
+        })
+        .collect();
+    vec![ratios, sizes]
 }
 
 struct Theme {
@@ -873,12 +1228,132 @@ impl Canvas<'_> {
                 self.text(FontWeight::SemiBold, label, x + w * 0.5, mid, 13.5, accent, TextAlign::Center, w - 36.0);
                 self.hit(x, y, w, row.height(), *action);
             }
+            Row::Live(item, index) => {
+                let action = SettingsAction::Live(*index);
+                let active = !item.cmd.is_empty();
+                if active && hover == Some(action) {
+                    self.rect(x + 4.0, y + 2.0, w - 8.0, row.height() - 4.0, 12.0, t.hover);
+                }
+                self.text(FontWeight::Medium, &item.label, left, mid, 13.5, t.text, TextAlign::Left, w * 0.55);
+                if let Some(on) = item.on {
+                    let tx = right - 40.0;
+                    self.rect(tx, mid - 11.0, 40.0, 22.0, 11.0, if on { accent } else { t.control });
+                    paint::fill_circle(self.pixmap, if on { tx + 29.0 } else { tx + 11.0 }, mid, 8.5, rgba([255, 255, 255], 255));
+                } else {
+                    self.text(FontWeight::Regular, &item.value, right, mid, 13.0, t.muted, TextAlign::Right, w * 0.38);
+                }
+                if active {
+                    self.hit(x, y, w, row.height(), action);
+                }
+            }
             Row::Pick(name, action) => {
                 if hover == Some(*action) {
                     self.rect(x + 4.0, y + 2.0, w - 8.0, row.height() - 4.0, 12.0, t.hover);
                 }
                 self.text(FontWeight::Regular, name, left, mid, 13.0, t.text, TextAlign::Left, w - 36.0);
                 self.hit(x, y, w, row.height(), *action);
+            }
+            Row::Check(label, selected, action) => {
+                if hover == Some(*action) {
+                    self.rect(x + 4.0, y + 2.0, w - 8.0, row.height() - 4.0, 12.0, t.hover);
+                }
+                self.text(FontWeight::Medium, label, left, mid, 13.5, t.text, TextAlign::Left, w - 80.0);
+                if *selected {
+                    paint::draw_line(self.pixmap, right - 14.0, mid, right - 9.0, mid + 5.0, accent, 2.0);
+                    paint::draw_line(self.pixmap, right - 9.0, mid + 5.0, right, mid - 5.0, accent, 2.0);
+                }
+                self.hit(x, y, w, row.height(), *action);
+            }
+            Row::App(app, index) => {
+                if hover == Some(SettingsAction::Open(SubPage::App(*index))) {
+                    self.rect(x + 4.0, y + 2.0, w - 8.0, row.height() - 4.0, 12.0, t.hover);
+                }
+                self.pixmap.draw_pixmap(left as i32, (mid - 14.0) as i32, app.icon.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                self.text(FontWeight::Medium, &app.name, left + 40.0, mid, 13.5, t.text, TextAlign::Left, w * 0.55);
+                if !app.version.is_empty() {
+                    self.text(FontWeight::Regular, &trf("版本 {0}", &[&app.version]), right - 16.0, mid, 12.5, t.muted, TextAlign::Right, w * 0.3);
+                }
+                paint::draw_line(self.pixmap, right - 6.0, mid - 5.0, right - 1.0, mid, t.muted, 1.4);
+                paint::draw_line(self.pixmap, right - 1.0, mid, right - 6.0, mid + 5.0, t.muted, 1.4);
+                self.hit(x, y, w, row.height(), SettingsAction::Open(SubPage::App(*index)));
+            }
+            Row::Device(item, index, wifi) => {
+                let action = SettingsAction::Live(*index);
+                if hover == Some(action) {
+                    self.rect(x + 4.0, y + 2.0, w - 8.0, row.height() - 4.0, 12.0, t.hover);
+                }
+                paint::fill_circle(self.pixmap, left + 16.0, mid, 16.0, with_alpha(accent, 36));
+                self.symbol(if *wifi { Symbol::Wifi } else { Symbol::Bluetooth }, left + 16.0, mid, 17.0, accent);
+                self.text(FontWeight::Medium, &item.label, left + 44.0, mid, 13.5, t.text, TextAlign::Left, w * 0.5);
+                match item.value.strip_suffix('%').and_then(|v| v.parse::<u32>().ok()) {
+                    // Signal strength as four bars.
+                    Some(signal) => for bar in 0..4 {
+                        let height = 5.0 + bar as f32 * 4.0;
+                        let color = if signal > bar * 25 { t.text } else { t.control };
+                        self.rect(right - 26.0 + bar as f32 * 7.0, mid + 8.0 - height, 4.0, height, 2.0, color);
+                    },
+                    None => self.text(FontWeight::Medium, &item.value, right, mid, 12.5, accent, TextAlign::Right, w * 0.3),
+                }
+                self.hit(x, y, w, row.height(), action);
+            }
+            Row::Legend => {
+                let step = (w - 36.0) / STORAGE_KINDS.len() as f32;
+                for (i, (label, color)) in STORAGE_KINDS.iter().enumerate() {
+                    let cx = left + i as f32 * step;
+                    paint::fill_circle(self.pixmap, cx + 6.0, mid, 6.0, rgba(*color, 255));
+                    self.text(FontWeight::Regular, tr(label), cx + 18.0, mid, 12.5, t.text, TextAlign::Left, step - 22.0);
+                }
+            }
+            Row::Disk { title, free, total, usage } => {
+                self.symbol(Symbol::Monitor, left + 10.0, y + 22.0, 20.0, t.text);
+                self.text(FontWeight::SemiBold, title, left + 28.0, y + 22.0, 14.0, t.text, TextAlign::Left, w - 70.0);
+                let used = total.saturating_sub(*free);
+                let available = format!("{}  {}", tr("系统磁盘"), trf("可用 {0}", &[&format_bytes(*free)]));
+                self.text(FontWeight::Regular, &available, left, y + 58.0, 12.5, t.text, TextAlign::Left, w * 0.5);
+                let amount = trf("已使用 {0} / {1}", &[&format_bytes(used), &format_bytes(*total)]);
+                self.text(FontWeight::Regular, &amount, right, y + 58.0, 12.0, t.muted, TextAlign::Right, w * 0.45);
+                let (bar_y, bar_w) = (y + 80.0, w - 36.0);
+                let width = |bytes: u64| bar_w * (bytes as f64 / (*total).max(1) as f64).min(1.0) as f32;
+                self.rect(left, bar_y, bar_w, 12.0, 6.0, t.control);
+                self.rect(left, bar_y, width(used), 12.0, 6.0, rgba(STORAGE_KINDS[4].1, 255));
+                // Categories are painted over the "other" base, left to right.
+                let mut sx = left;
+                for (bytes, (_, color)) in usage.iter().flatten().zip(STORAGE_KINDS) {
+                    let segment = width(*bytes).min(left + width(used) - sx);
+                    if segment >= 1.0 {
+                        let radius = if sx == left { 6.0_f32.min(segment / 2.0) } else { 0.0 };
+                        self.rect(sx, bar_y, segment, 12.0, radius, rgba(color, 255));
+                        sx += segment;
+                    }
+                }
+            }
+            Row::Amount(color, label, size) => {
+                paint::fill_circle(self.pixmap, left + 6.0, mid, 6.0, rgba(*color, 255));
+                self.text(FontWeight::Medium, label, left + 22.0, mid, 13.5, t.text, TextAlign::Left, w * 0.5);
+                self.text(FontWeight::Regular, size, right, mid, 13.0, t.muted, TextAlign::Right, w * 0.35);
+            }
+            Row::Slider(label, percent) => {
+                self.text(FontWeight::Medium, label, left, y + 22.0, 13.5, t.text, TextAlign::Left, w * 0.5);
+                self.text(FontWeight::Regular, &format!("{percent}%"), right, y + 22.0, 13.0, t.muted, TextAlign::Right, 60.0);
+                let (track_y, track_w) = (y + 52.0, w - 36.0);
+                let filled = track_w * (*percent).min(100) as f32 / 100.0;
+                self.rect(left, track_y - 3.0, track_w, 6.0, 3.0, t.control);
+                self.rect(left, track_y - 3.0, filled, 6.0, 3.0, accent);
+                paint::fill_circle(self.pixmap, left + filled, track_y, 9.0, rgba([255, 255, 255], 255));
+                paint::stroke_circle(self.pixmap, left + filled, track_y, 9.0, accent, 2.0);
+                for step in 0..=20u32 {
+                    let cx = left + track_w * step as f32 / 20.0;
+                    self.hit(cx - track_w / 40.0, track_y - 14.0, track_w / 20.0, 28.0, SettingsAction::SetVolume(step * 5));
+                }
+            }
+            Row::Screen(sw, sh) => {
+                let fit = (260.0 / *sw as f32).min(130.0 / *sh as f32);
+                let (mw, mh) = (*sw as f32 * fit, *sh as f32 * fit);
+                let (mx, top) = (x + (w - mw) / 2.0, y + 14.0);
+                self.rect(mx - 5.0, top - 5.0, mw + 10.0, mh + 10.0, 10.0, rgba([40, 44, 52], 255));
+                self.rect(mx, top, mw, mh, 5.0, accent);
+                self.text(FontWeight::SemiBold, &format!("{sw} × {sh}"), x + w / 2.0, top + mh / 2.0, 14.0, rgba([255, 255, 255], 255), TextAlign::Center, mw - 10.0);
+                self.rect(x + w / 2.0 - 30.0, top + mh + 12.0, 60.0, 6.0, 3.0, t.muted);
             }
             Row::Info(label, value) => {
                 self.text(FontWeight::Medium, label, left, mid, 13.5, t.text, TextAlign::Left, w * 0.34);
@@ -930,8 +1405,8 @@ impl Canvas<'_> {
                 }
             }
             Row::Stepper(label, value, minus, plus) => {
-                self.text(FontWeight::Medium, label, left, mid, 13.5, t.text, TextAlign::Left, w - 170.0);
-                for (cx, sign, action) in [(right - 96.0, "−", *minus), (right - 14.0, "+", *plus)] {
+                self.text(FontWeight::Medium, label, left, mid, 13.5, t.text, TextAlign::Left, w - 210.0);
+                for (cx, sign, action) in [(right - 144.0, "−", *minus), (right - 14.0, "+", *plus)] {
                     let fill = if hover == Some(action) { with_alpha(accent, 60) } else { t.control };
                     paint::fill_circle(self.pixmap, cx, mid, 14.0, fill);
                     paint::draw_line(self.pixmap, cx - 5.0, mid, cx + 5.0, mid, t.text, 1.6);
@@ -940,7 +1415,7 @@ impl Canvas<'_> {
                     }
                     self.hit(cx - 16.0, mid - 16.0, 32.0, 32.0, action);
                 }
-                self.text(FontWeight::Medium, value, right - 55.0, mid, 14.0, t.text, TextAlign::Center, 48.0);
+                self.text(FontWeight::Medium, value, right - 79.0, mid, 14.0, t.text, TextAlign::Center, 100.0);
             }
             Row::Macro { index, from, to } => {
                 let edit = SettingsAction::EditImeMacro(*index);
@@ -1093,46 +1568,73 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
     canvas.symbol(Symbol::Settings, 31.0, 29.0, 15.0, rgba([255, 255, 255], 255));
     canvas.text(FontWeight::SemiBold, tr("设置"), 52.0, 29.0, 15.0, t.text, TextAlign::Left, side - 70.0);
 
-    paint::fill_circle(canvas.pixmap, 42.0, 82.0, 22.0, t.control);
-    canvas.symbol(Symbol::User, 42.0, 82.0, 24.0, t.muted);
+    canvas.rect(14.0, 52.0, side - 28.0, 32.0, 10.0, t.control);
+    let query = model.account.search.to_lowercase();
+    let shown = if query.is_empty() { tr("搜索") } else { model.account.search.as_str() };
+    canvas.text(FontWeight::Regular, shown, 28.0, 68.0, 13.0, if query.is_empty() { t.muted } else { t.text }, TextAlign::Left, side - 56.0);
+    canvas.hit(14.0, 52.0, side - 28.0, 32.0, SettingsAction::FocusImeField(ImeField::Search));
+
+    paint::fill_circle(canvas.pixmap, 42.0, 118.0, 22.0, t.control);
+    canvas.symbol(Symbol::User, 42.0, 118.0, 24.0, t.muted);
     if let Some(image) = &model.account.avatar {
         if let (Some(mut mask), Some(circle)) = (
             tiny_skia::Mask::new(canvas.pixmap.width(), canvas.pixmap.height()),
-            tiny_skia::PathBuilder::from_circle(42.0, 82.0, 22.0),
+            tiny_skia::PathBuilder::from_circle(42.0, 118.0, 22.0),
         ) {
             mask.fill_path(&circle, tiny_skia::FillRule::Winding, true, Transform::identity());
             let scale = 44.0 / image.width().max(1) as f32;
             let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
             canvas.pixmap.draw_pixmap(0, 0, image.as_ref(), &paint,
-                Transform::from_row(scale, 0.0, 0.0, scale, 20.0, 60.0), Some(&mask));
+                Transform::from_row(scale, 0.0, 0.0, scale, 20.0, 96.0), Some(&mask));
         }
     }
-    canvas.hit(12.0, 56.0, side - 24.0, 54.0, SettingsAction::Select(SettingsPage::Account));
+    canvas.hit(12.0, 92.0, side - 24.0, 52.0, SettingsAction::Select(SettingsPage::Account));
     let name = if model.account.info.display_name.is_empty() { &model.system.user_name } else { &model.account.info.display_name };
-    canvas.text(FontWeight::SemiBold, name, 74.0, 73.0, 16.0, t.text, TextAlign::Left, side - 86.0);
-    canvas.text(FontWeight::Regular, tr("本地账户"), 74.0, 94.0, 11.5, t.muted, TextAlign::Left, side - 86.0);
+    canvas.text(FontWeight::SemiBold, name, 74.0, 109.0, 16.0, t.text, TextAlign::Left, side - 86.0);
+    canvas.text(FontWeight::Regular, tr("本地账户"), 74.0, 130.0, 11.5, t.muted, TextAlign::Left, side - 86.0);
 
-    let list_top = 122.0;
-    let row_h = ((h - list_top - 12.0 - 8.0) / SettingsPage::ALL.len() as f32).clamp(24.0, 40.0);
-    let mut y = list_top;
-    for (index, page) in SettingsPage::ALL.into_iter().enumerate() {
-        let action = SettingsAction::Select(page);
-        if model.page == page {
-            canvas.rect(12.0, y + 1.0, side - 24.0, row_h - 2.0, 13.0, t.selected);
-        } else if model.hover == Some(action) {
-            canvas.rect(12.0, y + 1.0, side - 24.0, row_h - 2.0, 13.0, t.hover);
+    let list_top = 150.0;
+    let row_h = 36.0;
+    let list_h = (height - list_top as i32 - 8).max(1);
+    let mut list = Pixmap::new(SIDEBAR_WIDTH as u32, list_h as u32)?;
+    let mut list_hits = Vec::new();
+    let side_max_scroll;
+    {
+        let mut nav = Canvas { pixmap: &mut list, hits: &mut list_hits, fonts, scale, text_cursor_rect: None };
+        let mut y = -model.side_scroll;
+        for page in SettingsPage::ALL {
+            if !page.title().to_lowercase().contains(&query) {
+                continue;
+            }
+            let action = SettingsAction::Select(page);
+            if model.page == page {
+                nav.rect(12.0, y + 1.0, side - 24.0, row_h - 2.0, 13.0, t.selected);
+            } else if model.hover == Some(action) {
+                nav.rect(12.0, y + 1.0, side - 24.0, row_h - 2.0, 13.0, t.hover);
+            }
+            let (symbol, color) = page.badge();
+            let cy = y + row_h * 0.5;
+            paint::fill_circle(nav.pixmap, 34.0, cy, 12.0, rgba(color, 255));
+            nav.symbol(symbol, 34.0, cy, 14.0, rgba([255, 255, 255], 255));
+            nav.text(FontWeight::Medium, page.title(), 56.0, cy, 13.5, t.text, TextAlign::Left, side - 76.0);
+            nav.hit(12.0, y, side - 24.0, row_h, action);
+            y += row_h;
+            use SettingsPage as P;
+            if query.is_empty() && matches!(page, P::Distributed | P::Language | P::Permissions | P::Security) {
+                paint::draw_line(nav.pixmap, 24.0, y + 4.0, side - 24.0, y + 4.0, t.line, 1.0);
+                y += 8.0;
+            }
         }
-        let (symbol, color) = page.badge();
-        let cy = y + row_h * 0.5;
-        paint::fill_circle(canvas.pixmap, 34.0, cy, 12.0, rgba(color, 255));
-        canvas.symbol(symbol, 34.0, cy, 14.0, rgba([255, 255, 255], 255));
-        canvas.text(FontWeight::Medium, page.title(), 56.0, cy, 13.5, t.text, TextAlign::Left, side - 76.0);
-        canvas.hit(12.0, y, side - 24.0, row_h, action);
-        y += row_h;
-        // Group separator after the device entry.
-        if index == 0 {
-            paint::draw_line(canvas.pixmap, 24.0, y + 4.0, side - 24.0, y + 4.0, t.line, 1.0);
-            y += 8.0;
+        side_max_scroll = (y + model.side_scroll - list_h as f32).max(0.0);
+    }
+    canvas.pixmap.draw_pixmap(0, list_top as i32, list.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    for mut hit in list_hits {
+        let top = hit.y.max(0);
+        let bottom = (hit.y + hit.height).min(list_h);
+        if bottom > top {
+            hit.y = top + list_top as i32;
+            hit.height = bottom - top;
+            canvas.hits.push(hit);
         }
     }
 
@@ -1156,10 +1658,14 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
             Some(sub) => sub_cards(model, sub),
             None => cards(model),
         };
-        if model.page == SettingsPage::About && model.sub.is_none() {
-            list.push(vec![link(SubPage::Reset, String::new())]);
+        if let Some(seconds) = model.revert_seconds {
+            list.insert(0, vec![
+                Row::Note(trf("保留此分辨率？{0} 秒后还原", &[&seconds])),
+                Row::Button(tr("保留"), SettingsAction::KeepResolution),
+                Row::Button(tr("还原"), SettingsAction::RevertResolution),
+            ]);
         }
-        for card in list {
+                for card in list {
             let card_h: f32 = card.iter().map(Row::height).sum::<f32>() + 8.0;
             body.rect(card_x, y, card_w, card_h, 18.0, t.card);
             let mut row_y = y + 4.0;
@@ -1251,7 +1757,7 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
     }
 
     let max_scroll = (content_height - pane_h as f32).max(0.0);
-    Some(SettingsFrame { pixmap, hits, max_scroll, text_cursor_rect })
+    Some(SettingsFrame { pixmap, hits, max_scroll, side_max_scroll, text_cursor_rect })
 }
 
 /// Soft gradient banner with the product name.
@@ -1284,7 +1790,7 @@ mod tests {
     fn every_page_renders_with_window_controls_and_sidebar() {
         let fonts = Fonts::new();
         for page in SettingsPage::ALL {
-            let frame = render(&model(page), 960, 640, &fonts).unwrap();
+            let frame = render(&model(page), 960, 900, &fonts).unwrap();
             let has = |action| frame.hits.iter().any(|hit| hit.action == action);
             assert!(has(SettingsAction::Close) && has(SettingsAction::Minimize));
             for other in SettingsPage::ALL {
@@ -1399,6 +1905,46 @@ mod tests {
         assert!(has(SettingsAction::FocusImeField(ImeField::Test)));
         assert!(has(SettingsAction::FocusImeField(ImeField::MacroFrom)));
         assert!(frame.text_cursor_rect.is_some());
+    }
+
+    #[test]
+    fn display_power_and_device_pages_offer_their_actions() {
+        use SettingsAction as A;
+        let fonts = Fonts::new();
+        let actions = |m: &SettingsModel| -> Vec<SettingsAction> {
+            render(m, 980, 900, &fonts).unwrap().hits.iter().map(|h| h.action).collect()
+        };
+        let mut m = model(SettingsPage::Display);
+        m.modes = vec![(1920, 1080), (1600, 900), (1280, 800), (1024, 768)];
+        m.system.resolution = Some((1920, 1080));
+        m.sub = Some(SubPage::Resolution);
+        let shown = actions(&m);
+        assert!(shown.contains(&A::SetResolution(1600, 900)));
+        // Another ratio is offered at its largest size; its other sizes are hidden.
+        assert!(shown.contains(&A::SetResolution(1024, 768)));
+        m.revert_seconds = Some(10);
+        assert!(actions(&m).contains(&A::KeepResolution));
+        m.revert_seconds = None;
+
+        m.sub = Some(SubPage::PowerButton);
+        assert!(actions(&m).contains(&A::SetPowerButton(PowerButtonAction::Menu)));
+        m.sub = Some(SubPage::HiddenWifi);
+        assert!(actions(&m).contains(&A::ConnectHiddenWifi));
+        m.sub = Some(SubPage::PairBluetooth);
+        m.found_devices = vec![("AA:BB".into(), "Speaker".into())];
+        assert!(actions(&m).contains(&A::PairDevice(0)));
+    }
+
+    #[test]
+    fn new_settings_persist_and_stay_in_range() {
+        let mut config = JiuXiaoConfig::default();
+        assert!(!apply(SettingsAction::AdjustScreenOffMinutes(-1), &mut config));
+        assert!(apply(SettingsAction::AdjustScreenOffMinutes(1), &mut config));
+        assert!(apply(SettingsAction::SetPowerButton(PowerButtonAction::ScreenOff), &mut config));
+        assert!(apply(SettingsAction::SetResolution(1280, 800), &mut config));
+        assert_eq!(aspect_label(1366, 768), "16:9");
+        assert_eq!(aspect_label(1280, 800), "16:10");
+        assert_eq!(aspect_label(1280, 768), "5:3");
     }
 
     #[test]

@@ -85,6 +85,7 @@ pub struct LockScreen {
     pub buffer: Option<MemoryRenderBuffer>,
     size: (i32, i32),
     minute: u32,
+    clock_12h: bool,
 }
 
 impl LockScreen {
@@ -101,6 +102,7 @@ impl LockScreen {
             buffer: None,
             size: (0, 0),
             minute: 60,
+            clock_12h: jiuxiao_core::config::load_or_default(&jiuxiao_core::default_config_path()).0.session.clock_12h,
         }
     }
 
@@ -118,8 +120,9 @@ impl LockScreen {
         let weekday = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
             [now.weekday().num_days_from_monday() as usize];
         let date = format!("{}  {}", trf("{0}月{1}日", &[&now.month(), &now.day()]), tr(weekday));
+        let hour = if self.clock_12h { (now.hour() + 11) % 12 + 1 } else { now.hour() };
         let view = lock::LockView {
-            time: &format!("{:02}:{:02}", now.hour(), now.minute()),
+            time: &format!("{:02}:{:02}", hour, now.minute()),
             date: &date,
             name: &self.name,
             avatar: self.avatar.as_ref(),
