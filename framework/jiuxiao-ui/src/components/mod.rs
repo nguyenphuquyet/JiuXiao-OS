@@ -7,6 +7,7 @@
 
 pub mod flyouts;
 pub mod launcher;
+pub mod lock;
 pub mod settings;
 pub mod shell;
 pub mod task_view;

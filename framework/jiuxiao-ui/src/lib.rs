@@ -25,3 +25,8 @@ pub use components::task_view::{task_view_layout, TaskViewCard, TaskViewItem, TA
 pub use themes::{palette, rgba, Palette};
 pub use tokens::{Easing, Material, MaterialTokens, MotionToken, MotionTokens};
 pub use components::launcher::{launcher_grid, LauncherGrid};
+
+/// Decode a PNG file, or `None` when it is missing or unreadable.
+pub fn load_png(path: &std::path::Path) -> Option<tiny_skia::Pixmap> {
+    tiny_skia::Pixmap::load_png(path).ok()
+}

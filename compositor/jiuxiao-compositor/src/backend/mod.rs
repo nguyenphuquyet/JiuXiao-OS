@@ -110,6 +110,13 @@ pub fn periodic_tick(data: &mut CalloopData) {
         data.state.tick_window_preview();
         changed |= was_open && !data.state.shell.snapshot.preview.open;
     }
+    if let Some(lock) = data.state.lock.as_mut() {
+        if lock.poll() {
+            data.state.lock = None;
+        }
+        // Repaints the clock and the result of a password check.
+        changed = true;
+    }
     if changed {
         if let Some(backend) = data.backend.as_ref() {
             backend.request_redraw();
@@ -120,7 +127,9 @@ pub fn periodic_tick(data: &mut CalloopData) {
 /// Poll interval for the idle timer. The window-preview grace period is short
 /// enough to need frame-rate ticks while it is counting down.
 pub fn idle_interval(data: &CalloopData) -> Duration {
-    if data.state.window_preview.hide_at.is_some() {
+    if data.state.window_preview.hide_at.is_some()
+        || data.state.lock.as_ref().is_some_and(|lock| lock.waiting())
+    {
         Duration::from_millis(16)
     } else {
         Duration::from_millis(100)

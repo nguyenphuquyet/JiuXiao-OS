@@ -188,6 +188,13 @@ impl JiuXiaoState {
                 let button_state = event.state();
                 let pos = pointer.current_location();
 
+                if let Some(lock) = self.lock.as_mut() {
+                    if button_state == ButtonState::Pressed && button == BTN_LEFT {
+                        lock.click(pos.x, pos.y);
+                    }
+                    return;
+                }
+
                 if button_state == ButtonState::Pressed
                     && !pointer.is_grabbed()
                     && self.taskbar_drag.is_none()
@@ -332,6 +339,9 @@ impl JiuXiaoState {
                 }
             }
             InputEvent::PointerAxis { event, .. } => {
+                if self.lock.is_some() {
+                    return;
+                }
                 if self.task_view_open {
                     return;
                 }
@@ -410,6 +420,15 @@ impl JiuXiaoState {
     /// Move the pointer to an absolute logical position and run the hover,
     /// drag and cursor updates shared by absolute and relative devices.
     fn pointer_motion_to(&mut self, pos: Point<f64, Logical>, time: u32) {
+        if self.lock.is_some() {
+            // Move the cursor without giving any client pointer focus.
+            if let Some(pointer) = self.seat.get_pointer() {
+                let serial = SERIAL_COUNTER.next_serial();
+                pointer.motion(self, None, &smithay::input::pointer::MotionEvent { location: pos, serial, time });
+                pointer.frame(self);
+            }
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
         let under = if self.task_view_open
@@ -489,6 +508,27 @@ impl JiuXiaoState {
             |state, modifiers, handle| {
                 let keysym = handle.modified_sym();
                 let pressed = key_state == KeyState::Pressed;
+
+                if let Some(lock) = state.lock.as_mut() {
+                    if (xkb::KEY_XF86Switch_VT_1..=xkb::KEY_XF86Switch_VT_12).contains(&keysym.raw()) {
+                        return FilterResult::Forward;
+                    }
+                    let shortcut = modifiers.ctrl || modifiers.alt || modifiers.logo;
+                    if pressed {
+                        lock.key(
+                            matches!(keysym.raw(), xkb::KEY_Return | xkb::KEY_KP_Enter),
+                            keysym.raw() == xkb::KEY_BackSpace,
+                            keysym.raw() == xkb::KEY_Escape,
+                            keysym.key_char().filter(|_| !shortcut),
+                        );
+                    }
+                    return FilterResult::Intercept(());
+                }
+                if pressed && modifiers.logo && matches!(keysym.raw(), xkb::KEY_l | xkb::KEY_L) {
+                    state.super_chord_used = true;
+                    state.lock_session();
+                    return FilterResult::Intercept(());
+                }
 
                 if state.task_view_open {
                     if pressed

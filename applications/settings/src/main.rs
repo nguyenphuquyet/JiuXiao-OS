@@ -5,7 +5,7 @@ use jiuxiao_core::i18n::{set_language, tr, trf};
 use jiuxiao_core::ime::{self, ImeConfig, ImeMacro};
 use std::{error::Error, io::Write, os::fd::AsFd};
 
-use jiuxiao_core::{config, default_config_path};
+use jiuxiao_core::{account, config, default_config_path};
 use jiuxiao_ui::{
     components::settings::{
         apply, apply_ime, render, ImeField, ImeMacroEditor, SettingsAction as Action,
@@ -146,6 +146,51 @@ impl State {
         self.dirty = true;
     }
 
+    fn refresh_account(&mut self) {
+        let form = &mut self.model.account;
+        form.info = account::load();
+        form.name = form.info.display_name.clone();
+        form.avatar = jiuxiao_ui::load_png(&account::avatar_path());
+        form.candidates = account::avatar_candidates();
+    }
+
+    fn account_action(&mut self, action: Action) {
+        let form = &mut self.model.account;
+        let result = match action {
+            Action::SaveDisplayName => account::set_display_name(&form.name),
+            Action::SetAvatarFromPath => {
+                let path = match form.path.trim().strip_prefix("~/") {
+                    Some(rest) => std::path::Path::new(&form.info.home).join(rest),
+                    None => form.path.trim().into(),
+                };
+                account::set_avatar(&path)
+            }
+            Action::UseAvatar(i) => match form.candidates.get(i) {
+                Some(path) => account::set_avatar(path),
+                None => return,
+            },
+            Action::RemoveAvatar => account::remove_avatar(),
+            Action::ChangePassword => {
+                if form.new.is_empty() || form.new != form.confirm {
+                    form.message = tr("两次输入的新密码不一致或为空").into();
+                    return;
+                }
+                let result = account::change_password(&form.old, &form.new);
+                form.old.clear();
+                form.new.clear();
+                form.confirm.clear();
+                result
+            }
+            _ => return,
+        };
+        form.message = match result {
+            Ok(()) => tr("已保存").into(),
+            Err(error) => trf("保存失败：{0}", &[&error]),
+        };
+        self.clear_ime_focus();
+        self.refresh_account();
+    }
+
     fn apply_language(&mut self) {
         if set_language(self.model.config.appearance.language) {
             if let Some(toplevel) = &self.toplevel {
@@ -191,7 +236,9 @@ impl State {
         let Some(text_input) = &self.text_input else {
             return;
         };
-        let should_enable = self.keyboard_focused && self.model.ime.enabled;
+        let should_enable = self.keyboard_focused
+            && self.model.ime.enabled
+            && !self.model.ime_focus.is_password();
         let mut commit = false;
         if should_enable != self.text_input_enabled {
             if should_enable {
@@ -226,6 +273,9 @@ impl State {
         }
         self.model.ime_focus = field;
         self.model.ime_preedit.clear();
+        if let Some(text) = self.model.account.field_mut(field) {
+            self.model.ime_macro_cursor = text.chars().count();
+        }
         match field {
             ImeField::Test => {
                 self.model.ime_test_cursor = self.model.ime_test.chars().count();
@@ -240,7 +290,7 @@ impl State {
                     self.model.ime_macro_cursor = editor.to.chars().count();
                 }
             }
-            ImeField::None => {}
+            _ => {}
         }
         self.sync_text_input();
         self.dirty = true;
@@ -296,6 +346,13 @@ impl State {
         if text.is_empty() {
             return;
         }
+        let focus = self.model.ime_focus;
+        if let Some(value) = self.model.account.field_mut(focus) {
+            insert_at(value, &mut self.model.ime_macro_cursor, text);
+            self.model.ime_preedit.clear();
+            self.dirty = true;
+            return;
+        }
         match self.model.ime_focus {
             ImeField::Test => insert_at(
                 &mut self.model.ime_test,
@@ -316,13 +373,20 @@ impl State {
                 }
                 self.model.ime_macro_cursor = cursor;
             }
-            ImeField::None => return,
+            _ => return,
         }
         self.model.ime_preedit.clear();
         self.dirty = true;
     }
 
     fn ime_backspace(&mut self) {
+        let focus = self.model.ime_focus;
+        if let Some(text) = self.model.account.field_mut(focus) {
+            let cursor = &mut self.model.ime_macro_cursor;
+            delete_before(text, cursor);
+            self.dirty = true;
+            return;
+        }
         match self.model.ime_focus {
             ImeField::Test => {
                 delete_before(&mut self.model.ime_test, &mut self.model.ime_test_cursor)
@@ -341,13 +405,20 @@ impl State {
                 }
                 self.model.ime_macro_cursor = cursor;
             }
-            ImeField::None => {}
+            _ => {}
         }
         self.model.ime_preedit.clear();
         self.dirty = true;
     }
 
     fn ime_delete(&mut self) {
+        let focus = self.model.ime_focus;
+        if let Some(text) = self.model.account.field_mut(focus) {
+            let cursor = &mut self.model.ime_macro_cursor;
+            delete_after(text, cursor);
+            self.dirty = true;
+            return;
+        }
         match self.model.ime_focus {
             ImeField::Test => {
                 delete_after(&mut self.model.ime_test, &mut self.model.ime_test_cursor)
@@ -366,12 +437,19 @@ impl State {
                 }
                 self.model.ime_macro_cursor = cursor;
             }
-            ImeField::None => {}
+            _ => {}
         }
         self.dirty = true;
     }
 
     fn ime_move(&mut self, delta: i32) {
+        let focus = self.model.ime_focus;
+        if let Some(text) = self.model.account.field_mut(focus) {
+            let cursor = &mut self.model.ime_macro_cursor;
+            move_cursor(text, cursor, delta);
+            self.dirty = true;
+            return;
+        }
         match self.model.ime_focus {
             ImeField::Test => {
                 move_cursor(&self.model.ime_test, &mut self.model.ime_test_cursor, delta)
@@ -386,12 +464,19 @@ impl State {
                     move_cursor(&editor.to, &mut self.model.ime_macro_cursor, delta);
                 }
             }
-            ImeField::None => {}
+            _ => {}
         }
         self.dirty = true;
     }
 
     fn ime_home_end(&mut self, end: bool) {
+        let focus = self.model.ime_focus;
+        if let Some(text) = self.model.account.field_mut(focus) {
+            let cursor = &mut self.model.ime_macro_cursor;
+            *cursor = if end { text.chars().count() } else { 0 };
+            self.dirty = true;
+            return;
+        }
         let field_len = match self.model.ime_focus {
             ImeField::Test => self.model.ime_test.chars().count(),
             ImeField::MacroFrom => self
@@ -404,7 +489,7 @@ impl State {
                 .ime_editor
                 .as_ref()
                 .map_or(0, |editor| editor.to.chars().count()),
-            ImeField::None => return,
+            _ => return,
         };
         let position = if end { field_len } else { 0 };
         match self.model.ime_focus {
@@ -412,12 +497,20 @@ impl State {
             ImeField::MacroFrom | ImeField::MacroTo => {
                 self.model.ime_macro_cursor = position
             }
-            ImeField::None => {}
+            _ => {}
         }
         self.dirty = true;
     }
 
     fn delete_surrounding(&mut self, before: u32, after: u32) {
+        let focus = self.model.ime_focus;
+        if let Some(text) = self.model.account.field_mut(focus) {
+            let cursor = &mut self.model.ime_macro_cursor;
+            delete_before_bytes(text, cursor, before);
+            delete_after_bytes(text, cursor, after);
+            self.dirty = true;
+            return;
+        }
         match self.model.ime_focus {
             ImeField::Test => {
                 delete_before_bytes(&mut self.model.ime_test, &mut self.model.ime_test_cursor, before);
@@ -439,7 +532,7 @@ impl State {
                 }
                 self.model.ime_macro_cursor = cursor;
             }
-            ImeField::None => {}
+            _ => {}
         }
         self.dirty = true;
     }
@@ -466,6 +559,10 @@ impl State {
             xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter => {
                 if self.model.ime_editor.is_some() {
                     self.save_ime_macro();
+                } else if self.model.ime_focus.is_password() {
+                    self.account_action(Action::ChangePassword);
+                } else if self.model.ime_focus == ImeField::DisplayName {
+                    self.account_action(Action::SaveDisplayName);
                 }
             }
             _ => {
@@ -521,6 +618,9 @@ impl State {
                 self.model.sub = None;
                 self.model.ime_editor = None;
                 self.model.scroll = 0.0;
+                // Never keep typed passwords around after leaving the page.
+                self.model.account = Default::default();
+                self.refresh_account();
                 self.model.system = system::gather(self.model.system.resolution);
                 self.reload();
                 self.clear_ime_focus();
@@ -570,6 +670,10 @@ impl State {
                 system::set_volume(action);
                 self.model.system.volume = system::volume();
             }
+            Some(
+                action @ (Action::SaveDisplayName | Action::SetAvatarFromPath | Action::UseAvatar(_)
+                | Action::RemoveAvatar | Action::ChangePassword),
+            ) => self.account_action(action),
             Some(action) => self.change(action),
             None => {}
         }
@@ -826,6 +930,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.xkb_context = Some(xkb::Context::new(xkb::CONTEXT_NO_FLAGS));
     state.model.system = system::gather(None);
     state.reload();
+    state.refresh_account();
     queue.roundtrip(&mut state)?;
     state.text_input = match (state.text_input_manager.as_ref(), state.seat.as_ref()) {
         (Some(manager), Some(seat)) => Some(manager.get_text_input(seat, &qh, ())),

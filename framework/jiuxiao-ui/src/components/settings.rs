@@ -43,6 +43,8 @@ pub enum SettingsPage {
     Accessibility,
     #[default]
     About,
+    /// Opened from the account card, not the category list.
+    Account,
 }
 
 impl SettingsPage {
@@ -63,6 +65,7 @@ impl SettingsPage {
 
     pub fn title(self) -> &'static str {
         match self {
+            Self::Account => tr("本地账户"),
             Self::About => tr("关于本机"),
             Self::General => tr("通用设置"),
             Self::Wlan => "WLAN",
@@ -80,6 +83,7 @@ impl SettingsPage {
 
     fn badge(self) -> (Symbol, [u8; 3]) {
         match self {
+            Self::Account => (Symbol::User, [20, 96, 246]),
             Self::About => (Symbol::Info, [95, 108, 130]),
             Self::General => (Symbol::Settings, [95, 108, 130]),
             Self::Wlan => (Symbol::Wifi, [20, 96, 246]),
@@ -132,6 +136,43 @@ pub enum ImeField {
     Test,
     MacroFrom,
     MacroTo,
+    DisplayName,
+    AvatarPath,
+    OldPassword,
+    NewPassword,
+    ConfirmPassword,
+}
+
+impl ImeField {
+    pub fn is_password(self) -> bool {
+        matches!(self, Self::OldPassword | Self::NewPassword | Self::ConfirmPassword)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AccountForm {
+    pub info: jiuxiao_core::account::Account,
+    pub avatar: Option<Pixmap>,
+    pub candidates: Vec<std::path::PathBuf>,
+    pub name: String,
+    pub path: String,
+    pub old: String,
+    pub new: String,
+    pub confirm: String,
+    pub message: String,
+}
+
+impl AccountForm {
+    pub fn field_mut(&mut self, field: ImeField) -> Option<&mut String> {
+        match field {
+            ImeField::DisplayName => Some(&mut self.name),
+            ImeField::AvatarPath => Some(&mut self.path),
+            ImeField::OldPassword => Some(&mut self.old),
+            ImeField::NewPassword => Some(&mut self.new),
+            ImeField::ConfirmPassword => Some(&mut self.confirm),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -145,6 +186,11 @@ pub struct ImeMacroEditor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsAction {
     Open(SubPage),
+    SaveDisplayName,
+    SetAvatarFromPath,
+    UseAvatar(usize),
+    RemoveAvatar,
+    ChangePassword,
     Back,
     ToggleAutoHide,
     ToggleReduceMotion,
@@ -320,6 +366,7 @@ pub struct SettingsModel {
     pub ime_macro_cursor: usize,
     pub ime_preedit: String,
     pub system: SystemInfo,
+    pub account: AccountForm,
     /// Content scroll offset in pixels.
     pub scroll: f32,
     pub hover: Option<SettingsAction>,
@@ -372,6 +419,7 @@ enum Row {
     /// Opens a sub-page: label, current value.
     Link(String, String, SubPage),
     Button(&'static str, SettingsAction),
+    Pick(String, SettingsAction),
     Macro { index: usize, from: String, to: String },
     TextField {
         label: &'static str,
@@ -408,6 +456,47 @@ fn cards(model: &SettingsModel) -> Vec<Vec<Row>> {
     let system = &model.system;
     let unknown = || tr("不可用").to_string();
     match model.page {
+        SettingsPage::Account => {
+            let a = &model.account;
+            let field = |label, value: &str, field: ImeField| Row::TextField {
+                label,
+                value: if field.is_password() { "•".repeat(value.chars().count()) } else { value.into() },
+                placeholder: "",
+                field,
+                focused: model.ime_focus == field,
+                cursor: model.ime_macro_cursor,
+            };
+            let mut avatar = vec![field(tr("图片路径"), &a.path, ImeField::AvatarPath),
+                Row::Button(tr("使用此图片"), A::SetAvatarFromPath)];
+            for (i, path) in a.candidates.iter().enumerate() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                avatar.push(Row::Pick(name, A::UseAvatar(i)));
+            }
+            if a.avatar.is_some() {
+                avatar.push(Row::Button(tr("移除头像"), A::RemoveAvatar));
+            }
+            let mut cards = vec![
+                vec![
+                    Row::Info(tr("用户名"), a.info.user.clone()),
+                    Row::Info(tr("账户类型"), if a.info.admin { tr("管理员") } else { tr("标准用户") }.into()),
+                    Row::Info("UID", a.info.uid.clone()),
+                    Row::Info(tr("主目录"), a.info.home.clone()),
+                    Row::Info("Shell", a.info.shell.clone()),
+                ],
+                vec![field(tr("显示名称"), &a.name, ImeField::DisplayName), Row::Button(tr("保存"), A::SaveDisplayName)],
+                avatar,
+                vec![
+                    field(tr("当前密码"), &a.old, ImeField::OldPassword),
+                    field(tr("新密码"), &a.new, ImeField::NewPassword),
+                    field(tr("确认新密码"), &a.confirm, ImeField::ConfirmPassword),
+                    Row::Button(tr("修改密码"), A::ChangePassword),
+                ],
+            ];
+            if !a.message.is_empty() {
+                cards.insert(0, vec![Row::Note(a.message.clone())]);
+            }
+            cards
+        }
         SettingsPage::General => vec![vec![
             Row::Link(
                 tr("键盘").into(),
@@ -784,6 +873,13 @@ impl Canvas<'_> {
                 self.text(FontWeight::SemiBold, label, x + w * 0.5, mid, 13.5, accent, TextAlign::Center, w - 36.0);
                 self.hit(x, y, w, row.height(), *action);
             }
+            Row::Pick(name, action) => {
+                if hover == Some(*action) {
+                    self.rect(x + 4.0, y + 2.0, w - 8.0, row.height() - 4.0, 12.0, t.hover);
+                }
+                self.text(FontWeight::Regular, name, left, mid, 13.0, t.text, TextAlign::Left, w - 36.0);
+                self.hit(x, y, w, row.height(), *action);
+            }
             Row::Info(label, value) => {
                 self.text(FontWeight::Medium, label, left, mid, 13.5, t.text, TextAlign::Left, w * 0.34);
                 self.text(FontWeight::Regular, value, right, mid, 13.0, t.muted, TextAlign::Right, w * 0.6);
@@ -999,7 +1095,21 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
 
     paint::fill_circle(canvas.pixmap, 42.0, 82.0, 22.0, t.control);
     canvas.symbol(Symbol::User, 42.0, 82.0, 24.0, t.muted);
-    canvas.text(FontWeight::SemiBold, &model.system.user_name, 74.0, 73.0, 16.0, t.text, TextAlign::Left, side - 86.0);
+    if let Some(image) = &model.account.avatar {
+        if let (Some(mut mask), Some(circle)) = (
+            tiny_skia::Mask::new(canvas.pixmap.width(), canvas.pixmap.height()),
+            tiny_skia::PathBuilder::from_circle(42.0, 82.0, 22.0),
+        ) {
+            mask.fill_path(&circle, tiny_skia::FillRule::Winding, true, Transform::identity());
+            let scale = 44.0 / image.width().max(1) as f32;
+            let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+            canvas.pixmap.draw_pixmap(0, 0, image.as_ref(), &paint,
+                Transform::from_row(scale, 0.0, 0.0, scale, 20.0, 60.0), Some(&mask));
+        }
+    }
+    canvas.hit(12.0, 56.0, side - 24.0, 54.0, SettingsAction::Select(SettingsPage::Account));
+    let name = if model.account.info.display_name.is_empty() { &model.system.user_name } else { &model.account.info.display_name };
+    canvas.text(FontWeight::SemiBold, name, 74.0, 73.0, 16.0, t.text, TextAlign::Left, side - 86.0);
     canvas.text(FontWeight::Regular, tr("本地账户"), 74.0, 94.0, 11.5, t.muted, TextAlign::Left, side - 86.0);
 
     let list_top = 122.0;

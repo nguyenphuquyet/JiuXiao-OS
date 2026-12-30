@@ -225,6 +225,8 @@ pub struct JiuXiaoState {
     pub super_pending: bool,
     pub super_chord_used: bool,
     pub task_view_open: bool,
+    /// Present while the session is locked.
+    pub lock: Option<crate::lock::LockScreen>,
     /// Cached scene, built by the renderer while Task View is open.
     pub task_view: Option<crate::task_view::TaskView>,
 }
@@ -331,6 +333,7 @@ impl JiuXiaoState {
             super_pending: false,
             super_chord_used: false,
             task_view_open: false,
+            lock: None,
             task_view: None,
         }
     }
@@ -1472,6 +1475,24 @@ impl JiuXiaoState {
         }
     }
 
+    pub fn lock_session(&mut self) {
+        if self.lock.is_some() {
+            return;
+        }
+        self.shell.close_overlays();
+        self.close_task_view();
+        // Drop any grab so no client keeps receiving input.
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.unset_grab(self, serial, 0);
+        }
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.unset_grab(self);
+            keyboard.set_focus(self, None, serial);
+        }
+        self.lock = Some(crate::lock::LockScreen::new());
+    }
+
     pub fn handle_shell_action(&mut self, action: jiuxiao_ui::ShellAction) {
         use jiuxiao_ui::{Flyout, ShellAction};
         // Any other shell control leaves Task View first.
@@ -1604,11 +1625,12 @@ impl JiuXiaoState {
             }
             ShellAction::Sleep => {
                 self.shell.close_overlays();
+                self.lock_session();
                 self.run_session_command("systemctl", &["suspend"]);
             }
             ShellAction::LockScreen => {
                 self.shell.close_overlays();
-                self.run_session_command("loginctl", &["lock-session"]);
+                self.lock_session();
             }
             ShellAction::OpenTaskManager => {
                 self.shell.close_overlays();

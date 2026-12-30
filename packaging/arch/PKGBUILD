@@ -19,9 +19,9 @@ arch=('x86_64')
 url=""
 license=('MIT')
 groups=()
-depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libegl' 'libgles' 'mesa' 'libglvnd')
+depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libegl' 'libgles' 'mesa' 'libglvnd' 'pam' 'shadow')
 makedepends=('rust' 'cargo' 'pkgconf' 'wayland-protocols' 'libx11' 'libxcursor' 'libxi' 'libxrandr')
-optdepends=()
+optdepends=('accountsservice: share name and avatar with other desktops')
 provides=()
 conflicts=()
 replaces=()
@@ -44,6 +44,7 @@ package() {
     install -Dm755 target/release/jiuxiao-compositor "$pkgdir/usr/bin/jiuxiao-compositor"
     install -Dm755 target/release/jiuxiao "$pkgdir/usr/bin/jiuxiao"
     install -Dm755 target/release/jiuxiao-settings "$pkgdir/usr/bin/jiuxiao-settings"
+    install -Dm644 packaging/arch/jiuxiao-lock.pam "$pkgdir/etc/pam.d/jiuxiao-lock"
     install -Dm644 applications/settings/org.jiuxiao.settings.desktop \
       "$pkgdir/usr/share/applications/org.jiuxiao.settings.desktop"
 

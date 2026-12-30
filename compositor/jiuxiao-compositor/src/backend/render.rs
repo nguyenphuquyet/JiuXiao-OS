@@ -153,6 +153,21 @@ pub fn build_scene(
 ) -> anyhow::Result<Vec<JiuXiaoRenderElement>> {
     let layer_scale = Scale::from(1.0);
 
+    // Locked: nothing but the wallpaper and the lock screen is ever drawn.
+    if let Some(lock) = state.lock.as_mut() {
+        lock.prepare(size.w, size.h);
+        let mut elements = Vec::new();
+        let wallpaper = state.shell.buffers.as_ref().map(|buffers| &buffers.wallpaper);
+        for buffer in lock.buffer.iter().chain(wallpaper) {
+            elements.push(JiuXiaoRenderElement::Memory(
+                MemoryRenderBufferRenderElement::from_buffer(
+                    renderer, (0.0, 0.0), buffer, None, None, None, Kind::Unspecified,
+                )?,
+            ));
+        }
+        return Ok(elements);
+    }
+
     // Build the scene behind the shell chrome first. Shell surfaces are solid,
     // so no offscreen blur pass is needed (important on GPU-less VMs where a
     // backdrop pass would be pure overhead).

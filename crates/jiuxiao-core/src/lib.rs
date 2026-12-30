@@ -4,6 +4,7 @@
 //! pixels. That keeps configuration, application discovery, and motion
 //! semantics testable on any development host.
 
+pub mod account;
 pub mod apps;
 pub mod config;
 pub mod i18n;
