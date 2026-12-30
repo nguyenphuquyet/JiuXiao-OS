@@ -1,0 +1,44 @@
+   Compiling syn v3.0.10
+   Compiling bytemuck v1.25.2
+   Compiling rustix v1.1.7
+   Compiling wayland-sys v0.31.11
+   Compiling linux-raw-sys v0.12.1
+   Compiling wayland-backend v0.3.17
+   Compiling tiny-skia-path v0.11.4
+   Compiling serde_derive v1.0.230
+   Compiling rustybuzz v0.20.1
+   Compiling thiserror-impl v2.0.24
+   Compiling image v0.25.10
+   Compiling serde v1.0.230
+   Compiling serde_spanned v0.6.9
+   Compiling toml_datetime v0.6.11
+   Compiling toml_edit v0.22.27
+   Compiling usvg v0.45.1
+   Compiling thiserror v2.0.24
+   Compiling tiny-skia v0.11.4
+   Compiling toml v0.8.23
+   Compiling rgb v0.8.53
+   Compiling resvg v0.45.1
+   Compiling wayland-client v0.31.15
+   Compiling jiuxiao-core v0.1.0 (/home/arch/harmony-1.2.1/crates/jiuxiao-core)
+   Compiling once_cell v1.21.4
+   Compiling tempfile v3.27.0
+   Compiling wayland-protocols v0.32.13
+   Compiling jiuxiao-ui v0.1.0 (/home/arch/harmony-1.2.1/framework/jiuxiao-ui)
+warning: function `shrink_to_fit` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1242:4
+     |
+1242 | fn shrink_to_fit(fonts: &Fonts, weight: FontWeight, text: &str, size: f32, room: f32) -> f32 {
+     |    ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `label_lines` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1252:4
+     |
+1252 | fn label_lines<'a>(fonts: &Fonts, label: &'a str, size: f32, room: f32) -> Vec<&'a str> {
+     |    ^^^^^^^^^^^
+
+warning: `jiuxiao-ui` (lib) generated 2 warnings
+   Compiling jiuxiao-file-manager v0.1.0 (/home/arch/harmony-1.2.1/applications/file-manager)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 16m 12s

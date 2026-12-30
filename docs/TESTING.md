@@ -3,7 +3,7 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 and 2026-12-30 on the Windows
 development host and the Arch Linux guest described in
-[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.2.0.
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.2.2.
 
 ## Host test results (last recorded run: 1.1.1)
 
@@ -19,7 +19,11 @@ development host and the Arch Linux guest described in
 The Windows host suite was not re-run after 1.1.1. The complete 1.1.2, 1.1.5,
 1.1.9 and 1.2.0 workspaces, including the host-testable crates, were instead
 built and tested in the Arch Linux guest (162, 164, 167 and 168 passed
-respectively; see the checks below).
+respectively; see the checks below). For 1.2.1 the guest ran the changed
+compositor and File Manager suites (17 and 15 tests, 32 passed) rather than a
+fresh full-workspace run; see the 1.2.1 check below. The complete 1.2.2
+workspace was then built and tested in the guest: **172 passed, 0 failed**
+(see the 1.2.2 check below).
 
 Run the default workspace members with:
 
@@ -362,6 +366,99 @@ window chrome no longer open the background menu.
   chrome are covered by unit tests only (see above). The cumulative
   1.1.6-1.1.9 runtime gaps listed in the 1.1.9 check remain for this build.
 
+### JiuXiao OS 1.2.1 check (2026-12-30)
+
+The 1.2.1 archive was extracted into `/home/arch/harmony-1.2.1` and reused the
+1.2.0 `target/` directory. The baseline 1.2.1 zip built in 25m 00s
+(`BUILD_RC=0`) with the same two `jiuxiao-ui` dead-code warnings. The desktop
+work below was then layered onto that tree and rebuilt incrementally.
+
+- **Desktop extension.** The compositor has `src/desktop.rs`; this tree adds
+  inline rename, Cut/Copy/Paste, icon drag repositioning persisted to
+  `~/.config/jiuxiao/desktop-positions`, PNG/JPEG thumbnails, an
+  interface-language context menu, and desktop/File Manager drag-and-drop.
+  Input, state, handlers and the backend are wired to it. The File Manager
+  accepts external `text/uri-list` offers and publishes its outgoing drag
+  paths for desktop drops. The supplied `view.rs` layout update (full-width
+  listing, list header under the toolbar, scrollbar at `right - 7`) is
+  applied. `jiuxiao-compositor` now depends on the workspace `image` crate
+  with the `jpeg` feature.
+- **Build.** `cargo build --locked --offline -p jiuxiao-compositor -p jiuxiao-file-manager`
+  finished the compositor in 9m 16s after two compile fixes (the `keysyms`
+  path and `mut` rename state), `BUILD_RC=0`. The File Manager was then
+  rebuilt alone after the supplied `view.rs` update: 16m 12s, `BUILD_RC=0`,
+  0 errors and the two existing `jiuxiao-ui` dead-code warnings. Logs:
+  [`test-reports/2026-12-30-jiuxiao-1.2.1-vm-build.log`](test-reports/2026-12-30-jiuxiao-1.2.1-vm-build.log)
+  and
+  [`test-reports/2026-12-30-jiuxiao-1.2.1-file-manager-view-build.log`](test-reports/2026-12-30-jiuxiao-1.2.1-file-manager-view-build.log).
+- **Targeted tests.** `cargo test --locked --offline -p jiuxiao-compositor -p jiuxiao-file-manager`
+  passed: **17 compositor tests** (13 from 1.2.0 plus four new desktop tests:
+  unique names, copy/move into a directory, URI-list round-trip and icon-cell
+  collision) and **15 File Manager tests**, 0 failed, `TEST_RC=0`. Log:
+  [`test-reports/2026-12-30-jiuxiao-1.2.1-vm-tests.log`](test-reports/2026-12-30-jiuxiao-1.2.1-vm-tests.log).
+  The full workspace suite was not re-run for 1.2.1.
+- **Visible DRM session and synthetic input.** `tty2` was switched from
+  `jiuxiao-drm-120.service` to `jiuxiao-drm-121.service`; the log reported the
+  SVGA3D hardware GL renderer, `Virtual-1` at 1280 x 800 @ 60 Hz and
+  `JiuXiao compositor is ready` on `wayland-1`. With demo files in
+  `/home/arch/Desktop`, synthetic pointer input opened the Vietnamese desktop
+  context menu and created `Thư mục mới`, dragged an icon to a new grid cell
+  and persisted its position in `~/.config/jiuxiao/desktop-positions`, and
+  exercised the inline rename editor with synthetic keyboard input (the key
+  injector only sends lowercase characters, so the test file ended up as
+  `ewame.txt`). The rebuilt File Manager was launched on the same session at
+  16:15. Runtime log:
+  [`test-reports/2026-12-30-jiuxiao-1.2.1-drm-runtime.log`](test-reports/2026-12-30-jiuxiao-1.2.1-drm-runtime.log).
+- **Not exercised end to end in 1.2.1.** Cross-window drag-and-drop between
+  the desktop and File Manager in either direction, visual image-thumbnail
+  rendering, and desktop Cut/Copy/Paste through the UI were compiled and
+  covered only by the unit tests above (copy/move tree, URI list, unique
+  names); they were not driven end to end in the visible VM.
+
+### JiuXiao OS 1.2.2 check (2026-12-30)
+
+The 1.2.2 archive was overlaid onto `/home/arch/harmony-1.2.1` so Cargo could
+reuse the 1.2.1 `target/`, after stopping the visible DRM session to avoid
+starving the compositor during the rebuild. The Rust sources, manifests and
+`Cargo.lock` match the 1.2.2 zip.
+
+- **Changes.** New shared `controls::menu` component used by the Desktop and
+  File Manager menus; Desktop dark mode and dirty/flush repaint at most once
+  per frame; dragging moves all selected icons; Enter opens the selection, F5
+  refreshes and Ctrl+A selects all; the background menu adds Paste alongside
+  New folder, New text file and Refresh. The File Manager `view.rs` uses the
+  compact list/menu layout. The earlier `docs/LOCK_SCREEN.md` is part of the
+  archive again.
+- **Build.** `cargo build --locked --offline -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-cli`
+  finished in 8m 58s with **0 errors and the same two `jiuxiao-ui` dead-code
+  warnings** (`shrink_to_fit`, `label_lines`); `BUILD_RC=0`. Log:
+  [`test-reports/2026-12-30-jiuxiao-1.2.2-vm-build.log`](test-reports/2026-12-30-jiuxiao-1.2.2-vm-build.log).
+- **Workspace tests.** `cargo test --locked --offline --workspace` finished
+  with `TEST_RC=0`: **172 passed, 0 failed**. Breakdown: CLI 5, compositor 17
+  (13 plus four desktop tests), core 46, File Manager 15, runtime 3, SDK 6,
+  Settings 0, UI 80. Log:
+  [`test-reports/2026-12-30-jiuxiao-1.2.2-vm-tests.log`](test-reports/2026-12-30-jiuxiao-1.2.2-vm-tests.log).
+- **Visible DRM session.** The display was restarted as
+  `jiuxiao-drm-122.service` on `tty2` (binary built in the overlaid
+  `harmony-1.2.1` tree; `/home/arch/harmony-1.2.2` is a symlink to it). The log
+  reported the SVGA3D hardware GL renderer, `Virtual-1` at 1280 x 800 @ 60 Hz
+  and `JiuXiao compositor is ready` on `wayland-1`. The 1.2.2 binaries were
+  copied into `/home/arch/.local/bin`, replacing older installed copies used
+  by the taskbar launcher; a synthetic taskbar click then started
+  `jiuxiao-file-manager` (PID 61613), which stayed running, and the session
+  logged no DRM page-flip or vblank errors during the check. Runtime log:
+  [`test-reports/2026-12-30-jiuxiao-1.2.2-drm-runtime.log`](test-reports/2026-12-30-jiuxiao-1.2.2-drm-runtime.log).
+- **VM freeze note.** During earlier 1.2.1 testing the visible display froze
+  while Cargo was rebuilding `jiuxiao-ui` with the DRM compositor running
+  (repeated `could not queue the DRM frame` page-flip warnings, low CPU);
+  restarting the compositor restored it. The final 1.2.2 build stopped the
+  DRM session first, and the restarted session reported zero DRM errors.
+- **Not exercised end to end in 1.2.2.** The shared menu component, dark mode
+  and per-frame repaint are covered by the compositor/UI tests and the visible
+  session, but the new Enter/F5/Ctrl+A shortcuts, multi-icon dragging,
+  cross-window drag-and-drop, visual thumbnails and desktop Cut/Copy/Paste
+  were not all driven in the visible VM in this run.
+
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
 backdrop blur, the power menu, dark mode, taskbar flyout/context menus, the
@@ -454,6 +551,11 @@ not run either. No formatting or lint claim is made.
   right-click menu rules. The status mapping, control state reduction, pin
   persistence, drop rules and blank-chrome menu behavior are unit-tested; the
   visible VM exercised only its wired `eth0` link.
+- End-to-end coverage for the 1.2.1-1.2.2 desktop layer and its File Manager
+  integration: inline rename, Cut/Copy/Paste, multi-icon reposition
+  persistence, Enter/F5/Ctrl+A shortcuts, image thumbnails and cross-window
+  drag-and-drop. The pure file, URI and position helpers are unit-tested; the
+  UI interactions are only partly exercised with synthetic input.
 - A PAM stack installed as `/etc/pam.d/jiuxiao-lock` with multi-factor or other
   custom conversation items, logind lock signals and automatic idle locking.
 - Sound volume/mute was implemented through `wpctl`; the PulseAudio fallback
