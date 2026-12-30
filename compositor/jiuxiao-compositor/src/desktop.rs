@@ -1,0 +1,1341 @@
+//! Windows-like desktop: icons for ~/Desktop, rubber band, shortcuts,
+//! menu actions, icon repositioning, thumbnails and client DnD helpers.
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    ffi::OsString,
+    fs,
+    io,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Instant, SystemTime},
+};
+
+use jiuxiao_core::i18n::{current as current_language, tr, Language};
+use jiuxiao_ui::{
+    controls::{icons::IconCache, menu as ui_menu, paint},
+    window::{ChromeTheme, RectF},
+    symbols::{self, Symbol},
+    typography::{FontWeight, Fonts, TextAlign},
+};
+use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
+use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
+use xkbcommon::xkb::keysyms as xkb;
+
+const CELL: (f32, f32) = (96.0, 104.0);
+const DRAG_DISTANCE: f32 = 5.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAction {
+    Open,
+    CreateShortcut,
+    Cut,
+    Copy,
+    Paste,
+    Rename,
+    Trash,
+    NewFolder,
+    NewFile,
+    Refresh,
+}
+
+#[derive(Debug, Clone)]
+struct MenuState {
+    panel: RectF,
+    target: Option<PathBuf>,
+    items: Vec<MenuAction>,
+}
+
+struct DragIcon {
+    index: usize,
+    start: (f32, f32),
+    offset: (f32, f32),
+    pos: (f32, f32),
+    moved: bool,
+    double: bool,
+}
+
+struct Band {
+    start: (f32, f32),
+    end: (f32, f32),
+    base: BTreeSet<PathBuf>,
+}
+
+struct RenameState {
+    path: PathBuf,
+    text: String,
+    cursor: usize,
+    select_all: bool,
+}
+
+pub struct Desktop {
+    dir: PathBuf,
+    items: Vec<PathBuf>,
+    cells: Vec<(usize, usize)>,
+    stamp: Option<SystemTime>,
+    language: Language,
+    selected: BTreeSet<usize>,
+    band: Option<Band>,
+    drag: Option<DragIcon>,
+    menu: Option<MenuState>,
+    menu_hover: Option<usize>,
+    rename: Option<RenameState>,
+    last_click: Option<(usize, Instant)>,
+    clipboard: Vec<PathBuf>,
+    clipboard_cut: bool,
+    positions: HashMap<String, (usize, usize)>,
+    thumbs: HashMap<PathBuf, (Option<SystemTime>, Option<Pixmap>)>,
+    active: bool,
+    dirty: bool,
+    dark: bool,
+    hover: Option<usize>,
+    pending_dnd: bool,
+    size: (i32, i32),
+    fonts: Fonts,
+    icons: IconCache,
+    pub buffer: Option<MemoryRenderBuffer>,
+}
+
+impl Desktop {
+    pub fn new() -> Self {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let dir = Command::new("xdg-user-dir")
+            .arg("DESKTOP")
+            .output()
+            .ok()
+            .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+            .filter(|p| p.is_absolute() && *p != home)
+            .unwrap_or_else(|| home.join("Desktop"));
+        let _ = fs::create_dir_all(&dir);
+        let data = vec![home.join(".local/share"), PathBuf::from("/usr/share")];
+        let positions = load_positions();
+        Self {
+            dir,
+            items: Vec::new(),
+            cells: Vec::new(),
+            stamp: None,
+            language: current_language(),
+            selected: BTreeSet::new(),
+            band: None,
+            drag: None,
+            menu: None,
+            menu_hover: None,
+            rename: None,
+            last_click: None,
+            clipboard: Vec::new(),
+            clipboard_cut: false,
+            positions,
+            thumbs: HashMap::new(),
+            active: false,
+            dirty: false,
+            dark: false,
+            hover: None,
+            pending_dnd: false,
+            size: (0, 0),
+            fonts: Fonts::new(),
+            icons: IconCache::new(data),
+            buffer: None,
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn blur(&mut self) {
+        self.active = false;
+    }
+
+    pub fn is_renaming(&self) -> bool {
+        self.rename.is_some()
+    }
+
+    pub fn close_menu(&mut self) -> bool {
+        if self.menu.take().is_some() {
+            self.menu_hover = None;
+            self.paint();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Rescan when the folder, the usable area or the interface language
+    /// changed.
+    pub fn sync(&mut self, width: i32, height: i32) -> bool {
+        let language = current_language();
+        let language_changed = language != self.language;
+        let stamp = fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
+        if stamp == self.stamp && self.size == (width, height) && self.buffer.is_some() && !language_changed {
+            return false;
+        }
+        self.language = language;
+        self.stamp = stamp;
+        self.size = (width, height);
+        let old_selected: BTreeSet<PathBuf> = self
+            .selected
+            .iter()
+            .filter_map(|&i| self.items.get(i).cloned())
+            .collect();
+        let mut items: Vec<PathBuf> = fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+            .collect();
+        items.sort_by_key(|p| (!p.is_dir(), p.file_name().map(|n| n.to_ascii_lowercase())));
+        self.items = items;
+        self.band = None;
+        self.drag = None;
+        self.pending_dnd = false;
+        self.selected = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| old_selected.contains(*p))
+            .map(|(i, _)| i)
+            .collect();
+        if self.rename.as_ref().is_some_and(|r| !r.path.exists()) {
+            self.rename = None;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.target.as_ref().is_some_and(|t| !t.exists())) {
+            self.menu = None;
+        }
+        self.layout();
+        self.ensure_thumbs();
+        self.paint();
+        true
+    }
+
+    /// Force a rescan after one of our own file operations.
+    pub fn refresh(&mut self) {
+        self.stamp = None;
+        let (width, height) = self.size;
+        self.sync(width, height);
+    }
+
+    fn rows(&self) -> usize {
+        ((self.size.1 as f32 - 16.0) / CELL.1).max(1.0) as usize
+    }
+
+    fn layout(&mut self) {
+        let rows = self.rows();
+        let mut used = HashSet::new();
+        let mut cells: Vec<Option<(usize, usize)>> = vec![None; self.items.len()];
+        for (i, path) in self.items.iter().enumerate() {
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            if let Some(&(col, row)) = self.positions.get(&name) {
+                if row < rows && used.insert((col, row)) {
+                    cells[i] = Some((col, row));
+                }
+            }
+        }
+        let mut next = 0usize;
+        for slot in cells.iter_mut() {
+            if slot.is_some() {
+                continue;
+            }
+            loop {
+                let col = next / rows;
+                let row = next % rows;
+                next += 1;
+                if used.insert((col, row)) {
+                    *slot = Some((col, row));
+                    break;
+                }
+            }
+        }
+        self.cells = cells.into_iter().map(|cell| cell.unwrap_or((0, 0))).collect();
+    }
+
+    /// Icons fill top to bottom, then left to right, like Windows unless a
+    /// saved position says otherwise.
+    fn cell_xy(&self, i: usize) -> (f32, f32) {
+        let (col, row) = self.cells.get(i).copied().unwrap_or((0, 0));
+        (8.0 + col as f32 * CELL.0, 8.0 + row as f32 * CELL.1)
+    }
+
+    fn cell_at(&self, pos: (f32, f32)) -> (usize, usize) {
+        let rows = self.rows() as f32;
+        let col = ((pos.0 - 8.0 + CELL.0 / 2.0) / CELL.0).floor().max(0.0) as usize;
+        let row = ((pos.1 - 8.0 + CELL.1 / 2.0) / CELL.1)
+            .floor()
+            .clamp(0.0, rows - 1.0) as usize;
+        (col, row)
+    }
+
+    fn item_at(&self, x: f32, y: f32) -> Option<usize> {
+        (0..self.items.len()).rev().find(|&i| {
+            let (cx, cy) = self.cell_xy(i);
+            x >= cx && x < cx + CELL.0 && y >= cy && y < cy + CELL.1
+        })
+    }
+
+    fn selected_paths(&self) -> BTreeSet<PathBuf> {
+        self.selected
+            .iter()
+            .filter_map(|&i| self.items.get(i).cloned())
+            .collect()
+    }
+
+    fn save_positions(&mut self) {
+        let mut map = HashMap::new();
+        for (i, path) in self.items.iter().enumerate() {
+            if let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                if let Some(&cell) = self.cells.get(i) {
+                    map.insert(name, cell);
+                }
+            }
+        }
+        self.positions = map;
+        save_positions_file(&self.positions);
+    }
+
+    fn reposition_icon(&mut self, index: usize, pos: (f32, f32)) {
+        if index >= self.items.len() {
+            return;
+        }
+        let target = self.cell_at(pos);
+        let old = self.cells.get(index).copied().unwrap_or((0, 0));
+        if target == old {
+            return;
+        }
+        let other = (0..self.items.len()).find(|&i| i != index && self.cells.get(i) == Some(&target));
+        if let Some(j) = other {
+            self.cells[j] = old;
+        }
+        self.cells[index] = target;
+        self.save_positions();
+    }
+
+    fn ensure_thumbs(&mut self) {
+        let paths: Vec<PathBuf> = self.items.iter().filter(|p| is_image_file(p)).cloned().collect();
+        for path in &paths {
+            self.ensure_thumbnail(path);
+        }
+        let keep: HashSet<PathBuf> = self.items.iter().cloned().collect();
+        self.thumbs.retain(|path, _| keep.contains(path));
+    }
+
+    fn ensure_thumbnail(&mut self, path: &Path) {
+        let stamp = fs::metadata(path).and_then(|m| m.modified()).ok();
+        if let Some((old, _)) = self.thumbs.get(path) {
+            if *old == stamp && stamp.is_some() {
+                return;
+            }
+        }
+        let thumb = load_thumbnail(path);
+        self.thumbs.insert(path.to_path_buf(), (stamp, thumb));
+    }
+
+    pub fn set_dark(&mut self, dark: bool) {
+        if self.dark != dark {
+            self.dark = dark;
+            self.dirty = true;
+        }
+    }
+
+    /// Repaint at most once per frame, however fast the mouse reports.
+    pub fn flush(&mut self) -> bool {
+        let dirty = std::mem::take(&mut self.dirty);
+        if dirty {
+            self.paint();
+        }
+        dirty
+    }
+
+    fn menu_row(&self, x: f32, y: f32) -> Option<usize> {
+        let menu = self.menu.as_ref()?;
+        (0..menu.items.len()).find(|&i| {
+            let r = ui_menu::row_rect(menu.panel, i);
+            x >= r.x && x < r.right() && y >= r.y && y < r.y + r.height
+        })
+    }
+
+    pub fn press(&mut self, x: f32, y: f32, right: bool, ctrl: bool) {
+        self.active = true;
+        if self.rename.is_some() {
+            self.commit_rename();
+        }
+        let row = self.menu_row(x, y);
+        if let Some(menu) = self.menu.take() {
+            self.menu_hover = None;
+            let p = menu.panel;
+            let inside = x >= p.x && x < p.right() && y >= p.y && y < p.y + p.height;
+            if let Some(action) = row.and_then(|i| menu.items.get(i).copied()) {
+                if action != MenuAction::Paste || !self.clipboard.is_empty() {
+                    self.run_menu(action, menu.target.clone());
+                }
+            }
+            // Outside clicks dismiss the menu and still reach the desktop.
+            if inside {
+                self.paint();
+                return;
+            }
+        }
+        let hit = self.item_at(x, y);
+        if right {
+            match hit {
+                Some(i) => {
+                    if !self.selected.contains(&i) {
+                        self.selected = BTreeSet::from([i]);
+                    }
+                    let target = self.items.get(i).cloned();
+                    self.open_menu(x, y, target);
+                }
+                None => {
+                    if !ctrl {
+                        self.selected.clear();
+                    }
+                    self.open_menu(x, y, None);
+                }
+            }
+            self.paint();
+            return;
+        }
+        match hit {
+            Some(i) => {
+                if ctrl {
+                    if !self.selected.remove(&i) {
+                        self.selected.insert(i);
+                    }
+                    self.drag = None;
+                } else {
+                    if !self.selected.contains(&i) {
+                        self.selected = BTreeSet::from([i]);
+                    }
+                    let (cx, cy) = self.cell_xy(i);
+                    let double = self
+                        .last_click
+                        .is_some_and(|(j, t)| j == i && t.elapsed().as_millis() < 450);
+                    self.last_click = Some((i, Instant::now()));
+                    self.drag = Some(DragIcon {
+                        index: i,
+                        start: (x, y),
+                        offset: (x - cx, y - cy),
+                        pos: (cx, cy),
+                        moved: false,
+                        double,
+                    });
+                }
+            }
+            None => {
+                if !ctrl {
+                    self.selected.clear();
+                }
+                self.last_click = None;
+                let base = self.selected_paths();
+                self.band = Some(Band {
+                    start: (x, y),
+                    end: (x, y),
+                    base,
+                });
+            }
+        }
+        self.paint();
+    }
+
+    pub fn motion(&mut self, x: f32, y: f32) -> bool {
+        if self.menu.is_some() {
+            let hover = self.menu_row(x, y);
+            if hover != self.menu_hover {
+                self.menu_hover = hover;
+                self.dirty = true;
+            }
+            return self.dirty;
+        }
+        if self.drag.is_none() && self.band.is_none() {
+            let hover = self.item_at(x, y);
+            if hover != self.hover {
+                self.hover = hover;
+                self.dirty = true;
+            }
+        }
+        let mut drag_changed = false;
+        if let Some(drag) = self.drag.as_mut() {
+            let dx = x - drag.start.0;
+            let dy = y - drag.start.1;
+            if !drag.moved && dx.hypot(dy) >= DRAG_DISTANCE {
+                drag.moved = true;
+                self.pending_dnd = true;
+            }
+            if drag.moved {
+                drag.pos = (x - drag.offset.0, y - drag.offset.1);
+                drag_changed = true;
+            }
+        }
+        if drag_changed {
+            self.dirty = true;
+            return true;
+        }
+        let band = self.band.as_mut().map(|band| {
+            band.end = (x, y);
+            (band.start, band.end, band.base.clone())
+        });
+        if let Some((start, end, base)) = band {
+            let mut picked = base;
+            for (i, path) in self.items.iter().enumerate() {
+                let (cx, cy) = self.cell_xy(i);
+                if cx < start.0.max(end.0)
+                    && cx + CELL.0 > start.0.min(end.0)
+                    && cy < start.1.max(end.1)
+                    && cy + CELL.1 > start.1.min(end.1)
+                {
+                    picked.insert(path.clone());
+                }
+            }
+            self.selected = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, path)| picked.contains(*path))
+                .map(|(i, _)| i)
+                .collect();
+            self.dirty = true;
+        }
+        self.dirty
+    }
+
+    /// Returns true when the pointer was over a client window, so an icon
+    /// drag that started here belongs to the Wayland drag-and-drop session
+    /// instead of repositioning the icon.
+    pub fn release(&mut self, external: bool) -> bool {
+        let drag = self.drag.take();
+        let band = self.band.take();
+        self.pending_dnd = false;
+        let mut changed = band.is_some();
+        if let Some(drag) = drag {
+            changed = true;
+            if drag.moved {
+                if !external {
+                    let (cx, cy) = self.cell_xy(drag.index);
+                    let delta = (drag.pos.0 - cx, drag.pos.1 - cy);
+                    let moving: Vec<(usize, (f32, f32))> = self
+                        .selected
+                        .iter()
+                        .map(|&i| {
+                            let (x, y) = self.cell_xy(i);
+                            (i, (x + delta.0, y + delta.1))
+                        })
+                        .collect();
+                    for (i, pos) in moving {
+                        self.reposition_icon(i, pos);
+                    }
+                }
+            } else if drag.double {
+                self.selected = BTreeSet::from([drag.index]);
+                if let Some(path) = self.items.get(drag.index).cloned() {
+                    self.open_path(&path);
+                }
+            } else {
+                self.selected = BTreeSet::from([drag.index]);
+            }
+        }
+        if changed {
+            self.paint();
+        }
+        changed
+    }
+
+    /// Paths and press location of an icon drag that should start a Wayland
+    /// drag-and-drop session.
+    pub fn take_dnd_request(&mut self) -> Option<(Vec<PathBuf>, (f32, f32))> {
+        if !self.pending_dnd {
+            return None;
+        }
+        self.pending_dnd = false;
+        let drag = self.drag.as_ref()?;
+        if !drag.moved {
+            return None;
+        }
+        let paths: Vec<PathBuf> = if self.selected.contains(&drag.index) {
+            self.selected_paths().into_iter().collect()
+        } else {
+            self.items.get(drag.index).cloned().into_iter().collect()
+        };
+        if paths.is_empty() {
+            None
+        } else {
+            Some((paths, drag.start))
+        }
+    }
+
+    fn open_menu(&mut self, x: f32, y: f32, target: Option<PathBuf>) {
+        use MenuAction as A;
+        let mut items = Vec::new();
+        if target.is_some() {
+            items.extend([A::Open, A::Cut, A::Copy, A::Rename, A::Trash, A::CreateShortcut]);
+        } else {
+            items.extend([A::NewFolder, A::NewFile, A::Paste, A::Refresh]);
+        }
+        let screen = (self.size.0 as f32, self.size.1 as f32);
+        let panel = ui_menu::place(x, y, items.len(), screen);
+        self.menu = Some(MenuState { panel, target, items });
+        self.menu_hover = None;
+    }
+
+    fn run_menu(&mut self, action: MenuAction, target: Option<PathBuf>) {
+        use MenuAction as A;
+        let picked: Vec<PathBuf> = match target {
+            Some(target) => {
+                if let Some(index) = self.items.iter().position(|p| p == &target) {
+                    if self.selected.contains(&index) {
+                        self.selected_paths().into_iter().collect()
+                    } else {
+                        vec![target]
+                    }
+                } else {
+                    vec![target]
+                }
+            }
+            None => Vec::new(),
+        };
+        match action {
+            A::Open => {
+                for path in &picked {
+                    self.open_path(path);
+                }
+            }
+            A::CreateShortcut => {
+                for path in &picked {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let label = match current_language() {
+                        Language::Vietnamese => format!("Lối tắt - {name}"),
+                        Language::English => format!("Shortcut - {name}"),
+                        _ => format!("快捷方式 - {name}"),
+                    };
+                    let link = free_path(&self.dir, &label);
+                    let _ = std::os::unix::fs::symlink(path, link);
+                }
+                self.refresh();
+            }
+            A::Cut | A::Copy => {
+                if !picked.is_empty() {
+                    self.clipboard = picked;
+                    self.clipboard_cut = action == A::Cut;
+                }
+            }
+            A::Paste => {
+                self.paste();
+            }
+            A::Rename => {
+                if let Some(path) = picked.first().cloned() {
+                    self.begin_rename_path(path);
+                }
+            }
+            A::Trash => {
+                if !picked.is_empty() {
+                    self.trash_paths(&picked);
+                }
+            }
+            A::NewFolder => {
+                let _ = fs::create_dir(free_path(&self.dir, tr("新建文件夹")));
+                self.refresh();
+            }
+            A::NewFile => {
+                let _ = fs::File::create_new(free_path(&self.dir, tr("新建文本文档")));
+                self.refresh();
+            }
+            A::Refresh => self.refresh(),
+        }
+    }
+
+    fn open_path(&self, path: &Path) {
+        let desktop_entry = path.extension().is_some_and(|e| e == "desktop");
+        let mut command = if desktop_entry {
+            let mut command = Command::new("gio");
+            command.arg("launch");
+            command
+        } else {
+            Command::new("xdg-open")
+        };
+        command.arg(path);
+        if let Ok(mut child) = command.spawn() {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+
+    fn trash_paths(&mut self, paths: &[PathBuf]) {
+        let _ = Command::new("gio").arg("trash").args(paths).status();
+        self.refresh();
+    }
+
+    pub fn open_selection(&mut self) {
+        for path in self.selected_paths() {
+            self.open_path(&path);
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = (0..self.items.len()).collect();
+        self.paint();
+    }
+
+    pub fn copy_selection(&mut self, cut: bool) -> bool {
+        let picked: Vec<PathBuf> = self.selected_paths().into_iter().collect();
+        if picked.is_empty() {
+            return false;
+        }
+        self.clipboard = picked;
+        self.clipboard_cut = cut;
+        true
+    }
+
+    pub fn paste(&mut self) -> bool {
+        if self.clipboard.is_empty() {
+            return false;
+        }
+        let cut = self.clipboard_cut;
+        let sources = self.clipboard.clone();
+        copy_into_dir(&self.dir, &sources, cut);
+        if cut {
+            self.clipboard.clear();
+        }
+        self.refresh();
+        true
+    }
+
+    pub fn trash_selection(&mut self) -> bool {
+        let picked: Vec<PathBuf> = self.selected_paths().into_iter().collect();
+        if picked.is_empty() {
+            return false;
+        }
+        self.trash_paths(&picked);
+        true
+    }
+
+    pub fn begin_rename(&mut self) -> bool {
+        if self.rename.is_some() {
+            return false;
+        }
+        let Some(path) = self.selected.iter().next().and_then(|&i| self.items.get(i).cloned()) else {
+            return false;
+        };
+        self.begin_rename_path(path);
+        true
+    }
+
+    fn begin_rename_path(&mut self, path: PathBuf) {
+        let text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let cursor = text.len();
+        self.rename = Some(RenameState {
+            path,
+            text,
+            cursor,
+            select_all: true,
+        });
+        self.menu = None;
+        self.menu_hover = None;
+        self.paint();
+    }
+
+    /// Handle a key press while the inline rename editor is open.
+    pub fn rename_key(&mut self, raw: u32, text: Option<char>) -> bool {
+        let Some(rename) = self.rename.as_mut() else {
+            return false;
+        };
+        let mut commit = false;
+        let mut cancel = false;
+        match raw {
+            raw if raw == xkb::KEY_Return || raw == xkb::KEY_KP_Enter => commit = true,
+            raw if raw == xkb::KEY_Escape => {
+                cancel = true;
+            }
+            raw if raw == xkb::KEY_BackSpace => {
+                if rename.select_all {
+                    rename.text.clear();
+                    rename.cursor = 0;
+                    rename.select_all = false;
+                } else if rename.cursor > 0 {
+                    let at = prev_boundary(&rename.text, rename.cursor);
+                    rename.text.remove(at);
+                    rename.cursor = at;
+                }
+            }
+            raw if raw == xkb::KEY_Delete => {
+                if rename.select_all {
+                    rename.text.clear();
+                    rename.cursor = 0;
+                    rename.select_all = false;
+                } else if rename.cursor < rename.text.len() {
+                    rename.text.remove(rename.cursor);
+                }
+            }
+            raw if raw == xkb::KEY_Left => {
+                rename.select_all = false;
+                rename.cursor = prev_boundary(&rename.text, rename.cursor);
+            }
+            raw if raw == xkb::KEY_Right => {
+                rename.select_all = false;
+                rename.cursor = next_boundary(&rename.text, rename.cursor);
+            }
+            raw if raw == xkb::KEY_Home => {
+                rename.select_all = false;
+                rename.cursor = 0;
+            }
+            raw if raw == xkb::KEY_End => {
+                rename.select_all = false;
+                rename.cursor = rename.text.len();
+            }
+            _ => {
+                if let Some(ch) = text.filter(|c| !c.is_control()) {
+                    if rename.select_all {
+                        rename.text.clear();
+                        rename.cursor = 0;
+                        rename.select_all = false;
+                    }
+                    rename.text.insert(rename.cursor, ch);
+                    rename.cursor += ch.len_utf8();
+                }
+            }
+        }
+        if cancel {
+            self.rename = None;
+            self.paint();
+        } else if commit {
+            self.commit_rename();
+        } else {
+            self.paint();
+        }
+        true
+    }
+
+    fn commit_rename(&mut self) {
+        let Some(mut rename) = self.rename.take() else { return };
+        let name = rename.text.clone();
+        let old_name = rename.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let invalid = name.trim().is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\0');
+        let new_path = self.dir.join(&name);
+        if invalid || name == old_name || new_path.symlink_metadata().is_ok() {
+            rename.select_all = false;
+            self.rename = Some(rename);
+            self.paint();
+            return;
+        }
+        if fs::rename(&rename.path, &new_path).is_err() {
+            self.rename = Some(rename);
+            self.paint();
+            return;
+        }
+        if let Some(cell) = self.positions.remove(&old_name) {
+            self.positions.insert(name.clone(), cell);
+        }
+        for path in &mut self.clipboard {
+            if path == &rename.path {
+                *path = new_path.clone();
+            }
+        }
+        self.stamp = None;
+        let (width, height) = self.size;
+        // Layout must see the renamed entry in `positions`; the old key was
+        // moved above.
+        self.sync(width, height);
+        if let Some(index) = self.items.iter().position(|p| p == &new_path) {
+            self.selected = BTreeSet::from([index]);
+        }
+        self.save_positions();
+        self.paint();
+    }
+
+    fn paint(&mut self) {
+        let Some(mut pix) = Pixmap::new(self.size.0.max(1) as u32, self.size.1.max(1) as u32) else {
+            return;
+        };
+        let white = Color::WHITE;
+        let blue = |a| Color::from_rgba8(10, 110, 255, a);
+        for i in 0..self.items.len() {
+            let path = &self.items[i];
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let drag_pos = self
+                .drag
+                .as_ref()
+                .filter(|drag| drag.moved && self.selected.contains(&i))
+                .map(|drag| {
+                    let (ax, ay) = self.cell_xy(drag.index);
+                    let (ix, iy) = self.cell_xy(i);
+                    (ix + drag.pos.0 - ax, iy + drag.pos.1 - ay)
+                });
+            let (x, y) = drag_pos.unwrap_or_else(|| self.cell_xy(i));
+            if !self.selected.contains(&i) && self.hover == Some(i) {
+                paint::fill_rounded_rect(&mut pix, x + 2.0, y + 2.0, CELL.0 - 4.0, CELL.1 - 4.0, 8.0, Color::from_rgba8(255, 255, 255, 40));
+            }
+            if self.selected.contains(&i) {
+                paint::fill_rounded_rect(&mut pix, x + 2.0, y + 2.0, CELL.0 - 4.0, CELL.1 - 4.0, 8.0, blue(90));
+            }
+            let mut label = name.clone();
+            if path.extension().is_some_and(|e| e == "desktop") {
+                let text = fs::read_to_string(path).unwrap_or_default();
+                let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(str::to_string);
+                label = field("Name=").unwrap_or(name);
+                let icon = self.icons.get(field("Icon=").as_deref(), &label, 48, &self.fonts);
+                pix.draw_pixmap(
+                    x as i32 + 24,
+                    y as i32 + 12,
+                    icon.as_ref().as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            } else if let Some(thumb) = self.thumbs.get(path).and_then(|(_, thumb)| thumb.as_ref()) {
+                paint::fill_rounded_rect(&mut pix, x + 16.0, y + 8.0, 64.0, 62.0, 10.0, Color::from_rgba8(255, 255, 255, 235));
+                let (w, h) = (thumb.width() as f32, thumb.height() as f32);
+                pix.draw_pixmap(
+                    (x + 48.0 - w * 0.5).round() as i32,
+                    (y + 39.0 - h * 0.5).round() as i32,
+                    thumb.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            } else {
+                let ext = path.extension().unwrap_or_default().to_ascii_lowercase();
+                let symbol = if path.is_dir() {
+                    Symbol::FolderFill
+                } else {
+                    match ext.to_str().unwrap_or("") {
+                        "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif" | "bmp" => Symbol::Picture,
+                        "mp4" | "mkv" | "webm" => Symbol::Video,
+                        "mp3" | "flac" | "wav" | "ogg" => Symbol::Music,
+                        _ => Symbol::Document,
+                    }
+                };
+                let color = if path.is_dir() {
+                    Color::from_rgba8(240, 180, 50, 255)
+                } else {
+                    white
+                };
+                symbols::draw(&mut pix, symbol, x + 48.0, y + 38.0, 46.0, color, &self.fonts);
+            }
+            if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+                paint::fill_circle(&mut pix, x + 28.0, y + 58.0, 7.0, blue(255));
+            }
+            let label = self.fonts.fit(FontWeight::Medium, &label, 12.0, CELL.0 - 8.0);
+            for (dy, color) in [(1.0, Color::from_rgba8(0, 0, 0, 190)), (0.0, white)] {
+                self.fonts.draw_centered(
+                    &mut pix,
+                    FontWeight::Medium,
+                    &label,
+                    x + 48.0 + dy,
+                    y + 82.0 + dy,
+                    12.0,
+                    color,
+                    TextAlign::Center,
+                );
+            }
+        }
+        if let Some(band) = &self.band {
+            let (x, y) = (band.start.0.min(band.end.0), band.start.1.min(band.end.1));
+            let w = (band.start.0 - band.end.0).abs().max(1.0);
+            let h = (band.start.1 - band.end.1).abs().max(1.0);
+            paint::fill_rounded_rect(&mut pix, x, y, w, h, 2.0, blue(60));
+            for (x1, y1, x2, y2) in [(x, y, x + w, y), (x, y + h, x + w, y + h), (x, y, x, y + h), (x + w, y, x + w, y + h)] {
+                paint::draw_line(&mut pix, x1, y1, x2, y2, blue(180), 1.0);
+            }
+        }
+        if let Some(rename) = &self.rename {
+            if let Some(index) = self.items.iter().position(|p| p == &rename.path) {
+                let (cx, cy) = self.cell_xy(index);
+                let (bx, by, bw, bh) = (cx - 8.0, cy + 64.0, CELL.0 + 16.0, 30.0);
+                paint::fill_rounded_rect(&mut pix, bx, by, bw, bh, 7.0, Color::from_rgba8(252, 252, 252, 255));
+                let accent = blue(255);
+                paint::draw_line(&mut pix, bx + 2.0, by, bx + bw - 2.0, by, accent, 1.5);
+                paint::draw_line(&mut pix, bx + 2.0, by + bh, bx + bw - 2.0, by + bh, accent, 1.5);
+                paint::draw_line(&mut pix, bx, by + 2.0, bx, by + bh - 2.0, accent, 1.5);
+                paint::draw_line(&mut pix, bx + bw, by + 2.0, bx + bw, by + bh - 2.0, accent, 1.5);
+                let ink = Color::from_rgba8(20, 24, 32, 255);
+                let (tx, ty) = (bx + 8.0, by + bh * 0.5);
+                let text_width = self.fonts.measure(FontWeight::Medium, &rename.text, 12.5);
+                if rename.select_all && !rename.text.is_empty() {
+                    paint::fill_rounded_rect(&mut pix, tx - 2.0, ty - 9.0, text_width + 4.0, 18.0, 4.0, blue(70));
+                }
+                self.fonts.draw_centered(&mut pix, FontWeight::Medium, &rename.text, tx, ty, 12.5, ink, TextAlign::Left);
+                if !rename.select_all {
+                    let before = &rename.text[..rename.cursor.min(rename.text.len())];
+                    let caret = self.fonts.measure(FontWeight::Medium, before, 12.5);
+                    paint::draw_line(&mut pix, tx + caret, by + 6.0, tx + caret, by + bh - 6.0, accent, 1.5);
+                }
+            }
+        }
+        if let Some(menu) = &self.menu {
+            let theme = ChromeTheme::for_mode(self.dark);
+            let rows: Vec<ui_menu::Row> = menu
+                .items
+                .iter()
+                .map(|&action| {
+                    let (icon, shortcut) = menu_meta(action);
+                    ui_menu::Row {
+                        label: menu_label(action),
+                        icon,
+                        shortcut,
+                        enabled: action != MenuAction::Paste || !self.clipboard.is_empty(),
+                        checked: false,
+                    }
+                })
+                .collect();
+            ui_menu::draw(&mut pix, menu.panel, &rows, self.menu_hover, &theme, &self.fonts);
+        }
+        self.buffer = crate::shell::buffer_from_pixmap(&pix);
+    }
+}
+
+fn menu_meta(action: MenuAction) -> (Symbol, Option<&'static str>) {
+    use MenuAction as A;
+    match action {
+        A::Open => (Symbol::FolderFill, Some("Enter")),
+        A::CreateShortcut => (Symbol::Pin, None),
+        A::Cut => (Symbol::Scissors, Some("Ctrl+X")),
+        A::Copy => (Symbol::Copy, Some("Ctrl+C")),
+        A::Paste => (Symbol::Paste, Some("Ctrl+V")),
+        A::Rename => (Symbol::Rename, Some("F2")),
+        A::Trash => (Symbol::Delete, Some("Del")),
+        A::NewFolder => (Symbol::Folder, None),
+        A::NewFile => (Symbol::Document, None),
+        A::Refresh => (Symbol::Refresh, Some("F5")),
+    }
+}
+
+fn menu_label(action: MenuAction) -> &'static str {
+    match action {
+        MenuAction::Open => tr("打开"),
+        MenuAction::CreateShortcut => desktop_text("创建快捷方式", "Tạo lối tắt", "Create shortcut"),
+        MenuAction::Cut => tr("剪切"),
+        MenuAction::Copy => tr("复制"),
+        MenuAction::Paste => tr("粘贴"),
+        MenuAction::Rename => tr("重命名"),
+        MenuAction::Trash => desktop_text("移至回收站", "Chuyển vào Thùng rác", "Move to Trash"),
+        MenuAction::NewFolder => tr("新建文件夹"),
+        MenuAction::NewFile => tr("新建文本文档"),
+        MenuAction::Refresh => tr("刷新"),
+    }
+}
+
+/// Desktop-only strings that are not part of the shared core table.
+fn desktop_text(zh: &'static str, vi: &'static str, en: &'static str) -> &'static str {
+    match current_language() {
+        Language::Vietnamese => vi,
+        Language::English => en,
+        _ => zh,
+    }
+}
+
+fn is_image_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
+    )
+}
+
+fn load_thumbnail(path: &Path) -> Option<Pixmap> {
+    let image = image::open(path).ok()?.thumbnail(56, 52).into_rgba8();
+    let (width, height) = image.dimensions();
+    let mut data = image.into_raw();
+    for pixel in data.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(width, height)?)
+}
+
+fn prev_boundary(text: &str, at: usize) -> usize {
+    let mut index = at.min(text.len());
+    while index > 0 {
+        index -= 1;
+        if text.is_char_boundary(index) {
+            return index;
+        }
+    }
+    0
+}
+
+fn next_boundary(text: &str, at: usize) -> usize {
+    let mut index = (at + 1).min(text.len());
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
+fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"))
+        .join("jiuxiao")
+}
+
+fn load_positions() -> HashMap<String, (usize, usize)> {
+    let mut positions = HashMap::new();
+    let Ok(text) = fs::read_to_string(config_dir().join("desktop-positions")) else {
+        return positions;
+    };
+    for line in text.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let (Some(col), Some(row), Some(name)) = (fields.next(), fields.next(), fields.next()) else {
+            continue;
+        };
+        if let (Ok(col), Ok(row)) = (col.parse::<usize>(), row.parse::<usize>()) {
+            if !name.is_empty() {
+                positions.insert(name.to_owned(), (col, row));
+            }
+        }
+    }
+    positions
+}
+
+fn save_positions_file(positions: &HashMap<String, (usize, usize)>) {
+    let dir = config_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let mut names: Vec<&String> = positions.keys().collect();
+    names.sort();
+    let text: String = names
+        .into_iter()
+        .map(|name| format!("{}\t{}\t{}\n", positions[name].0, positions[name].1, name))
+        .collect();
+    let _ = fs::write(dir.join("desktop-positions"), text);
+}
+
+/// A unique path inside `dir`, keeping the extension of files such as
+/// `photo.jpg` (`photo (2).jpg`).
+fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let candidate = dir.join(name);
+    if candidate.symlink_metadata().is_err() {
+        return candidate;
+    }
+    let parsed = Path::new(name);
+    let (stem, extension) = (parsed.file_stem().map(|s| s.to_string_lossy().into_owned()), parsed.extension().map(|e| e.to_string_lossy().into_owned()));
+    let stem = stem.unwrap_or_else(|| name.to_owned());
+    for number in 2usize.. {
+        let next = match &extension {
+            Some(extension) => format!("{stem} ({number}).{extension}"),
+            None => format!("{stem} ({number})"),
+        };
+        let candidate = dir.join(next);
+        if candidate.symlink_metadata().is_err() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(source)?;
+    if meta.file_type().is_symlink() {
+        let link = fs::read_link(source)?;
+        std::os::unix::fs::symlink(link, target)?;
+    } else if meta.is_dir() {
+        fs::create_dir(target)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    } else {
+        fs::copy(source, target)?;
+    }
+    Ok(())
+}
+
+fn remove_path(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+fn move_path(source: &Path, target: &Path) -> io::Result<()> {
+    match fs::rename(source, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            copy_tree(source, target)?;
+            remove_path(source)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Copy or move `sources` into `dir`, skipping entries that are already there
+/// for a move and refusing to put a folder inside itself or its descendants.
+pub fn copy_into_dir(dir: &Path, sources: &[PathBuf], cut: bool) -> Vec<PathBuf> {
+    let mut copied = Vec::new();
+    for source in sources {
+        if source.symlink_metadata().is_err() {
+            continue;
+        }
+        if cut && source.parent() == Some(dir) {
+            continue;
+        }
+        if dir.starts_with(source) {
+            continue;
+        }
+        let Some(name) = source.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let target = free_path(dir, &name);
+        let result = if cut {
+            move_path(source, &target)
+        } else {
+            copy_tree(source, &target)
+        };
+        if result.is_ok() {
+            copied.push(target);
+        }
+    }
+    copied
+}
+
+/// URI-list payload for `text/uri-list` drag-and-drop.
+pub fn uri_list(paths: &[PathBuf]) -> String {
+    paths.iter().map(|path| format!("{}\r\n", file_uri(path))).collect()
+}
+
+fn file_uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+fn percent_decode(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                decoded.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    decoded
+}
+
+/// Parse the file URIs an external drag producer wrote to `text/uri-list`.
+pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line == "cut" {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("file://") else {
+            continue;
+        };
+        let Some(slash) = rest.find('/') else {
+            continue;
+        };
+        let path = &rest[slash..];
+        paths.push(PathBuf::from(OsString::from_vec(percent_decode(path))));
+    }
+    paths
+}
+
+/// The File Manager writes the paths of its outgoing drag here because a
+/// cancelled Wayland data source can no longer be asked for data once the
+/// pointer is released over the compositor's own desktop.
+fn client_drag_file() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("jiuxiao-file-drag")
+}
+
+/// Read and remove the File Manager's drag manifest, if present.
+pub fn take_client_drag() -> Vec<PathBuf> {
+    let file = client_drag_file();
+    let text = fs::read_to_string(&file).ok();
+    let _ = fs::remove_file(&file);
+    text.map(|text| parse_uri_list(&text)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jx-desktop-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unique_paths_keep_extensions() {
+        let dir = temp_dir("unique");
+        fs::write(dir.join("photo.jpg"), b"a").unwrap();
+        fs::create_dir(dir.join("Photos")).unwrap();
+        assert_eq!(free_path(&dir, "photo.jpg"), dir.join("photo (2).jpg"));
+        assert_eq!(free_path(&dir, "Photos"), dir.join("Photos (2)"));
+        assert_eq!(free_path(&dir, "new.txt"), dir.join("new.txt"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn copy_and_move_into_desktop() {
+        let source = temp_dir("source");
+        let target = temp_dir("target");
+        fs::create_dir(source.join("album")).unwrap();
+        fs::write(source.join("album/a.txt"), b"hello").unwrap();
+        let copied = copy_into_dir(&target, &[source.join("album")], false);
+        assert_eq!(copied, vec![target.join("album")]);
+        assert_eq!(fs::read(target.join("album/a.txt")).unwrap(), b"hello");
+        let moved = copy_into_dir(&target, &[source.join("album")], true);
+        assert_eq!(moved, vec![target.join("album (2)")]);
+        assert!(!source.join("album").exists());
+        assert_eq!(fs::read(target.join("album (2)/a.txt")).unwrap(), b"hello");
+        let _ = fs::remove_dir_all(source);
+        let _ = fs::remove_dir_all(target);
+    }
+
+    #[test]
+    fn uri_list_round_trips() {
+        let path = PathBuf::from("/home/arch/Desktop/ảnh chụp màn hình 1.png");
+        let uri = file_uri(&path);
+        assert_eq!(uri, "file:///home/arch/Desktop/%E1%BA%A3nh%20ch%E1%BB%A5p%20m%C3%A0n%20h%C3%ACnh%201.png");
+        assert_eq!(parse_uri_list(&uri_list(&[path.clone()])), vec![path]);
+    }
+
+    #[test]
+    fn icons_can_change_cells_without_colliding() {
+        let config = temp_dir("config");
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", &config);
+        let mut desktop = Desktop::new();
+        desktop.size = (1280, 720);
+        desktop.items = vec![PathBuf::from("/a.png"), PathBuf::from("/b.png")];
+        desktop.layout();
+        let first = desktop.cells[0];
+        let second = desktop.cells[1];
+        assert_ne!(first, second);
+        desktop.reposition_icon(0, (8.0 + second.0 as f32 * CELL.0 + 10.0, 8.0 + second.1 as f32 * CELL.1 + 10.0));
+        assert_eq!(desktop.cells[0], second);
+        assert_eq!(desktop.cells[1], first);
+        match previous {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        let _ = fs::remove_dir_all(config);
+    }
+}

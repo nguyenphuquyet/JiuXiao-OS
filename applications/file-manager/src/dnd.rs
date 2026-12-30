@@ -30,6 +30,15 @@ use crate::{
 };
 
 const URI_LIST: &str = "text/uri-list";
+
+/// Where an outgoing drag publishes its file URIs for the compositor's
+/// desktop drop handling. Both processes see the same runtime directory.
+fn drag_manifest_path() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("jiuxiao-file-drag")
+}
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const PLAIN_TEXT: &str = "text/plain;charset=utf-8";
 /// Marks a clipboard offer as our own, so it is not read back.
@@ -109,6 +118,14 @@ impl State {
         let Some(paths) = self.app.drag_sources() else {
             return;
         };
+        // Publish the paths for the compositor's desktop drop target: once
+        // the drag leaves our window the Wayland source is cancelled, so the
+        // compositor cannot read it back when the pointer lands on ~/Desktop.
+        let payload: String = paths.iter().map(|path| format!("{}\r\n", file_uri(path))).collect();
+        if let Some(parent) = drag_manifest_path().parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(drag_manifest_path(), payload);
         let source = manager.create_data_source(qh, SourceData { paths, cut: false });
         source.offer(URI_LIST.into());
         source.offer(PLAIN_TEXT.into());
@@ -129,6 +146,7 @@ impl State {
             if let Some(icon) = drag.icon {
                 icon.destroy();
             }
+            let _ = std::fs::remove_file(drag_manifest_path());
         }
     }
 
@@ -287,7 +305,10 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
                     drag.over_self = own_surface;
                 }
                 if let Some(offer) = id {
-                    let usable = own_surface && offers(&offer, URI_LIST);
+                    // Accept file offers from other clients too (for example a
+                    // desktop icon dragged in from the compositor), not only
+                    // drags started by this File Manager window.
+                    let usable = offers(&offer, URI_LIST);
                     offer.accept(serial, usable.then(|| URI_LIST.to_string()));
                     if usable && offer.version() >= 3 {
                         use wl_data_device_manager::DndAction;
@@ -422,6 +443,10 @@ impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
             wl_data_source::Event::Cancelled if dragging => {
                 state.app.end_drag();
                 state.end_file_drag();
+                // A drop onto the compositor desktop cancels the Wayland
+                // source; files may have moved, so refresh the open folder.
+                state.app.reload_active();
+                state.app.refresh_chrome();
                 state.needs_redraw = true;
             }
             // Another application took the clipboard over.

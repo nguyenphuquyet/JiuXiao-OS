@@ -999,7 +999,7 @@ fn battery_present() -> bool {
     })
 }
 
-fn buffer_from_pixmap(pixmap: &Pixmap) -> Option<MemoryRenderBuffer> {
+pub(crate) fn buffer_from_pixmap(pixmap: &Pixmap) -> Option<MemoryRenderBuffer> {
     let width = pixmap.width() as i32;
     let height = pixmap.height() as i32;
     if width <= 0 || height <= 0 {

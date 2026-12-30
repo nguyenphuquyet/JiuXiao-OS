@@ -848,6 +848,7 @@ dependencies = [
  "anyhow",
  "bitflags 2.13.2",
  "chrono",
+ "image",
  "jiuxiao-core",
  "jiuxiao-runtime",
  "jiuxiao-ui",

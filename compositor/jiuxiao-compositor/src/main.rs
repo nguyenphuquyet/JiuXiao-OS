@@ -7,6 +7,7 @@
 mod backend;
 mod background;
 mod decorations;
+mod desktop;
 mod effects;
 mod grabs;
 mod handlers;

@@ -56,6 +56,8 @@ smithay::backend::renderer::element::render_elements! {
 /// Update shell state, window decorations and UI buffers before building a
 /// frame. `size` is the physical output size.
 pub fn prepare_frame(state: &mut JiuXiaoState, size: Size<i32, Physical>) {
+    state.desktop.set_dark(state.shell.snapshot.dark);
+    state.desktop.flush();
     state.sync_shell_windows();
     state.tick_window_preview();
     state.shell.refresh_clock();
@@ -211,6 +213,11 @@ pub fn build_scene(
         .map(JiuXiaoRenderElement::Layer),
     );
 
+    if let Some(buffer) = &state.desktop.buffer {
+        background_elements.push(JiuXiaoRenderElement::Memory(
+            MemoryRenderBufferRenderElement::from_buffer(renderer, (0.0, 0.0), buffer, None, None, None, Kind::Unspecified)?,
+        ));
+    }
     if let Some(buffers) = &state.shell.buffers {
         background_elements.push(JiuXiaoRenderElement::Memory(
             MemoryRenderBufferRenderElement::from_buffer(

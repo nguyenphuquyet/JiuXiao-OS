@@ -103,6 +103,7 @@ pub fn init(
 /// Clock, configuration, IME and transient-preview work used by both backends.
 pub fn periodic_tick(data: &mut CalloopData) {
     let mut changed = data.state.shell.refresh_clock();
+    changed |= data.state.poll_desktop_drops();
     changed |= data.state.shell.reload_config_if_changed();
     changed |= data.state.reload_ime_config(false);
     if data.state.window_preview.hide_at.is_some() {

@@ -196,6 +196,7 @@ pub struct JiuXiaoState {
     /// True between a pointer press on shell chrome and its release. Both
     /// events are withheld from clients.
     pub shell_pointer_capture: bool,
+    pub desktop: crate::desktop::Desktop,
     /// A taskbar app button held down with the left button.
     pub taskbar_drag: Option<crate::taskbar_drag::TaskbarDrag>,
     /// Pointer cursor shape requested by edge hit-testing. The nested winit
@@ -205,6 +206,13 @@ pub struct JiuXiaoState {
     pub cursor_icon: ::winit::window::CursorIcon,
     /// Surface a client wants drawn under the pointer while it drags.
     pub dnd_icon: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    /// Press serial of the last left click on the desktop, used when its icon
+    /// drag turns into a Wayland drag-and-drop session.
+    pub desktop_press_serial: Option<Serial>,
+    /// Files offered by a compositor-started desktop drag.
+    pub desktop_drag_paths: Option<Vec<std::path::PathBuf>>,
+    /// Background work that copies File Manager drops onto the desktop.
+    pub desktop_drops: Vec<std::sync::mpsc::Receiver<()>>,
     /// Cached server-side titlebars, keyed by the client's `wl_surface`.
     pub decorations: HashMap<WlSurface, SystemDecoration>,
     /// Fonts used to rasterize system titlebars.
@@ -327,9 +335,13 @@ impl JiuXiaoState {
             next_cascade: 0,
             children: Vec::new(),
             shell_pointer_capture: false,
+            desktop: crate::desktop::Desktop::new(),
             taskbar_drag: None,
             cursor_icon: ::winit::window::CursorIcon::Default,
             dnd_icon: None,
+            desktop_press_serial: None,
+            desktop_drag_paths: None,
+            desktop_drops: Vec::new(),
             decorations: HashMap::new(),
             decoration_fonts: jiuxiao_ui::typography::Fonts::new(),
             ssd_surfaces: HashSet::new(),
@@ -574,7 +586,32 @@ impl JiuXiaoState {
     }
 
     /// Focus a mapped window, updating xdg activation state and keyboard focus.
+    /// Collect finished desktop drops and rescan the desktop when one arrived.
+    pub fn poll_desktop_drops(&mut self) -> bool {
+        if self.desktop_drops.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut keep = Vec::new();
+        for receiver in self.desktop_drops.drain(..) {
+            match receiver.try_recv() {
+                Ok(()) => changed = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => keep.push(receiver),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => changed = true,
+            }
+        }
+        self.desktop_drops = keep;
+        if changed {
+            self.desktop.refresh();
+            self.shell.invalidate();
+        }
+        changed
+    }
+
     pub fn focus_window(&mut self, window: Option<Window>, serial: Serial, raise: bool) {
+        if window.is_some() {
+            self.desktop.blur();
+        }
         if let Some(window) = &window {
             if raise {
                 self.space.raise_element(window, true);
@@ -1845,7 +1882,7 @@ impl JiuXiaoState {
             Some(jiuxiao_ui::ShellAction::OpenTrayProfile) => jiuxiao_ui::TrayHover::Avatar,
             _ => jiuxiao_ui::TrayHover::None,
         };
-        if self.shell.snapshot.flyout.is_some() && self.shell.snapshot.flyout_hover != action {
+        if (self.shell.snapshot.flyout.is_some() || self.shell.snapshot.quick.open) && self.shell.snapshot.flyout_hover != action {
             self.shell.snapshot.flyout_hover = action.clone();
             self.shell.invalidate();
         }

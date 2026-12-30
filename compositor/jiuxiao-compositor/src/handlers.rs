@@ -205,11 +205,64 @@ impl ClientDndGrabHandler for JiuXiaoState {
         self.dnd_icon = icon;
     }
 
-    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+    fn dropped(&mut self, target: Option<WlSurface>, _validated: bool, seat: Seat<Self>) {
         self.dnd_icon = None;
+        if target.is_some() {
+            return;
+        }
+        let Some(pointer) = seat.get_pointer() else {
+            return;
+        };
+        let pos = pointer.current_location();
+        if self.lock.is_some()
+            || self.fullscreen.is_some()
+            || self.task_view_open
+            || self.shell.covers(pos.x, pos.y)
+            || self.surface_under(pos).is_some()
+        {
+            return;
+        }
+        // The File Manager publishes its outgoing drag paths next to the
+        // Wayland socket; a cancel on leaving its window makes the data source
+        // unusable, so this is how a drop onto the compositor desktop is read.
+        let paths = crate::desktop::take_client_drag();
+        if paths.is_empty() {
+            return;
+        }
+        let dir = self.desktop.dir().to_path_buf();
+        let copy = seat.get_keyboard().is_some_and(|keyboard| keyboard.modifier_state().ctrl);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.desktop_drops.push(receiver);
+        std::thread::spawn(move || {
+            crate::desktop::copy_into_dir(&dir, &paths, !copy);
+            let _ = sender.send(());
+        });
     }
 }
-impl ServerDndGrabHandler for JiuXiaoState {}
+impl ServerDndGrabHandler for JiuXiaoState {
+    fn send(&mut self, mime_type: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>) {
+        if mime_type != "text/uri-list" {
+            return;
+        }
+        let Some(paths) = self.desktop_drag_paths.clone() else {
+            return;
+        };
+        let payload = crate::desktop::uri_list(&paths);
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let mut file = std::fs::File::from(fd);
+            let _ = file.write_all(payload.as_bytes());
+        });
+    }
+
+    fn cancelled(&mut self, _seat: Seat<Self>) {
+        self.desktop_drag_paths = None;
+    }
+
+    fn finished(&mut self, _seat: Seat<Self>) {
+        self.desktop_drag_paths = None;
+    }
+}
 delegate_data_device!(JiuXiaoState);
 
 // ---------------------------------------------------------------------------

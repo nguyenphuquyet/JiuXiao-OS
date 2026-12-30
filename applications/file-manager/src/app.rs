@@ -215,6 +215,8 @@ pub struct Drag {
 pub struct FileManagerApp {
     pub transfer: Option<Transfer>,
     pub drag: Option<Drag>,
+    /// Rubber-band selection: start, pointer, selection kept with Ctrl.
+    pub band: Option<((f32, f32), (f32, f32), BTreeSet<PathBuf>)>,
     mounts: Vec<PathBuf>,
     pub home: PathBuf,
     pub tabs: Vec<Tab>,
@@ -262,6 +264,7 @@ impl FileManagerApp {
         let mut app = Self {
             transfer: None,
             drag: None,
+            band: None,
             mounts: drives().into_iter().map(|drive| drive.mount_point).collect(),
             home,
             tabs: vec![Tab::new(Location::Home)],
@@ -1485,6 +1488,27 @@ impl FileManagerApp {
         });
     }
 
+    /// Select every entry the rubber band touches. Returns true while one is active.
+    pub fn band_motion(&mut self, x: f32, y: f32, hits: &[UiHit]) -> bool {
+        let Some((start, end, base)) = &mut self.band else {
+            return false;
+        };
+        *end = (x, y);
+        let (start, mut picked) = (*start, base.clone());
+        let entries = self.visible_entries();
+        for hit in hits {
+            if let UiAction::Entry { index, .. } = &hit.action {
+                let r = hit.rect;
+                if r.x < start.0.max(x) && r.right() > start.0.min(x) && r.y < start.1.max(y) && r.bottom() > start.1.min(y) {
+                    picked.extend(entries.get(*index).map(|e| e.path.clone()));
+                }
+            }
+        }
+        self.active_tab_mut().selected = picked;
+        self.refresh_chrome();
+        true
+    }
+
     pub fn drag_motion(&mut self, x: f32, y: f32) -> bool {
         let count = self.active_tab().selected.len();
         if count == 0 {
@@ -1515,6 +1539,7 @@ impl FileManagerApp {
     }
 
     pub fn release(&mut self, x: f32, y: f32, ui_hits: &[UiHit], modifiers: Modifiers) {
+        self.band = None;
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -1871,7 +1896,10 @@ impl FileManagerApp {
         }
         match hit {
             Some(UiAction::Background) => {
-                self.clear_selection();
+                if !modifiers.ctrl {
+                    self.clear_selection();
+                }
+                self.band = Some(((x, y), (x, y), self.active_tab().selected.clone()));
             }
             Some(UiAction::Sidebar(location))
             | Some(UiAction::Storage(location)) => {

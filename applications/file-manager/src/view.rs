@@ -42,8 +42,6 @@ const LIST_ICON_INSET: f32 = 22.0;
 const LIST_NAME_INSET: f32 = 62.0;
 const GRID_CELL_HEIGHT: f32 = 94.0;
 const PREVIEW_WIDTH: f32 = 260.0;
-const MENU_WIDTH: f32 = 224.0;
-const MENU_ITEM_HEIGHT: f32 = 30.0;
 
 pub struct ViewCache {
     preview: Option<PreviewLoaded>,
@@ -216,6 +214,10 @@ pub fn render_content(
         None => base_main,
     };
 
+    // Breathing room above the listing. It spans the full width so the header
+    // line and the scrollbar reach the window edge.
+    let main = RectF::new(main.x, main.y + 10.0, main.width, (main.height - 10.0).max(0.0));
+
     let visible = app.visible_entries();
     let query = app.search_query.trim().to_string();
     let location = app.active_tab().location.clone();
@@ -318,6 +320,18 @@ pub fn render_content(
         );
     }
 
+    if let Some((a, b, _)) = &app.band {
+        let (x, y) = (a.0.min(b.0).max(main.x), a.1.min(b.1).max(main.y));
+        let w = a.0.max(b.0).min(main.right()) - x;
+        let h = a.1.max(b.1).min(main.bottom()) - y;
+        if w > 1.0 && h > 1.0 {
+            let tint = Color::from_rgba8(10, 110, 255, 40);
+            paint::fill_rounded_rect(&mut frame.pixmap, x, y, w, h, 2.0, tint);
+            for (x1, y1, x2, y2) in [(x, y, x + w, y), (x, y + h, x + w, y + h), (x, y, x, y + h), (x + w, y, x + w, y + h)] {
+                paint::draw_line(&mut frame.pixmap, x1, y1, x2, y2, Color::from_rgba8(10, 110, 255, 180), 1.0);
+            }
+        }
+    }
     if let Some(transfer) = &app.transfer {
         draw_progress(&mut frame.pixmap, transfer, &theme, fonts);
     }
@@ -1321,7 +1335,8 @@ fn draw_directory(
         return main;
     }
     let top = if query.is_empty() {
-        main.y
+        // The list header sits right under the toolbar, so drop the 10px gap.
+        if matches!(app.view_mode, ViewMode::List) { main.y - 10.0 } else { main.y }
     } else {
         fonts.draw_centered(
             pixmap,
@@ -1910,7 +1925,7 @@ fn draw_scrollbar(pixmap: &mut Pixmap, area: RectF, scroll: f32, max_scroll: f32
     }
     // Keep the thumb clear of both the rounded window contour and the bottom
     // edge; a bar flush against the 1 px border reads as a bulge in the frame.
-    let track_x = area.right() - 13.0;
+    let track_x = area.right() - 7.0;
     let track_top = area.y + 2.0;
     let track_height = (area.height - 10.0).max(0.0);
     if track_height <= 1.0 {
@@ -2384,87 +2399,26 @@ fn draw_menu(
     fonts: &Fonts,
     hits: &mut Vec<UiHit>,
 ) {
-    let width = MENU_WIDTH;
-    let height = 12.0 + menu.items.len() as f32 * MENU_ITEM_HEIGHT;
-    let window_w = pixmap.width() as f32;
-    let window_h = pixmap.height() as f32;
-    let x = menu.x.min((window_w - width - 8.0).max(8.0)).max(8.0);
-    let y = if menu.y + 8.0 + height <= window_h - 8.0 {
-        menu.y + 8.0
-    } else {
-        (menu.y - height - 8.0).max(8.0)
-    };
-    paint::fill_rounded_rect(pixmap, x, y, width, height, 12.0, theme.header);
-    paint::stroke_rounded_rect(
-        pixmap,
-        x + 0.5,
-        y + 0.5,
-        width - 1.0,
-        height - 1.0,
-        12.0,
-        theme.field_border,
-        1.0,
-    );
-    for (index, item) in menu.items.iter().enumerate() {
-        let rect = RectF::new(x + 4.0, y + 6.0 + index as f32 * MENU_ITEM_HEIGHT, width - 8.0, MENU_ITEM_HEIGHT);
-        let hovered = item.enabled
-            && hover_is(app, &UiAction::MenuItem(index));
-        if hovered {
-            paint::fill_rounded_rect(
-                pixmap,
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                8.0,
-                theme.hover,
-            );
-        }
-        let color = if item.enabled {
-            theme.text
-        } else {
-            theme.text_disabled
-        };
-        let (icon, tint) = if item.checked {
-            (Symbol::Check, theme.accent)
-        } else {
-            (menu_icon(item.action), color)
-        };
-        symbols::draw(pixmap, icon, rect.x + 16.0, rect.y + rect.height * 0.5, 14.0, tint, fonts);
-        let label = fonts.fit(
-            FontWeight::Regular,
-            &item.label,
-            13.0,
-            (rect.width - 94.0).max(40.0),
-        );
-        fonts.draw_centered(
-            pixmap,
-            FontWeight::Regular,
-            &label,
-            rect.x + 34.0,
-            rect.y + rect.height * 0.5,
-            13.0,
-            color,
-            TextAlign::Left,
-        );
-        if let Some(shortcut) = item.shortcut {
-            fonts.draw_centered(
-                pixmap,
-                FontWeight::Regular,
-                shortcut,
-                rect.right() - 10.0,
-                rect.y + rect.height * 0.5,
-                11.0,
-                theme.text_disabled,
-                TextAlign::Right,
-            );
-        }
-        hits.push(UiHit {
-            rect,
-            action: UiAction::MenuItem(index),
-        });
-    }
+    use jiuxiao_ui::controls::menu as ui_menu;
     let _ = menu.kind;
+    let screen = (pixmap.width() as f32, pixmap.height() as f32);
+    let panel = ui_menu::place(menu.x, menu.y, menu.items.len(), screen);
+    let rows: Vec<ui_menu::Row> = menu
+        .items
+        .iter()
+        .map(|item| ui_menu::Row {
+            label: &item.label,
+            icon: menu_icon(item.action),
+            shortcut: item.shortcut,
+            enabled: item.enabled,
+            checked: item.checked,
+        })
+        .collect();
+    let hover = (0..rows.len()).find(|&i| hover_is(app, &UiAction::MenuItem(i)));
+    ui_menu::draw(pixmap, panel, &rows, hover, theme, fonts);
+    for index in 0..rows.len() {
+        hits.push(UiHit { rect: ui_menu::row_rect(panel, index), action: UiAction::MenuItem(index) });
+    }
 }
 
 fn draw_prompt(

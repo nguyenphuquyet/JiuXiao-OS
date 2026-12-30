@@ -14,7 +14,9 @@ use smithay::{
         },
     },
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
+    reexports::wayland_server::protocol::wl_data_device_manager::DndAction,
     utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
+    wayland::selection::data_device::{start_dnd, SourceMetadata},
 };
 use std::time::{Duration, Instant};
 
@@ -321,6 +323,12 @@ impl JiuXiaoState {
                             self.focus_window(Some(window), serial, true);
                         } else {
                             self.focus_window(None, serial, false);
+                            let ctrl =
+                                self.seat.get_keyboard().is_some_and(|k| k.modifier_state().ctrl);
+                            self.desktop_press_serial = Some(serial);
+                            self.sync_desktop();
+                            self.desktop.press(pos.x as f32, pos.y as f32, false, ctrl);
+                            self.shell.invalidate();
                         }
                     } else if let Some(window) = self
                         .space
@@ -328,6 +336,22 @@ impl JiuXiaoState {
                         .map(|(window, _)| window.clone())
                     {
                         self.focus_window(Some(window), serial, true);
+                    } else if button == BTN_RIGHT
+                        && self.fullscreen.is_none()
+                        && !self.task_view_open
+                        && self.surface_under(pos).is_none()
+                    {
+                        let ctrl = self.seat.get_keyboard().is_some_and(|k| k.modifier_state().ctrl);
+                        self.sync_desktop();
+                        self.desktop.press(pos.x as f32, pos.y as f32, true, ctrl);
+                        self.shell.invalidate();
+                    }
+                }
+
+                if button_state == ButtonState::Released {
+                    let external = self.surface_under(pos).is_some();
+                    if self.desktop.release(external) {
+                        self.shell.invalidate();
                     }
                 }
 
@@ -440,7 +464,51 @@ impl JiuXiaoState {
 
     /// Move the pointer to an absolute logical position and run the hover,
     /// drag and cursor updates shared by absolute and relative devices.
+    fn sync_desktop(&mut self) {
+        if let Some((w, h)) = self.shell.buffers.as_ref().map(|b| (b.width, b.taskbar_y)) {
+            if self.desktop.sync(w, h) {
+                self.shell.invalidate();
+            }
+        }
+    }
+
+    /// Start a compositor-owned drag so a desktop icon (or selection) can be
+    /// dropped onto a client window such as the File Manager.
+    fn start_desktop_dnd(&mut self, paths: Vec<std::path::PathBuf>, start: (f32, f32), serial: Serial) {
+        self.desktop_drag_paths = Some(paths);
+        let display_handle = self.display_handle.clone();
+        let seat = self.seat.clone();
+        let start_data = PointerGrabStartData {
+            focus: None,
+            button: BTN_LEFT,
+            location: Point::from((start.0 as f64, start.1 as f64)),
+        };
+        start_dnd(
+            &display_handle,
+            &seat,
+            self,
+            serial,
+            Some(start_data),
+            None,
+            SourceMetadata {
+                mime_types: vec!["text/uri-list".to_string()],
+                dnd_action: DndAction::Copy,
+            },
+        );
+    }
+
     fn pointer_motion_to(&mut self, pos: Point<f64, Logical>, time: u32) {
+        if self.lock.is_none() {
+            self.sync_desktop();
+            if self.desktop.motion(pos.x as f32, pos.y as f32) {
+                self.shell.invalidate();
+            }
+            if let Some((paths, start)) = self.desktop.take_dnd_request() {
+                if let Some(serial) = self.desktop_press_serial {
+                    self.start_desktop_dnd(paths, start, serial);
+                }
+            }
+        }
         if self.lock.is_some() {
             // Move the cursor without giving any client pointer focus.
             if let Some(pointer) = self.seat.get_pointer() {
@@ -662,6 +730,60 @@ impl JiuXiaoState {
                         state.shell.close_overlays();
                     }
                     return FilterResult::Intercept(());
+                }
+
+                // The desktop's inline rename editor owns all keys while it is
+                // open; otherwise F2/Delete and Ctrl+C/X/V act on its selection.
+                if state.desktop.is_renaming() {
+                    if pressed {
+                        let text = keysym
+                            .key_char()
+                            .filter(|_| !modifiers.ctrl && !modifiers.alt && !modifiers.logo);
+                        state.desktop.rename_key(keysym.raw(), text);
+                    }
+                    return FilterResult::Intercept(());
+                }
+                if state.desktop.is_active() && pressed {
+                    let ctrl = modifiers.ctrl;
+                    let handled = match keysym.raw() {
+                        xkb::KEY_F2 => {
+                            state.desktop.begin_rename();
+                            true
+                        }
+                        xkb::KEY_Delete => {
+                            state.desktop.trash_selection();
+                            true
+                        }
+                        xkb::KEY_Escape => state.desktop.close_menu(),
+                        xkb::KEY_Return => {
+                            state.desktop.open_selection();
+                            true
+                        }
+                        xkb::KEY_F5 => {
+                            state.desktop.refresh();
+                            true
+                        }
+                        raw if ctrl && (raw == xkb::KEY_a || raw == xkb::KEY_A) => {
+                            state.desktop.select_all();
+                            true
+                        }
+                        raw if ctrl && (raw == xkb::KEY_c || raw == xkb::KEY_C) => {
+                            state.desktop.copy_selection(false);
+                            true
+                        }
+                        raw if ctrl && (raw == xkb::KEY_x || raw == xkb::KEY_X) => {
+                            state.desktop.copy_selection(true);
+                            true
+                        }
+                        raw if ctrl && (raw == xkb::KEY_v || raw == xkb::KEY_V) => {
+                            state.desktop.paste();
+                            true
+                        }
+                        _ => false,
+                    };
+                    if handled {
+                        return FilterResult::Intercept(());
+                    }
                 }
 
                 // Compositor shortcuts. These are intercepted before clients

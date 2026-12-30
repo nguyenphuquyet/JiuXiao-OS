@@ -395,7 +395,7 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
     let [r, g, b] = s.accent;
     let mut c = Canvas {
         pixmap: Pixmap::new(width.max(1) as u32, height.max(1) as u32)?,
-        hits: Vec::new(), fonts, hover: None,
+        hits: Vec::new(), fonts, hover: s.flyout_hover.as_ref(),
         ink: colors.text, muted: colors.text_muted, accent: rgba([r, g, b], 255),
         hover_fill: rgba([128, 128, 128], 40), dark: s.dark,
     };
@@ -487,6 +487,16 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
             c.hit(x + 12.0, y + 68.0, w - 24.0, 36.0, ShellAction::OpenSettings);
             settings_row(&mut c, tr("WLAN设置"));
         }
+    }
+    // Highlight the tile or row under the pointer (sliders excluded).
+    let hovered = s.flyout_hover.as_ref().filter(|a| {
+        !matches!(a, ShellAction::CloseOverlay | ShellAction::Consume | ShellAction::OpenSettings
+            | ShellAction::SetVolume(_) | ShellAction::SetBrightness(_))
+            || (s.cc_page != CcPage::Main && **a == ShellAction::OpenSettings)
+    });
+    if let Some(hit) = hovered.and_then(|a| c.hits.iter().rev().find(|h| h.action == *a)) {
+        let (hx, hy, hw, hh) = (hit.x as f32, hit.y as f32, hit.width as f32, hit.height as f32);
+        paint::fill_rounded_rect(&mut c.pixmap, hx, hy, hw, hh, 16.0, c.hover_fill);
     }
     Some(OverlayFrame { pixmap: c.pixmap, hits: c.hits, kind: OverlayKind::QuickSettings, panel: None, preview_thumbs: Vec::new() })
 }

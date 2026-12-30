@@ -735,6 +735,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
             } => {
                 state.pointer_pos = (surface_x as f32, surface_y as f32);
                 state.update_hover();
+                if state.app.band_motion(surface_x as f32, surface_y as f32, &state.ui_hits) {
+                    state.needs_redraw = true;
+                }
                 if state.app.drag_motion(surface_x as f32, surface_y as f32) {
                     state.needs_redraw = true;
                     state.start_file_drag(qh);
