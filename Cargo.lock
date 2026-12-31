@@ -1192,6 +1192,7 @@ name = "jiuxiao-viewer"
 version = "0.1.0"
 dependencies = [
  "image",
+ "jiuxiao-core",
  "jiuxiao-ui",
  "libc",
  "tempfile",

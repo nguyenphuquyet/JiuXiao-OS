@@ -36,7 +36,7 @@ validpgpkeys=()
 
 build() {
     cd "$srcdir/jiuxiao-os-$pkgver"
-    cargo build --release --locked -p jiuxiao-compositor -p jiuxiao-cli -p jiuxiao-settings -p jiuxiao-file-manager -p jiuxiao-file-portal -p jiuxiao-terminal
+    cargo build --release --locked -p jiuxiao-compositor -p jiuxiao-cli -p jiuxiao-settings -p jiuxiao-file-manager -p jiuxiao-file-portal -p jiuxiao-terminal -p jiuxiao-viewer
 }
 
 package() {
@@ -58,6 +58,12 @@ package() {
 
     install -Dm755 target/release/jiuxiao-terminal "$pkgdir/usr/bin/jiuxiao-terminal"
     install -Dm644 applications/terminal/org.jiuxiao.terminal.desktop "$pkgdir/usr/share/applications/org.jiuxiao.terminal.desktop"
+    install -Dm755 target/release/jiuxiao-viewer "$pkgdir/usr/bin/jiuxiao-viewer"
+    install -Dm644 applications/viewer/org.jiuxiao.viewer.desktop "$pkgdir/usr/share/applications/org.jiuxiao.viewer.desktop"
+    install -Dm755 target/release/jiuxiao-gallery "$pkgdir/usr/bin/jiuxiao-gallery"
+    install -Dm644 applications/viewer/org.jiuxiao.gallery.desktop "$pkgdir/usr/share/applications/org.jiuxiao.gallery.desktop"
+    install -Dm755 target/release/jiuxiao-music "$pkgdir/usr/bin/jiuxiao-music"
+    install -Dm644 applications/viewer/org.jiuxiao.music.desktop "$pkgdir/usr/share/applications/org.jiuxiao.music.desktop"
     install -Dm644 packaging/arch/jiuxiao.desktop \
         "$pkgdir/usr/share/wayland-sessions/jiuxiao.desktop"
     install -Dm644 packaging/arch/jiuxiao-compositor.service \

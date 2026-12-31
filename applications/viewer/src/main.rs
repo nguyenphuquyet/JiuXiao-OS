@@ -7,6 +7,8 @@ use std::{io::Write, os::fd::AsFd};
 use wayland_client::{delegate_noop, protocol::*, Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+use wayland_protocols::xdg::decoration::zv1::client::{zxdg_decoration_manager_v1::ZxdgDecorationManagerV1 as Decorations, zxdg_toplevel_decoration_v1 as decoration};
+
 struct App {
     content: Option<content::Content>,
     media: Option<media::Media>,
@@ -16,6 +18,7 @@ struct App {
     surface: Option<wl_surface::WlSurface>,
     shell: Option<xdg_wm_base::XdgWmBase>,
     dirty: bool,
+    decorations: Option<Decorations>,
     running: bool,
 }
 
@@ -49,6 +52,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for App {
             "wl_shm" => app.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => app.shell = Some(registry.bind(name, 1, qh, ())),
             "wl_seat" => drop(registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(5), qh, ())),
+            "zxdg_decoration_manager_v1" => app.decorations = Some(registry.bind(name, 1, qh, ())),
             _ => {}
         }
     }
@@ -119,6 +123,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
         }
     }
 }
+delegate_noop!(App: ignore Decorations);
+delegate_noop!(App: ignore decoration::ZxdgToplevelDecorationV1);
 delegate_noop!(App: ignore wl_compositor::WlCompositor);
 delegate_noop!(App: ignore wl_surface::WlSurface);
 delegate_noop!(App: ignore wl_shm::WlShm);
@@ -167,7 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let qh = queue.handle();
     connection.display().get_registry(&qh, ());
     let size = if content.as_ref().is_some_and(|c| c.unsupported()) { (440, 200) } else if content.is_some() { (420, 460) } else { (900, 620) };
-    let mut app = App { content, media, size, pointer: (0.0, 0.0), shm: None, surface: None, shell: None, dirty: false, running: true };
+    let mut app = App { content, media, size, pointer: (0.0, 0.0), shm: None, surface: None, shell: None, dirty: false, running: true, decorations: None };
     // Create the window once every global is known.
     queue.roundtrip(&mut app)?;
     let (Some(shell), Some(surface)) = (&app.shell, &app.surface) else {
@@ -176,6 +182,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let top = shell.get_xdg_surface(surface, &qh, ()).get_toplevel(&qh, ());
     top.set_title(title);
     top.set_app_id(id.into());
+    // Music and Gallery use the desktop's own titlebar, requested before the first commit.
+    if let (true, Some(manager)) = (app.media.is_some(), &app.decorations) {
+        manager.get_toplevel_decoration(&top, &qh, ()).set_mode(decoration::Mode::ServerSide);
+    }
+    if app.media.is_some() { top.set_min_size(560, 420); }
     surface.commit();
     while app.running {
         queue.flush()?;
