@@ -886,7 +886,8 @@ Additional template smoke tests:
   GitHub Actions run 52997242634 built the first WIP push in 4m 58s and
   uploaded binaries + logs. The app-EGL commit (7402936) initially failed
   before compiling because the host lock file was stale; `Cargo.lock` was
-  synced from the VM and the following run rebuilt the branch.
+  synced from the VM and run 52999649880 rebuilt the branch successfully in
+  9m 59s (build, workspace tests, artifact upload).
 - **Still not GPU:** the compositor-owned taskbar, taskbar tint, overlay,
   desktop, lock screen, server-side titlebar, compositor menus, drag labels/
   ghosts and cursor are still Skia CPU-rasterized into `MemoryRenderBuffer`s

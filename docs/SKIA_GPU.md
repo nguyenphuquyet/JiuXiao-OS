@@ -64,8 +64,9 @@ are still Skia CPU-rasterized before GLES composition.
   uploaded `jiuxiao-linux-x86_64-skia-gpu` and `jiuxiao-linux-build-logs`.
   The CI-built binaries were not downloaded into the VM; runtime checks used
   the VM build. The 7402936 app-EGL run failed before compiling because the
-  host `Cargo.lock` was stale; the lock was then synced from the VM and the
-  following run rebuilt the branch with `--locked`.
+  host `Cargo.lock` was stale; the lock was then synced from the VM and run
+  52999649880 rebuilt the branch with `--locked`: build, workspace tests and
+  artifact upload succeeded in 9m 59s.
 
 ## Not done yet
 
