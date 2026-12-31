@@ -108,7 +108,35 @@ printing NUL-terminated chosen paths and exiting 1 when cancelled, and the new
 files live in `packaging/portal/` and a Qt test client in
 `applications/portal-test/`. This tree also fixes the File Manager/Settings
 crash when a Wayland `flush()` transiently returns `WouldBlock`: both apps now
-retry on the next loop instead of exiting. Browser, App Store, System Monitor
+retry on the next loop instead of exiting. JiuXiao OS 1.3.2 splits the native
+viewer into three launcher entries from one crate: **Thư viện**
+(`jiuxiao-gallery`) browses images and videos under `~/Pictures` and `~/Videos`
+in All/Photos/Video tabs using ffmpeg-generated video thumbnails, **Nhạc**
+(`jiuxiao-music`) lists audio under `~/Music` with a player bar, and the hidden
+`jiuxiao-viewer` remains the **Mở bằng** chooser. The compositor registers all
+four first-party apps (File Manager, Settings, Gallery, Music); the 1.3.2
+archive also carries the same Wayland flush fix, kept here with the public
+`wayland_client::backend::WaylandError` path. JiuXiao OS 1.3.4 routes opening
+files through `jiuxiao-viewer --open FILE`: images and videos go to Gallery,
+audio to Music, and other files to `gio open` / `xdg-open`, with a notice when
+no handler exists; file-kind detection falls back to `gio info`, the Open-with
+list filters by MIME, and chooser/notice window sizes adapt. File Manager's
+default open uses that dispatcher instead of raw `xdg-open`, and programs
+started from the desktop receive the session's `WAYLAND_DISPLAY` and resolve
+sibling tools next to the compositor (including directory double-click into
+File Manager). The archive also carries the corrected public
+`wayland_client::backend::WaylandError` flush handling. JiuXiao OS 1.3.5 adds
+the native **Terminal** (`jiuxiao-terminal [-e command ...]`): a PTY-backed
+terminal emulator (default shell from `$SHELL`, `TERM=xterm-256color`) with
+tabbed window chrome, mouse-drag selection and scrollback, a right-click menu
+and Ctrl+Shift+C/V copy/paste, Ctrl+Shift+T/W new/close tab and Ctrl+Tab
+switching, IME input through text-input-v3 with preedit, DejaVu Sans
+Mono/Noto CJK fonts, and light/dark colors from the JiuXiao setting. The
+compositor's launch-terminal tool and the runtime's `Terminal=true` handling
+now use `jiuxiao-terminal` instead of discovering foot/alacritty/kitty/xterm/
+gnome-terminal or `$TERMINAL`, and the Arch PKGBUILD builds and installs it
+with the font dependencies. This tree also applies the same transient-
+`WouldBlock` flush retry to the terminal. Browser, App Store, System Monitor
 and the remaining first-party applications do not exist yet.
 
 ## Status at a glance
@@ -124,17 +152,17 @@ was tested in the Arch Linux guest: **162 passed, 0 failed**; the complete
 **32 tests, 0 failed**; the complete 1.2.2 and 1.2.3 workspaces passed
 **172 tests, 0 failed** each; the complete 1.2.5 workspace was built in the
 guest (9m17s); the complete 1.2.6 workspace passed **179 tests, 0 failed**;
-1.2.7 built in 4m59s; and the complete 1.2.8 workspace passed **185 tests,
-0 failed**; and the complete 1.3.0 workspace (with the File Manager/Settings
-`WouldBlock` fix) passed **187 tests, 0 failed** (see
-[Testing](docs/TESTING.md)).
+1.2.7 built in 4m59s; the complete 1.2.8 workspace passed **185 tests, 0
+failed**; the complete 1.3.0 workspace (with the File Manager/Settings
+`WouldBlock` fix) passed **187 tests, 0 failed**; the complete 1.3.4 and 1.3.5
+workspaces passed **187 tests, 0 failed** each (see [Testing](docs/TESTING.md)).
 
 | Area | State | Evidence |
 |---|---|---|
 | `jiuxiao-core` config, `.desktop` discovery (including user `Hidden=true` overrides), launch plans, motion/material tokens, icons, interface translations, shared IME configuration, local account data | Implemented; 1.2.5 adds `MimeType` parsing, `accepts_files` and per-file launch plans for `%f/%F/%u/%U` | 47 tests in the latest guest run; 46 in the 1.1.2 guest workspace run |
 | `jiuxiao-ui` software shell scenes, tokens, themes, typography, controls, window chrome, flyouts | Implemented; 1.2.7 adds caret/selection fields, clear-search and breadcrumb rendering in the window header | 79 host tests (1.1.1); 80 `jiuxiao-ui` tests in the latest guest run; taskbar/window-chrome preview examples |
 | `jiuxiao-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
-| `jiuxiao-runtime` discovery and launch environment | Implemented; 1.2.5 launches applications with file arguments issued by the compositor (taskbar drops) | 3 host tests |
+| `jiuxiao-runtime` discovery and launch environment | Implemented; 1.2.5 launches applications with file arguments issued by the compositor (taskbar drops); 1.3.5 selects `jiuxiao-terminal` for `Terminal=true` applications | 3 host tests |
 | `jiuxiao` CLI and six project templates | Implemented | 5 host tests; generated projects built and ran end to end |
 | `jiuxiao-compositor` (winit + DRM/KMS backends) | Runs nested in an existing Wayland/X11 session, or directly on a single Linux DRM/KMS output | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); DRM/KMS verified on the Arch VM with `vmwgfx` on both Mesa `llvmpipe` and VMware SVGA3D hardware GL; the 1.1.2 PAM lock screen (`Super+L` and power menu) was exercised on the DRM backend; 1.1.6 adds the taskbar network indicator (wired, Wi-Fi 1-3 bars, offline) read from sysfs/procfs every 2 s, and 1.2.1 adds the Desktop icon layer (icons, rubber-band selection, context menu); 1.2.2 adds shared dark-aware menus, per-frame desktop repaint and desktop keyboard shortcuts; 1.2.3 unifies menus behind `ContextMenu<A>`; 1.2.5 makes drag-and-drop show the real drop verdict, cursor, Trash zone and taskbar-app targets and fixes a desktop-drop freeze. See [DRM/KMS backend](docs/DRM.md), [Lock screen and account](docs/LOCK_SCREEN.md) and [Performance](docs/PERFORMANCE.md). |
 | Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; the 1.1.7 Control Center renders live host state; 1.2.3 taskbar right-click menus use the shared `ContextMenu` component; integrated with the nested compositor | 79 host tests (1.1.1) and 81 `jiuxiao-ui` tests in the 1.1.5 guest run; live shell verified in the VM |
@@ -142,7 +170,8 @@ guest (9m17s); the complete 1.2.6 workspace passed **179 tests, 0 failed**;
 | Desktop icon layer (`~/Desktop`) | Implemented in the compositor (1.2.1-1.2.6) | Folder, file-type and `.desktop` launcher icons, PNG/JPEG thumbnails, Ctrl multi-select, rubber-band selection, double-click/Enter open, F5 refresh, Ctrl+A select all, inline rename, Cut/Copy/Paste, multi-icon drag repositioning persisted to `~/.config/jiuxiao/desktop-positions`, dark-aware localized shared menu with arrow-key navigation (1.2.3), drag-and-drop with the File Manager, and the 1.2.5 drop verdict/Trash zone/taskbar-app targets; four desktop unit tests plus synthetic-input checks in the Arch VM (1.2.2, 1.2.3 and 1.2.6 guest runs) |
 | File dialog portal (`jiuxiao-file-portal`) | Implemented (1.3.0) | `org.freedesktop.impl.portal.FileChooser` DBus backend launches `jiuxiao-file-manager --pick ...` (open/save, folder, multiple, name, glob filters, replace confirmation); registration files live in `packaging/portal/` and a Qt client in `applications/portal-test/`; the portal/DBus integration was not exercised in the guest yet |
 | Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark with a scaled screen preview), Language, **Tài khoản cục bộ** (local account: display name, avatar and password), **Quản lý ứng dụng** (installed apps with icons, package versions and detail pages), **Lưu trữ** (segmented disk-usage bar from a background scan and a manage-storage button), **Cài đặt chung > Bàn phím** (shared IME settings, macros and live fcitx5 test box), a volume slider, Wi-Fi/Bluetooth device rows with badges and nested preference pages; volume/mute uses `wpctl`, application versions come from `pacman -Qo`, and launching uses `gio launch` when available; 1.2.5 also accepts `jiuxiao-settings://<page>` deep links |
-| Native viewer (`jiuxiao-viewer`) | Implemented (1.2.5) | Image viewer for PNG/JPEG/GIF/WebP/BMP, audio playback via an installed `ffplay`/`mpv`/`pw-play`, and an **Mở bằng…** (Open with) chooser that lists installed applications taking the file; no dedicated tests yet |
+| Native media apps (`jiuxiao-gallery`, `jiuxiao-music`, `jiuxiao-viewer`) | Implemented (1.2.5-1.3.4) | **Thư viện** browses images/videos under `~/Pictures` and `~/Videos` (All/Photos/Video tabs, ffmpeg video thumbnails); **Nhạc** lists audio under `~/Music` with a player bar; `jiuxiao-viewer --open FILE` dispatches to Gallery/Music or `gio open`, with a no-handler notice, MIME filters and adaptive window sizes; the hidden `jiuxiao-viewer` is the **Mở bằng…** chooser listing installed handlers. All three binaries come from the `applications/viewer` crate; no dedicated tests yet |
+| Native terminal (`jiuxiao-terminal`) | Implemented (1.3.5) | PTY-backed shell with multiple tabs, mouse selection and scrollback, Ctrl+Shift+C/V copy/paste, Ctrl+Shift+T/W and Ctrl+Tab tab shortcuts, a right-click menu, text-input-v3 IME preedit/commit and dark mode; the runtime/compositor launch it for terminal applications and the Arch PKGBUILD installs it with the font dependencies; no dedicated tests yet |
 | Browser, App Store, System Monitor and other first-party apps | Not implemented | Scope notes only in [`applications/`](applications/) |
 | XWayland, window shadows, window animations, multi-output, StatusNotifier tray services | Not implemented | Blur is limited to the launcher and window previews; the tray chevron lists background applications found in `/proc`, not a real tray protocol; see [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
@@ -200,6 +229,18 @@ What has **not** been verified:
   file through `org.freedesktop.impl.portal.FileChooser`) was not exercised in
   the guest; the included `applications/portal-test/` client was not built or
   run.
+- The 1.3.2-1.3.4 Gallery and Music views are compiled and registered by the
+  compositor (desktop entries and icons bundled), but their browsing, ffmpeg
+  video-thumbnail rendering and audio/video playback were not driven end to
+  end in the visible VM. The 1.3.4 `--open` dispatcher and desktop-launched
+  `WAYLAND_DISPLAY` path were built and covered by the existing tests only.
+- The 1.3.5 native Terminal reached a live shell when launched from the
+  compositor and its PTY test ran `sh -c` with `TERM=xterm-256color` in the
+  child. Interactive typing, new/closed/switched tabs, selection, scrollback,
+  clipboard shortcuts and context menu, IME composition and resize were not
+  exercised. The guest's three Foot desktop entries and package were removed
+  and the compositor restarted; the refreshed launcher grid was not separately
+  captured after that restart.
 - The 1.2.1-1.2.2 desktop layer has four compositor unit tests (URI lists,
   unique names, copy/move and position collisions) and synthetic-input checks
   in the Arch VM for the localized New folder menu action, icon repositioning

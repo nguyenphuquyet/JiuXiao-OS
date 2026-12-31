@@ -1,0 +1,53 @@
+warning: applications/viewer/Cargo.toml: file `/home/arch/harmony-1.2.1/applications/viewer/src/main.rs` found to be present in multiple build targets:
+  * `bin` target `jiuxiao-gallery`
+  * `bin` target `jiuxiao-music`
+  * `bin` target `jiuxiao-viewer`
+warning: `jiuxiao-viewer` (manifest) generated 1 warning
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded vte_generate_state_changes v0.1.2
+  Downloaded utf8parse v0.2.2
+  Downloaded vte v0.11.1
+  Downloaded vt100 v0.15.2
+  Downloaded unicode-width v0.1.14
+   Compiling jiuxiao-ui v0.1.0 (/home/arch/harmony-1.2.1/framework/jiuxiao-ui)
+   Compiling vte_generate_state_changes v0.1.2
+   Compiling utf8parse v0.2.2
+   Compiling unicode-width v0.1.14
+   Compiling jiuxiao-runtime v0.1.0 (/home/arch/harmony-1.2.1/runtime/jiuxiao-runtime)
+   Compiling vte v0.11.1
+warning: function `shrink_to_fit` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1244:4
+     |
+1244 | fn shrink_to_fit(fonts: &Fonts, weight: FontWeight, text: &str, size: f32, room: f32) -> f32 {
+     |    ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `label_lines` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1254:4
+     |
+1254 | fn label_lines<'a>(fonts: &Fonts, label: &'a str, size: f32, room: f32) -> Vec<&'a str> {
+     |    ^^^^^^^^^^^
+
+   Compiling vt100 v0.15.2
+warning: `jiuxiao-ui` (lib) generated 2 warnings
+   Compiling jiuxiao-viewer v0.1.0 (/home/arch/harmony-1.2.1/applications/viewer)
+   Compiling jiuxiao-settings v0.1.0 (/home/arch/harmony-1.2.1/applications/settings)
+   Compiling jiuxiao-compositor v0.1.0 (/home/arch/harmony-1.2.1/compositor/jiuxiao-compositor)
+warning: variable does not need to be mutable
+  --> applications/viewer/src/content.rs:86:17
+   |
+86 | ...   let mut content = Self { path, fonts: Fonts::new(), image: None, scale: 1.0, player: None, paused: false, apps, scroll: 0, alw...
+   |           ----^^^^^^^
+   |           |
+   |           help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `jiuxiao-viewer` (bin "jiuxiao-music") generated 1 warning (1 duplicate)
+   Compiling jiuxiao-terminal v0.1.0 (/home/arch/harmony-1.2.1/applications/terminal)
+warning: `jiuxiao-viewer` (bin "jiuxiao-gallery") generated 1 warning (run `cargo fix --bin "jiuxiao-gallery" -p jiuxiao-viewer` to apply 1 suggestion)
+   Compiling jiuxiao-file-manager v0.1.0 (/home/arch/harmony-1.2.1/applications/file-manager)
+warning: `jiuxiao-viewer` (bin "jiuxiao-viewer") generated 1 warning (1 duplicate)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 5m 05s

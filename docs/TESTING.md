@@ -3,7 +3,7 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 through 2026-12-31 on the Windows
 development host and the Arch Linux guest described in
-[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.3.0.
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.3.5.
 
 ## Host test results (last recorded run: 1.1.1)
 
@@ -30,7 +30,9 @@ The complete 1.2.5 workspace was built there in 9m 17s; after the one-file
 built in 4m 59s; and after the 1.2.8 File Manager update the complete workspace
 passed **185 tests, 0 failed** (see the 1.2.5-1.2.8 checks below). The complete
 1.3.0 workspace (including the File Manager/Settings `WouldBlock` fix) passed
-**187 tests, 0 failed** (see the 1.3.0 check below).
+**187 tests, 0 failed** (see the 1.3.0 check below). The complete 1.3.4 and
+1.3.5 workspaces passed **187 tests, 0 failed** each (see the 1.3.2/1.3.4 and
+1.3.5 checks below).
 
 Run the default workspace members with:
 
@@ -635,6 +637,117 @@ the build.
   `packaging/portal/`, `xdg-desktop-portal` selecting the JiuXiao backend and
   a client calling `org.freedesktop.impl.portal.FileChooser`) was not
   exercised; `applications/portal-test/` was not built or run.
+
+### JiuXiao OS 1.3.2 and 1.3.4 check (2026-12-31)
+
+The 1.3.2 archive was compared with 1.3.0: five files added (Gallery/Music
+desktop entries, viewer `src/media.rs` and two app icons) and nine changed
+(viewer `Cargo.toml`/`main`/viewer desktop entry, File Manager and Settings
+`main` flush handling, compositor `shell` FIRST_PARTY, UI builtin icons,
+README/TESTING). The compositor now bundles four first-party entries (File
+Manager, Settings, Gallery, Music) and the viewer crate builds three binaries
+(`jiuxiao-viewer`, `jiuxiao-gallery`, `jiuxiao-music`). The upstream flush fix
+used the private `wayland_client::WaylandError` path; the workspace keeps
+`wayland_client::backend::WaylandError`. A 1.3.2 build was started in the
+guest (UI, File Manager, Settings and viewer compiled) but was stopped after
+~17 minutes when 1.3.4 arrived; it was not tested or launched.
+
+1.3.4 changes seven files: File Manager `fs.rs`/`main.rs`, viewer
+`content.rs`/`main.rs`/`media.rs`, compositor `desktop.rs`/`state.rs`. It
+routes file opening through `jiuxiao-viewer --open`, falls back to `gio info`
+for unknown MIME types, filters Open-with entries by MIME, adds a no-handler
+notice, passes `WAYLAND_DISPLAY` to programs started from the desktop and
+resolves sibling tools next to the compositor; upstream also corrected the
+public `WaylandError` path.
+
+- **Build (1.3.4).** `cargo build --locked --offline -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-viewer -p jiuxiao-file-portal -p jiuxiao-cli`
+  finished in 4m 08s with 0 errors; `BUILD_RC=0`. Warnings: the two
+  `jiuxiao-ui` dead-code functions (`shrink_to_fit`, `label_lines`), a Cargo
+  warning that `applications/viewer/src/main.rs` is shared by three `[[bin]]`
+  targets, and an unused `mut` warning in the viewer (reported for each of the
+  three viewer binaries). Log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.4-vm-build.log`](test-reports/2026-12-31-jiuxiao-1.3.4-vm-build.log).
+- **Workspace tests (1.3.4).** `cargo test --locked --offline --workspace`
+  finished with `TEST_RC=0`: **187 passed, 0 failed**. Breakdown: CLI 5,
+  compositor 23, core 47, File Manager 23, file-portal 0, runtime 3, SDK 6,
+  viewer 0, Settings 0, UI 80. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.4-vm-tests.log`](test-reports/2026-12-31-jiuxiao-1.3.4-vm-tests.log).
+- **Visible DRM session.** `jiuxiao-drm-134.service` started on `tty2` with
+  the SVGA3D hardware GL renderer, `Virtual-1` at 1280 x 800 @ 60 Hz and
+  `JiuXiao compositor is ready` on `wayland-1`. The 1.3.4 File Manager,
+  Settings, viewer, Gallery, Music and portal binaries were copied into
+  `/home/arch/.local/bin`, and the Gallery/Music plus the updated hidden
+  **Mở bằng** desktop entries into `~/.local/share/applications`. Gallery
+  (PID 33444), Music (PID 33451) and File Manager (PID 33458) were launched on
+  `wayland-1` and were all still running at the check; the session had zero
+  `WouldBlock` errors and zero DRM page-flip/vblank errors. Runtime log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.4-drm-runtime.log`](test-reports/2026-12-31-jiuxiao-1.3.4-drm-runtime.log).
+- **Not exercised end to end in 1.3.2/1.3.4.** Gallery browsing and ffmpeg
+  video thumbnails, Music playback, the `jiuxiao-viewer --open` dispatcher,
+  the **Mở bằng** dialog, the File Manager picker UI and the portal/DBus flow
+  were compiled and covered by the existing unit tests only.
+
+### JiuXiao OS 1.3.5 native Terminal (2026-12-31)
+
+The 1.3.5 archive adds the `applications/terminal` crate, its desktop entry
+and app icon, and changes the workspace Cargo manifest/lock, compositor
+`state.rs`, UI builtin icons, `packaging/arch/PKGBUILD` and
+`runtime/jiuxiao-runtime/src/lib.rs`. The native terminal runs a PTY-backed
+shell (`$SHELL` or `/bin/sh`, `TERM=xterm-256color`), has tabs, mouse
+selection/scrollback, Ctrl+Shift+C/V, Ctrl+Shift+T/W and Ctrl+Tab shortcuts,
+a right-click menu, text-input-v3 IME preedit/commit and light/dark colors.
+The compositor's launch-terminal action and the runtime's `Terminal=true`
+handling now use `jiuxiao-terminal` instead of probing other terminal
+emulators or `$TERMINAL`.
+
+- **Build.** The build downloaded `vt100 0.15.2`, `vte 0.11.1`,
+  `vte_generate_state_changes 0.1.2`, `utf8parse 0.2.2` and
+  `unicode-width 0.1.14` online and finished in **5m 05s** with `BUILD_RC=0`.
+  The `jiuxiao-terminal` crate compiled cleanly; the remaining warnings were
+  the two `jiuxiao-ui` dead-code functions (`shrink_to_fit`, `label_lines`),
+  the viewer manifest warning about `src/main.rs` shared by three binaries,
+  and the viewer's unused `mut`. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.5-vm-build.log`](test-reports/2026-12-31-jiuxiao-1.3.5-vm-build.log).
+- **Workspace tests.** `cargo test --locked --offline --workspace` finished
+  with `TEST_RC=0`: **187 passed, 0 failed**. Breakdown: CLI 5, compositor 23,
+  core 47, File Manager 23, file-portal 0, runtime 3, SDK 6, viewer 0,
+  terminal 0, Settings 0, UI 80. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.5-vm-tests.log`](test-reports/2026-12-31-jiuxiao-1.3.5-vm-tests.log).
+- **Visible DRM session and Terminal.** `jiuxiao-drm-135.service` ran on
+  `tty2` with the SVGA3D hardware GL renderer, `Virtual-1` at 1280 x 800 @
+  60 Hz and `JiuXiao compositor is ready` on `wayland-1`. The Terminal,
+  Gallery, Music, viewer and portal binaries were copied to
+  `/home/arch/.local/bin`. `jiuxiao-terminal -e sh -c '...; sleep 3600'` ran a
+  child process through the PTY with `TERM=xterm-256color` and
+  `SHELL=/usr/bin/bash`; the checked session had zero `WouldBlock` and zero
+  DRM page-flip/vblank errors. The compositor then launched Terminal from
+  `org.jiuxiao.terminal.desktop` and a prompt was visible in the VM. Runtime
+  log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.5-drm-runtime.log`](test-reports/2026-12-31-jiuxiao-1.3.5-drm-runtime.log).
+- **Launchpad/PATH finding.** The compositor service's `PATH` did not include
+  `/home/arch/.local/bin`, while the desktop entry uses `Exec=jiuxiao-terminal`;
+  the first launch therefore logged `failed to start 'jiuxiao-terminal': No
+  such file or directory`. Terminal, Gallery, Music, viewer and the portal
+  were symlinked into `/usr/local/bin`, after which Terminal launched from the
+  launcher. This is a guest deployment detail, not a source change.
+- **Foot removal.** `pacman -Rns --noconfirm foot` removed `foot 1.29.0-2`,
+  `fcft 3.3.3-1` and `libutf8proc 2.12.0-1`; the Foot, Foot Client and Foot
+  Server desktop entries and processes were gone. The compositor was
+  restarted to discard its cached application list (it reads desktop entries
+  at startup); the refreshed launcher grid was not separately captured.
+- **`WouldBlock` handling.** The zip's terminal used `queue.flush()?` in its
+  main loop. This tree applies the same transient-`WouldBlock` retry as the
+  File Manager, Settings and viewer, using the public
+  `wayland_client::backend::WaylandError` path. The staged 1.3.5 tree also
+  keeps that public path in Settings, where the zip uses the private
+  `wayland_client::WaylandError`. These are deliberate source differences
+  from the 1.3.5 archive.
+- **Not exercised end to end in 1.3.5.** Interactive typing/editing, new,
+  closed and switched tabs, mouse selection, scrollback, clipboard shortcuts
+  and context menu, IME preedit/commit and window resize were compiled but not
+  driven separately. The refreshed launcher grid after removing Foot was not
+  captured. Gallery browsing, Music playback, `--open`, **Mở bằng**, the File
+  Manager picker UI and the portal/DBus flow were not exercised in this run.
 
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
