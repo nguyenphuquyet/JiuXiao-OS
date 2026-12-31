@@ -136,8 +136,15 @@ compositor's launch-terminal tool and the runtime's `Terminal=true` handling
 now use `jiuxiao-terminal` instead of discovering foot/alacritty/kitty/xterm/
 gnome-terminal or `$TERMINAL`, and the Arch PKGBUILD builds and installs it
 with the font dependencies. This tree also applies the same transient-
-`WouldBlock` flush retry to the terminal. Browser, App Store, System Monitor
-and the remaining first-party applications do not exist yet.
+`WouldBlock` flush retry to the terminal. JiuXiao OS 1.3.6 gives **Thư viện**
+and **Nhạc** the compositor's native window chrome: the test build `bl1`
+requests server-side decoration through `zxdg_decoration_manager_v1` instead
+of drawing its own titlebar, so both apps use the compositor titlebar with
+minimize, maximize and close controls, a 560 x 420 minimum size and
+dark-aware viewer colors. The Arch PKGBUILD now also builds and installs
+`jiuxiao-viewer`, `jiuxiao-gallery` and `jiuxiao-music` with their desktop
+entries. Browser, App Store, System Monitor and the remaining first-party
+applications do not exist yet.
 
 ## Status at a glance
 
@@ -155,7 +162,9 @@ guest (9m17s); the complete 1.2.6 workspace passed **179 tests, 0 failed**;
 1.2.7 built in 4m59s; the complete 1.2.8 workspace passed **185 tests, 0
 failed**; the complete 1.3.0 workspace (with the File Manager/Settings
 `WouldBlock` fix) passed **187 tests, 0 failed**; the complete 1.3.4 and 1.3.5
-workspaces passed **187 tests, 0 failed** each (see [Testing](docs/TESTING.md)).
+workspaces passed **187 tests, 0 failed** each; and the 1.3.6 test build
+`bl1` built in 2m10s and passed **187 tests, 0 failed** (see
+[Testing](docs/TESTING.md)).
 
 | Area | State | Evidence |
 |---|---|---|
@@ -170,7 +179,7 @@ workspaces passed **187 tests, 0 failed** each (see [Testing](docs/TESTING.md)).
 | Desktop icon layer (`~/Desktop`) | Implemented in the compositor (1.2.1-1.2.6) | Folder, file-type and `.desktop` launcher icons, PNG/JPEG thumbnails, Ctrl multi-select, rubber-band selection, double-click/Enter open, F5 refresh, Ctrl+A select all, inline rename, Cut/Copy/Paste, multi-icon drag repositioning persisted to `~/.config/jiuxiao/desktop-positions`, dark-aware localized shared menu with arrow-key navigation (1.2.3), drag-and-drop with the File Manager, and the 1.2.5 drop verdict/Trash zone/taskbar-app targets; four desktop unit tests plus synthetic-input checks in the Arch VM (1.2.2, 1.2.3 and 1.2.6 guest runs) |
 | File dialog portal (`jiuxiao-file-portal`) | Implemented (1.3.0) | `org.freedesktop.impl.portal.FileChooser` DBus backend launches `jiuxiao-file-manager --pick ...` (open/save, folder, multiple, name, glob filters, replace confirmation); registration files live in `packaging/portal/` and a Qt client in `applications/portal-test/`; the portal/DBus integration was not exercised in the guest yet |
 | Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark with a scaled screen preview), Language, **Tài khoản cục bộ** (local account: display name, avatar and password), **Quản lý ứng dụng** (installed apps with icons, package versions and detail pages), **Lưu trữ** (segmented disk-usage bar from a background scan and a manage-storage button), **Cài đặt chung > Bàn phím** (shared IME settings, macros and live fcitx5 test box), a volume slider, Wi-Fi/Bluetooth device rows with badges and nested preference pages; volume/mute uses `wpctl`, application versions come from `pacman -Qo`, and launching uses `gio launch` when available; 1.2.5 also accepts `jiuxiao-settings://<page>` deep links |
-| Native media apps (`jiuxiao-gallery`, `jiuxiao-music`, `jiuxiao-viewer`) | Implemented (1.2.5-1.3.4) | **Thư viện** browses images/videos under `~/Pictures` and `~/Videos` (All/Photos/Video tabs, ffmpeg video thumbnails); **Nhạc** lists audio under `~/Music` with a player bar; `jiuxiao-viewer --open FILE` dispatches to Gallery/Music or `gio open`, with a no-handler notice, MIME filters and adaptive window sizes; the hidden `jiuxiao-viewer` is the **Mở bằng…** chooser listing installed handlers. All three binaries come from the `applications/viewer` crate; no dedicated tests yet |
+| Native media apps (`jiuxiao-gallery`, `jiuxiao-music`, `jiuxiao-viewer`) | Implemented (1.2.5-1.3.6) | **Thư viện** browses images/videos under `~/Pictures` and `~/Videos` (All/Photos/Video tabs, ffmpeg video thumbnails); **Nhạc** lists audio under `~/Music` with a player bar; `jiuxiao-viewer --open FILE` dispatches to Gallery/Music or `gio open`, with a no-handler notice, MIME filters and adaptive window sizes; the hidden `jiuxiao-viewer` is the **Mở bằng…** chooser listing installed handlers. The 1.3.6 test build `bl1` requests compositor server-side decoration, giving Thư viện and Nhạc the shared titlebar with minimize/maximize/close, a 560 x 420 minimum size and dark-aware colors; the PKGBUILD packages all three viewer binaries. All three binaries come from the `applications/viewer` crate; no dedicated tests yet |
 | Native terminal (`jiuxiao-terminal`) | Implemented (1.3.5) | PTY-backed shell with multiple tabs, mouse selection and scrollback, Ctrl+Shift+C/V copy/paste, Ctrl+Shift+T/W and Ctrl+Tab tab shortcuts, a right-click menu, text-input-v3 IME preedit/commit and dark mode; the runtime/compositor launch it for terminal applications and the Arch PKGBUILD installs it with the font dependencies; no dedicated tests yet |
 | Browser, App Store, System Monitor and other first-party apps | Not implemented | Scope notes only in [`applications/`](applications/) |
 | XWayland, window shadows, window animations, multi-output, StatusNotifier tray services | Not implemented | Blur is limited to the launcher and window previews; the tray chevron lists background applications found in `/proc`, not a real tray protocol; see [`docs/ROADMAP.md`](docs/ROADMAP.md) |
@@ -241,6 +250,10 @@ What has **not** been verified:
   exercised. The guest's three Foot desktop entries and package were removed
   and the compositor restarted; the refreshed launcher grid was not separately
   captured after that restart.
+- The 1.3.6 `bl1` build was verified in the guest and the project owner
+  confirmed it runs well; Gallery showed a single compositor-drawn titlebar.
+  Automated minimize/maximize/drag/close interactions, light/dark switching
+  and media playback were not separately recorded.
 - The 1.2.1-1.2.2 desktop layer has four compositor unit tests (URI lists,
   unique names, copy/move and position collisions) and synthetic-input checks
   in the Arch VM for the localized New folder menu action, icon repositioning

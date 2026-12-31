@@ -3,7 +3,7 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 through 2026-12-31 on the Windows
 development host and the Arch Linux guest described in
-[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.3.5.
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.3.6 test build `bl1`.
 
 ## Host test results (last recorded run: 1.1.1)
 
@@ -32,7 +32,8 @@ passed **185 tests, 0 failed** (see the 1.2.5-1.2.8 checks below). The complete
 1.3.0 workspace (including the File Manager/Settings `WouldBlock` fix) passed
 **187 tests, 0 failed** (see the 1.3.0 check below). The complete 1.3.4 and
 1.3.5 workspaces passed **187 tests, 0 failed** each (see the 1.3.2/1.3.4 and
-1.3.5 checks below).
+1.3.5 checks below). The 1.3.6 test build `bl1` built in 2m 10s and passed
+**187 tests, 0 failed** (see the 1.3.6 check below).
 
 Run the default workspace members with:
 
@@ -737,7 +738,7 @@ emulators or `$TERMINAL`.
   at startup); the refreshed launcher grid was not separately captured.
 - **`WouldBlock` handling.** The zip's terminal used `queue.flush()?` in its
   main loop. This tree applies the same transient-`WouldBlock` retry as the
-  File Manager, Settings and viewer, using the public
+  File Manager and Settings, using the public
   `wayland_client::backend::WaylandError` path. The staged 1.3.5 tree also
   keeps that public path in Settings, where the zip uses the private
   `wayland_client::WaylandError`. These are deliberate source differences
@@ -748,6 +749,52 @@ emulators or `$TERMINAL`.
   driven separately. The refreshed launcher grid after removing Foot was not
   captured. Gallery browsing, Music playback, `--open`, **Mở bằng**, the File
   Manager picker UI and the portal/DBus flow were not exercised in this run.
+
+### JiuXiao OS 1.3.6 Gallery/Music titlebar test (bl1) (2026-12-31)
+
+The 1.3.6 archive differs from 1.3.5 in five files (`Cargo.lock`, viewer
+`Cargo.toml`/`main.rs`/`media.rs` and `packaging/arch/PKGBUILD`). The initial
+1.3.6 variant drew its own client-side window chrome in Gallery and Music.
+The supplied test archive `JiuXiao_OS_1.3.6 (bl1).zip` differs from that
+variant in the three viewer files: it enables the `unstable` feature of
+`wayland-protocols`, binds `zxdg_decoration_manager_v1`, requests
+`ServerSide` decoration for the two media windows before the first commit,
+and removes the custom chrome/hover handling from `media.rs`. The 560 x 420
+minimum size, dark-aware viewer colors, `jiuxiao-viewer --open` routing and
+the PKGBUILD packaging of `jiuxiao-viewer`, `jiuxiao-gallery` and
+`jiuxiao-music` remain. The compositor already implements
+`XdgDecorationHandler` and replies `ServerSide`; no compositor source changed.
+Only the `bl1` tree was tested.
+
+- **Build.** `cargo build --locked -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-viewer -p jiuxiao-file-portal -p jiuxiao-cli -p jiuxiao-terminal`
+  finished in **2m 10s** with `BUILD_RC=0`. Warnings were the two
+  `jiuxiao-ui` dead-code functions (`shrink_to_fit`, `label_lines`), the
+  viewer manifest warning about `src/main.rs` shared by three binaries, and
+  the viewer's unused `mut` in `content.rs`. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.6-bl1-vm-build.log`](test-reports/2026-12-31-jiuxiao-1.3.6-bl1-vm-build.log).
+- **Workspace tests.** `cargo test --locked --offline --workspace` finished
+  with `TEST_RC=0`: **187 passed, 0 failed**. Breakdown: CLI 5, compositor 23,
+  core 47, File Manager 23, file-portal 0, runtime 3, SDK 6, viewer 0,
+  terminal 0, Settings 0, UI 80. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.6-bl1-vm-tests.log`](test-reports/2026-12-31-jiuxiao-1.3.6-bl1-vm-tests.log).
+- **Visible DRM session.** The rebuilt viewer, Gallery and Music binaries
+  were installed into `/home/arch/.local/bin` and tested on the continuing
+  `jiuxiao-drm-135.service` session (SVGA3D, `Virtual-1` 1280 x 800 @ 60 Hz,
+  `wayland-1`; the compositor source is unchanged by 1.3.6). Gallery rendered
+  a single compositor-drawn titlebar labelled **Thư viện** with
+  minimize/maximize/close controls and no second client-drawn titlebar; the
+  screenshot was inspected. The owner opened Music from its desktop entry and
+  confirmed the test build runs well. The runtime log records both Music
+  launches (PIDs 42652 and 43060), each followed by exit status 0. Runtime log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.6-bl1-drm-runtime.log`](test-reports/2026-12-31-jiuxiao-1.3.6-bl1-drm-runtime.log).
+- **Session notes.** This runtime log continues the 1.3.5 DRM session and
+  includes owner interaction outside the 1.3.6 check: four DRM page-flip
+  `Device or resource busy` warnings, and a `kbd-layout-viewer5` launch
+  followed by a SIGABRT. No `WouldBlock` or `Error: Io` appeared.
+- **Not exercised separately in 1.3.6.** Minimize/maximize/drag/close
+  interactions, the 560 x 420 minimum size, light/dark switching, video
+  thumbnails and audio/video playback were not recorded by an automated check.
+  The owner confirmed the `bl1` test build runs well.
 
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
