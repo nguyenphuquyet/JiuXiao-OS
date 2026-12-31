@@ -4,7 +4,8 @@ mod content;
 mod media;
 
 use std::{io::Write, os::fd::AsFd};
-use wayland_client::{delegate_noop, protocol::*, Connection, Dispatch, QueueHandle, WEnum};
+use jiuxiao_gpu::WaylandGpu;
+use wayland_client::{delegate_noop, protocol::*, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use wayland_protocols::xdg::decoration::zv1::client::{zxdg_decoration_manager_v1::ZxdgDecorationManagerV1 as Decorations, zxdg_toplevel_decoration_v1 as decoration};
@@ -15,6 +16,7 @@ struct App {
     size: (i32, i32),
     pointer: (f32, f32),
     shm: Option<wl_shm::WlShm>,
+    gpu: Option<WaylandGpu>,
     surface: Option<wl_surface::WlSurface>,
     shell: Option<xdg_wm_base::XdgWmBase>,
     dirty: bool,
@@ -23,14 +25,32 @@ struct App {
 }
 
 impl App {
-    fn draw(&mut self, qh: &QueueHandle<Self>) -> std::io::Result<()> {
-        let (Some(shm), Some(surface)) = (&self.shm, &self.surface) else { return Ok(()) };
+    fn draw(&mut self, qh: &QueueHandle<Self>, connection: &Connection) -> std::io::Result<()> {
         let (w, h) = self.size;
-        let mut data = match (&mut self.media, &self.content) {
+        let mut pixmap = match (&mut self.media, &self.content) {
             (Some(m), _) => m.draw(w as u32, h as u32),
             (_, Some(c)) => c.draw(w as u32, h as u32),
             _ => return Ok(()),
         };
+        if self.gpu.is_none() {
+            if let Some(surface) = &self.surface {
+                let display = connection.display().id().as_ptr() as *mut std::ffi::c_void;
+                match WaylandGpu::new(display, surface.id(), w, h) {
+                    Ok(gpu) => self.gpu = Some(gpu),
+                    Err(error) => eprintln!(
+                        "jiuxiao-viewer: GPU presentation unavailable ({error}); using wl_shm"
+                    ),
+                }
+            }
+        }
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.resize(w, h);
+            if gpu.present(&mut pixmap) {
+                return Ok(());
+            }
+        }
+        let (Some(shm), Some(surface)) = (&self.shm, &self.surface) else { return Ok(()) };
+        let mut data = pixmap.take();
         data.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         let mut file = tempfile::tempfile()?;
         file.write_all(&data)?;
@@ -177,7 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let qh = queue.handle();
     connection.display().get_registry(&qh, ());
     let size = if content.as_ref().is_some_and(|c| c.unsupported()) { (440, 200) } else if content.is_some() { (420, 460) } else { (900, 620) };
-    let mut app = App { content, media, size, pointer: (0.0, 0.0), shm: None, surface: None, shell: None, dirty: false, running: true, decorations: None };
+    let mut app = App { content, media, size, pointer: (0.0, 0.0), shm: None, gpu: None, surface: None, shell: None, dirty: false, running: true, decorations: None };
     // Create the window once every global is known.
     queue.roundtrip(&mut app)?;
     let (Some(shell), Some(surface)) = (&app.shell, &app.surface) else {
@@ -202,7 +222,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         queue.dispatch_pending(&mut app)?;
         app.dirty |= app.media.as_mut().is_some_and(|m| m.tick());
         if std::mem::take(&mut app.dirty) {
-            app.draw(&qh)?;
+            app.draw(&qh, &connection)?;
         }
     }
     Ok(())

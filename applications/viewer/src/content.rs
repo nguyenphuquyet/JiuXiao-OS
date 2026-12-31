@@ -1,4 +1,4 @@
-﻿use jiuxiao_ui::{
+use jiuxiao_ui::{
     controls::{menu::{self as ui_menu, Row}, paint},
     symbols::Symbol,
     typography::{FontWeight, Fonts, TextAlign},
@@ -174,7 +174,7 @@ impl Content {
     }
 
     /// RGBA pixels of the whole window.
-    pub fn draw(&self, w: u32, h: u32) -> Vec<u8> {
+    pub fn draw(&self, w: u32, h: u32) -> Pixmap {
         let mut pix = Pixmap::new(w.max(1), h.max(1)).expect("window size");
         pix.fill(Color::from_rgba8(28, 30, 36, 255));
         let (wf, hf) = (w as f32, h as f32);
@@ -189,7 +189,7 @@ impl Content {
             text(&mut pix, "Không có ứng dụng nào hỗ trợ mở tệp này.", 20.0, 100.0, TextAlign::Left);
             paint::fill_rounded_rect(&mut pix, wf - 116.0, hf - 52.0, 100.0, 36.0, 18.0, Color::from_rgba8(10, 89, 247, 255));
             text(&mut pix, "Đã hiểu", wf - 66.0, hf - 34.0, TextAlign::Center);
-            return pix.take();
+            return pix;
         }
         if self.apps.is_some() {
             // The system dialog look: the same menu as every right click.
@@ -198,7 +198,7 @@ impl Content {
             let title = self.fonts.fit(FontWeight::SemiBold, tr("打开方式"), 14.0, wf - 32.0);
             self.fonts.draw_centered(&mut pix, FontWeight::SemiBold, &title, 20.0, HEADER * 0.5, 14.0, theme.text, TextAlign::Left);
             ui_menu::draw(&mut pix, Self::panel(wf, hf), &self.rows(hf), self.hover, &theme, &self.fonts);
-            return pix.take();
+            return pix;
         }
         if let Some(image) = &self.image {
             let fit = (wf / image.width() as f32).min((hf - 56.0) / image.height() as f32).min(1.0) * self.scale;
@@ -223,7 +223,7 @@ impl Content {
             text(&mut pix, if self.paused { "Phát" } else { "Tạm dừng" }, wf / 2.0, hf - 28.0, TextAlign::Center);
         }
         text(&mut pix, "Sau ›", wf * 5.0 / 6.0, hf - 28.0, TextAlign::Center);
-        pix.take()
+        pix
     }
 }
 

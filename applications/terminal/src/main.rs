@@ -1,6 +1,7 @@
 use std::{ffi::CString, io::{Read, Write}, os::fd::{FromRawFd, OwnedFd}, sync::mpsc, os::fd::{AsFd, AsRawFd}, time::{Duration, Instant}};
 use jiuxiao_gfx::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
-use wayland_client::{delegate_noop, protocol::*, Connection, Dispatch, QueueHandle, WEnum};
+use jiuxiao_gpu::WaylandGpu;
+use wayland_client::{delegate_noop, protocol::*, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use xkbcommon::xkb;
 use jiuxiao_ui::window::{ChromeAction, ChromeHit, ChromeLayout, ChromeTab, ChromeTheme, WindowChrome, WindowChromeState};
@@ -44,6 +45,7 @@ struct App {
     size: (i32, i32),
     pointer: (f64, f64),
     shm: Option<wl_shm::WlShm>,
+    gpu: Option<WaylandGpu>,
     comp: Option<wl_compositor::WlCompositor>,
     seat: Option<wl_seat::WlSeat>,
     surface: Option<wl_surface::WlSurface>,
@@ -208,7 +210,7 @@ impl App {
         p.blend_coverage(px, py, m.width, m.height, &bits, Color::from_rgba8(c.0, c.1, c.2, 255));
     }
 
-    fn draw(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn std::error::Error>> {
+    fn draw(&mut self, qh: &QueueHandle<Self>, connection: &Connection) -> Result<(), Box<dyn std::error::Error>> {
         let (w, h) = self.size;
         let state = self.chrome_state();
         let frame = self.chrome.render(&state, w, h).ok_or("size")?;
@@ -263,6 +265,23 @@ impl App {
             ime.commit();
         }
         self.menu.draw(&mut p, self.dark, &self.ui);
+        if self.gpu.is_none() {
+            if let Some(surface) = &self.surface {
+                let display = connection.display().id().as_ptr() as *mut std::ffi::c_void;
+                match WaylandGpu::new(display, surface.id(), w, h) {
+                    Ok(gpu) => self.gpu = Some(gpu),
+                    Err(error) => eprintln!(
+                        "jiuxiao-terminal: GPU presentation unavailable ({error}); using wl_shm"
+                    ),
+                }
+            }
+        }
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.resize(w, h);
+            if gpu.present(&mut p) {
+                return Ok(());
+            }
+        }
         let mut pixels = p.take();
         for px in pixels.chunks_exact_mut(4) { px.swap(0, 2); }
         let mut file = tempfile::tempfile()?;
@@ -537,7 +556,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let head = ChromeLayout::new(&WindowChromeState { show_toolbar: false, ..Default::default() }, 820.0, 520.0).header.y as i32 + 10;
     let mut app = App { tabs: Vec::new(), cur: 0, chrome: WindowChrome::new(Vec::new()), hits: Vec::new(), hover: None, dark: dark_setting(), head, fonts, ui: Fonts::new(), menu: ContextMenu::default(), sel: None, drag: None, serial: 0,
         ddm: None, device: None, offer: None, clip: String::new(), paste_tx, ime_mgr: None, ime: None, preedit: String::new(), next_preedit: String::new(), commit: String::new(),
-        size: (820, 520), pointer: (0.0, 0.0), shm: None, comp: None, seat: None,
+            size: (820, 520), pointer: (0.0, 0.0), shm: None, gpu: None, comp: None, seat: None,
         surface: None, shell: None, top: None, xkb: None, repeat: None, maximized: false, ready: false, dirty: false, running: true };
     queue.roundtrip(&mut app)?;
     let (Some(comp), Some(shell)) = (&app.comp, &app.shell) else { return Err("compositor thiếu xdg_wm_base".into()) };
@@ -601,7 +620,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(r) = &mut app.repeat { r.1 = Instant::now() + Duration::from_millis(33); }
             }
         }
-        if app.ready && std::mem::take(&mut app.dirty) { app.draw(&qh)?; }
+        if app.ready && std::mem::take(&mut app.dirty) { app.draw(&qh, &conn)?; }
     }
     Ok(())
 }

@@ -22,6 +22,7 @@ use std::{
 
 use app::{FileManagerApp, Modifiers, UiHit, WindowCommand};
 use fs::home_dir;
+use jiuxiao_gpu::WaylandGpu;
 use jiuxiao_ui::window::{field_index_at, paint_frame_border, ChromeAction, ChromeFrame, WindowChrome};
 use view::ViewCache;
 use wayland_client::{
@@ -55,6 +56,7 @@ struct State {
     output_size: Option<(i32, i32)>,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
+    gpu: Option<WaylandGpu>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -117,6 +119,7 @@ impl State {
             output_size: None,
             compositor: None,
             shm: None,
+            gpu: None,
             wm_base: None,
             seat: None,
             pointer: None,
@@ -581,6 +584,7 @@ impl State {
     fn draw(
         &mut self,
         qh: &QueueHandle<Self>,
+        connection: &Connection,
     ) -> Result<(), Box<dyn Error>> {
         if self.width <= 0 || self.height <= 0 {
             return Ok(());
@@ -610,6 +614,34 @@ impl State {
         let width = frame.pixmap.width();
         let height = frame.pixmap.height();
         let stride = width as i32 * 4;
+
+        if self.gpu.is_none() {
+            if let Some(surface) = &self.surface {
+                let display = connection.display().id().as_ptr() as *mut std::ffi::c_void;
+                match WaylandGpu::new(display, surface.id(), width as i32, height as i32) {
+                    Ok(gpu) => self.gpu = Some(gpu),
+                    Err(error) => eprintln!(
+                        "jiuxiao-file-manager: GPU presentation unavailable ({error}); using wl_shm"
+                    ),
+                }
+            }
+        }
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.resize(width as i32, height as i32);
+            if gpu.present(&mut frame.pixmap) {
+                if let Some(toplevel) = &self.toplevel {
+                    let title = self.app.window_title();
+                    if title != self.title {
+                        toplevel.set_title(title.clone());
+                        self.title = title;
+                    }
+                }
+                self.frame = Some(frame);
+                self.ui_hits = ui_hits;
+                self.needs_redraw = false;
+                return Ok(());
+            }
+        }
 
         let mut file = tempfile::tempfile()?;
         let rgba = frame.pixmap.data();
@@ -1141,7 +1173,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
         if state.needs_redraw && state.configured {
-            state.draw(&qh)?;
+            state.draw(&qh, &connection)?;
             if state.app.reveal_selection() {
                 state.needs_redraw = true;
             }

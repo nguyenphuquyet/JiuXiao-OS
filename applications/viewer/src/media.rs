@@ -1,4 +1,4 @@
-﻿//! Gallery and Music, laid out like desktop system apps: sidebar, rounded content, player bar.
+//! Gallery and Music, laid out like desktop system apps: sidebar, rounded content, player bar.
 use jiuxiao_ui::{controls::paint::fill_rounded_rect as rect, typography::{FontWeight as W, Fonts, TextAlign as A}};
 use jiuxiao_ui::window::ChromeTheme;
 use jiuxiao_ui::symbols::{self, Symbol};
@@ -194,7 +194,7 @@ impl Media {
         }
     }
 
-    pub fn draw(&mut self, width: u32, height: u32) -> Vec<u8> {
+    pub fn draw(&mut self, width: u32, height: u32) -> Pixmap {
         let (w, h) = (width as f32, height as f32);
         let mut pix = Pixmap::new(width.max(1), height.max(1)).expect("window size");
         let t = ChromeTheme::for_mode(self.dark);
@@ -224,7 +224,7 @@ impl Media {
                 rect(&mut pix, w / 2.0 - 24.0, h - 62.0, 48.0, 48.0, 24.0, t.accent);
                 icon!(if self.player.is_some() && !self.paused { Symbol::Pause } else { Symbol::Play }, w / 2.0, h - 38.0, 20.0, white);
             }
-            return pix.take();
+            return pix;
         }
         rect(&mut pix, 0.0, top, SIDE, h - top, 0.0, t.sidebar);
         let tabs: &[(&str, Symbol)] = if self.music { &[("Bài hát", Symbol::Music)] } else { &[("Tất cả", Symbol::Gallery), ("Ảnh", Symbol::Picture), ("Video", Symbol::Video)] };
@@ -287,7 +287,7 @@ impl Media {
                 if is(p, VIDEOS) { rect(&mut pix, x + 13.0, y + cell - 41.0, 28.0, 28.0, 14.0, t.accent); icon!(Symbol::Play, x + 27.0, y + cell - 27.0, 12.0, white) }
             }
         }
-        pix.take()
+        pix
     }
 }
 
