@@ -61,8 +61,11 @@ must be measured before any target is claimed.
 
 ## What the current implementation does
 
-- The shell is rendered by `jiuxiao-ui` into RGBA pixmaps with `tiny-skia`,
-  `fontdue`, and `resvg`. It is not a GPU widget toolkit.
+- The UI is rendered by `jiuxiao-ui` through `framework/jiuxiao-gfx`
+  (`skia-safe 0.159`). By default the surface is Skia's CPU raster (tests,
+  previews and the compositor shell); app windows can use Skia's GLES GPU
+  backend and present through Wayland-EGL. It is not a display-list/SDF GPU
+  widget toolkit yet.
 - The compositor uploads shell pixmaps as memory render buffers and composites
   them with the EGL/GLES renderer alongside client surfaces.
 - The taskbar, launcher, and Control Center scenes are rebuilt in software

@@ -3,7 +3,8 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 through 2026-12-31 on the Windows
 development host and the Arch Linux guest described in
-[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.3.6 test build `bl1`.
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through the Skia GPU work on top of
+JiuXiao OS 1.3.8 (branch `feat/skia-gpu`).
 
 ## Host test results (last recorded run: 1.1.1)
 
@@ -845,6 +846,55 @@ Additional template smoke tests:
   the intended `UnavailableIntegration` behavior, not working notifications.
 - `rust-qt-qml`: the Rust static library built; the CMake/Qt half was not
   configured or linked.
+
+### JiuXiao OS 1.3.7/1.3.8 and Skia GPU migration (2026-12-31)
+
+- **1.3.7** added 21 changed files plus `crates/jiuxiao-core/src/open_with.rs`:
+  the shared "Mở bằng" submenu in the File Manager and desktop, the hidden
+  `org.jiuxiao.openwith` chooser, real file icons/counts in the drag tile,
+  the lifted-icon taskbar drag effect, the 2×2 Control Center layout and a
+  year in the taskbar date. The VM build took 19m 04s (`BUILD_RC=0`). The
+  workspace test then failed one UI test,
+  `taskbar_overflow_never_draws_past_available_space` (79/80 passed): the
+  wider clock left no room for an app at width 900. A fallback in
+  `framework/jiuxiao-ui/src/components/taskbar.rs` keeps the centred layout
+  while it fits anything and otherwise uses the real gap between the left
+  cluster and the tray; 1280/1618 layouts are unchanged.
+- **1.3.8_settings** added 9 changed files plus
+  `packaging/portal/org.jiuxiao.FileManager1.service`: Settings subpages
+  (display name, avatar, password, language, time zone), storage large-items
+  list, app detail uninstall flow, dropdown numeric settings, the
+  `org.freedesktop.FileManager1` DBus service and `jiuxiao-file-manager
+  --show`. The first build failed with E0603 because Settings used the private
+  `wayland_client::WaylandError` path; the tree keeps the public
+  `wayland_client::backend::WaylandError` path and rebuilt in 38.25s. The
+  workspace test passed **187 tests, 0 failed**.
+- **Skia migration on branch `feat/skia-gpu`.** `framework/jiuxiao-gfx` is a
+  Skia-backed drawing surface with the tiny-skia API subset; all 29 files that
+  imported `tiny_skia` now use it. `framework/jiuxiao-gpu` adds the EGL/
+  Wayland-EGL presenter used by Settings, File Manager, Viewer/Gallery/Music
+  and Terminal; the compositor advertises `zwp_linux_dmabuf_v1`. With the
+  Skia CPU path the workspace passed **187 tests, 0 failed**
+  ([log](test-reports/2026-12-31-jiuxiao-skia-vm-tests.log)). VM builds:
+  compositor+Settings 2m 54s, apps 2m 55s, both `BUILD_RC=0`.
+  Runtime session `jiuxiao-drm-139` logged SVGA3D, `1280x800` and
+  `zwp_linux_dmabuf_v1 global advertised`; the apps' stderr logs had no wl_shm
+  fallback line and the Settings/Terminal processes mapped libEGL and
+  libwayland-egl. Screenshots:
+  [Settings](test-reports/2026-12-31-jiuxiao-skia-settings-gpu.png),
+  [File Manager](test-reports/2026-12-31-jiuxiao-skia-file-manager-gpu.png).
+  GitHub Actions run 52997242634 built the first WIP push in 4m 58s and
+  uploaded binaries + logs. The app-EGL commit (7402936) initially failed
+  before compiling because the host lock file was stale; `Cargo.lock` was
+  synced from the VM and the following run rebuilt the branch.
+- **Still not GPU:** the compositor-owned taskbar, taskbar tint, overlay,
+  desktop, lock screen, server-side titlebar, compositor menus, drag labels/
+  ghosts and cursor are still Skia CPU-rasterized into `MemoryRenderBuffer`s
+  before GLES composition. The display-list/SDF/Dual Kawase renderer redesign
+  is not implemented. The EGL fallback, bare-metal GPUs, CI-built binaries in
+  the VM and release-build frame-time measurements were not exercised. The
+  viewer still has no `WouldBlock` flush retry (only File Manager, Settings and
+  Terminal do).
 
 ### Not smoke-tested
 

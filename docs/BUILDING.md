@@ -15,11 +15,18 @@ cargo run --manifest-path examples/hello-sdk/Cargo.toml
 
 Requirements:
 
-- Rust 1.85 or newer (`rust-version` in `Cargo.toml`). The results in
-  [`TESTING.md`](TESTING.md) used 1.101.0.
+- Rust 1.87 or newer (`rust-version` in `Cargo.toml`; skia-safe 0.159 requires
+  1.87). The results in [`TESTING.md`](TESTING.md) used 1.101.0.
 - A C toolchain for host linking (MSVC or MinGW on Windows, system linker on
   Linux).
-- No Qt, CMake, Wayland, or GPU is needed for these commands.
+- No Qt, CMake, Wayland, or GPU is needed for these commands. Building the UI
+  now compiles `skia-safe` with the `gl` feature; on Linux this also needs
+  clang/LLVM, ninja, Python 3, OpenSSL, fontconfig/freetype and GL/EGL headers.
+  `.github/workflows/linux-build.yml` installs them on `ubuntu-24.04`, runs
+  `cargo build --locked` for the binaries and `cargo test --workspace`, and
+  uploads the binaries and logs as workflow artifacts. `skia-bindings` uses a
+  prebuilt Skia binary for matching feature sets and otherwise builds Skia from
+  source in the runner. See [`SKIA_GPU.md`](SKIA_GPU.md).
 
 On Windows with a space in the workspace path, use a `subst` drive (see
 [`ENVIRONMENT.md`](ENVIRONMENT.md)). This is a local workaround, not a project

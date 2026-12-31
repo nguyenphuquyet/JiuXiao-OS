@@ -1,0 +1,31 @@
+warning: applications/viewer/Cargo.toml: file `/home/arch/harmony-1.2.1/applications/viewer/src/main.rs` found to be present in multiple build targets:
+  * `bin` target `jiuxiao-gallery`
+  * `bin` target `jiuxiao-music`
+  * `bin` target `jiuxiao-viewer`
+warning: `jiuxiao-viewer` (manifest) generated 1 warning
+   Compiling jiuxiao-core v0.1.0 (/home/arch/harmony-1.2.1/crates/jiuxiao-core)
+   Compiling jiuxiao-ui v0.1.0 (/home/arch/harmony-1.2.1/framework/jiuxiao-ui)
+   Compiling jiuxiao-runtime v0.1.0 (/home/arch/harmony-1.2.1/runtime/jiuxiao-runtime)
+   Compiling jiuxiao-sdk v0.1.0 (/home/arch/harmony-1.2.1/sdk/jiuxiao-sdk)
+   Compiling jiuxiao-cli v0.1.0 (/home/arch/harmony-1.2.1/tools/jiuxiao-cli)
+warning: function `shrink_to_fit` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1247:4
+     |
+1247 | fn shrink_to_fit(fonts: &Fonts, weight: FontWeight, text: &str, size: f32, room: f32) -> f32 {
+     |    ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `label_lines` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1257:4
+     |
+1257 | fn label_lines<'a>(fonts: &Fonts, label: &'a str, size: f32, room: f32) -> Vec<&'a str> {
+     |    ^^^^^^^^^^^
+
+warning: `jiuxiao-ui` (lib) generated 2 warnings
+   Compiling jiuxiao-viewer v0.1.0 (/home/arch/harmony-1.2.1/applications/viewer)
+   Compiling jiuxiao-settings v0.1.0 (/home/arch/harmony-1.2.1/applications/settings)
+   Compiling jiuxiao-file-manager v0.1.0 (/home/arch/harmony-1.2.1/applications/file-manager)
+   Compiling jiuxiao-terminal v0.1.0 (/home/arch/harmony-1.2.1/applications/terminal)
+   Compiling jiuxiao-compositor v0.1.0 (/home/arch/harmony-1.2.1/compositor/jiuxiao-compositor)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 19m 04s

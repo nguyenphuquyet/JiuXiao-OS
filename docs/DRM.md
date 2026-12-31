@@ -134,12 +134,16 @@ plane.
 
 ## What the GPU UI work is not
 
-The shell UI in `framework/jiuxiao-ui` is still drawn by CPU rasterization
-(`tiny-skia`, `fontdue`, `resvg`) into RGBA pixmaps, which are uploaded as
+The UI drawing backend is now `framework/jiuxiao-gfx` (Skia `skia-safe 0.159`)
+instead of tiny-skia. Apps present through Wayland-EGL/Skia GPU and the
+compositor advertises `zwp_linux_dmabuf_v1`; however the compositor-owned
+taskbar, overlay, desktop, lock screen and server-side titlebar are still
+rasterized by Skia on the CPU into `MemoryRenderBuffer`s, which are uploaded as
 textures and composited by GLES. There is no `DrawCommand` display-list layer,
-no SDF rounded-rect/shadow shader, no Dual Kawase FBO blur chain and no GPU
+no SDF rounded-rect/shadow renderer, no Dual Kawase FBO chain and no GPU
 glyph/icon atlas engine. The blur that exists is the launcher/preview snapshot
-path described above. That larger redesign remains outstanding.
+path described above. That larger redesign remains outstanding; see
+[SKIA_GPU.md](SKIA_GPU.md).
 
 ## Verification (2026-12-29, llvmpipe software GL)
 

@@ -146,6 +146,18 @@ dark-aware viewer colors. The Arch PKGBUILD now also builds and installs
 entries. Browser, App Store, System Monitor and the remaining first-party
 applications do not exist yet.
 
+**Skia GPU migration (branch `feat/skia-gpu`, 2026-12-31).** The UI no longer
+rasterizes with tiny-skia: `framework/jiuxiao-gfx` is a Skia drawing surface
+(`skia-safe 0.159`, feature `gl`) with a tiny-skia-compatible API, and every
+UI/app drawing call goes through it. Settings, File Manager, Viewer/Gallery/
+Music and Terminal create a Wayland-EGL window, install a Skia Ganesh GLES
+context and present frames with a GPU blit; the compositor advertises
+`zwp_linux_dmabuf_v1`. The compositor-owned shell/desktop/lock/titlebar
+surfaces are still Skia CPU-rasterized before GLES composition, so the full
+GPU UI is not finished. Ubuntu builds run in GitHub Actions (`linux-build`);
+187 workspace tests pass on the Skia CPU path. See
+[Skia GPU](docs/SKIA_GPU.md).
+
 ## Status at a glance
 
 Updated 2026-12-31. "Host tests" means `cargo test` on the Windows development
@@ -163,8 +175,10 @@ guest (9m17s); the complete 1.2.6 workspace passed **179 tests, 0 failed**;
 failed**; the complete 1.3.0 workspace (with the File Manager/Settings
 `WouldBlock` fix) passed **187 tests, 0 failed**; the complete 1.3.4 and 1.3.5
 workspaces passed **187 tests, 0 failed** each; and the 1.3.6 test build
-`bl1` built in 2m10s and passed **187 tests, 0 failed** (see
-[Testing](docs/TESTING.md)).
+`bl1` built in 2m10s and passed **187 tests, 0 failed**; the 1.3.7+1.3.8 tree
+with the Skia facade passed **187 tests, 0 failed** on the Skia CPU path and its
+VM builds passed; see [Testing](docs/TESTING.md) and
+[Skia GPU](docs/SKIA_GPU.md).
 
 | Area | State | Evidence |
 |---|---|---|
@@ -186,6 +200,11 @@ workspaces passed **187 tests, 0 failed** each; and the 1.3.6 test build
 
 What has **not** been verified:
 
+- The compositor-owned taskbar, launcher/Control Center, desktop, lock screen
+  and server-side titlebar are still rasterized by Skia on the CPU before GLES
+  composition; only the apps' own windows present through EGL/Skia GPU. The
+  CI-built `feat/skia-gpu` artifacts were not downloaded and run in the VM
+  (runtime checks used the VM build).
 - The DRM/KMS path was exercised only on a virtual display (`vmwgfx` /
   `Virtual-1`, 1280 x 800) with Mesa `llvmpipe` and with VMware SVGA3D hardware
   GL; bare-metal PCI GPUs, GPU passthrough, multi-output and hotplug are not
