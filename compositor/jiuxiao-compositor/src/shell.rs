@@ -1,4 +1,4 @@
-﻿//! Shell host: owns the persisted configuration, the application catalog and
+//! Shell host: owns the persisted configuration, the application catalog and
 //! the software-rendered taskbar/overlay buffers used by the compositor.
 //!
 //! This module deliberately contains no Wayland protocol state. Window
@@ -38,13 +38,15 @@ use smithay::{
 use jiuxiao_gfx::Pixmap;
 use tracing::{info, warn};
 
-pub struct ShellBuffers {
-    pub width: i32,
-    pub height: i32,
-    pub wallpaper: MemoryRenderBuffer,
-    pub taskbar: MemoryRenderBuffer,
-    pub taskbar_tint: MemoryRenderBuffer,
-    pub overlay: Option<MemoryRenderBuffer>,
+    pub struct ShellBuffers {
+        pub width: i32,
+        pub height: i32,
+        /// Skia GPU-backed surfaces (or CPU fallback pixmaps when the Skia GPU
+        /// context is unavailable); the renderer turns them into GL textures.
+        pub wallpaper: Pixmap,
+        pub taskbar: Pixmap,
+        pub taskbar_tint: Pixmap,
+        pub overlay: Option<Pixmap>,
     pub taskbar_y: i32,
     /// Top of the cropped overlay band. Overlays never include the taskbar.
     pub overlay_y: i32,
@@ -907,23 +909,14 @@ impl ShellHost {
             .map(|frame| frame.preview_thumbs.clone())
             .unwrap_or_default();
 
-        let Some(wallpaper_buffer) = buffer_from_pixmap(&wallpaper) else {
-            return;
-        };
-        let Some(taskbar_buffer) = buffer_from_pixmap(&taskbar.pixmap) else {
-            return;
-        };
-        let Some(taskbar_tint_buffer) = buffer_from_pixmap(&taskbar.glass_tint) else {
-            return;
-        };
-        let overlay_buffer = overlay.and_then(|frame| buffer_from_pixmap(&frame.pixmap));
+        let overlay = overlay.map(|frame| frame.pixmap);
         self.buffers = Some(ShellBuffers {
             width,
             height,
-            wallpaper: wallpaper_buffer,
-            taskbar: taskbar_buffer,
-            taskbar_tint: taskbar_tint_buffer,
-            overlay: overlay_buffer,
+            wallpaper,
+            taskbar: taskbar.pixmap,
+            taskbar_tint: taskbar.glass_tint,
+            overlay,
             taskbar_y,
             overlay_y,
             taskbar_hits,

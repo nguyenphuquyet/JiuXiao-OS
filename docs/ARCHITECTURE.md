@@ -42,7 +42,7 @@ public SDK is deliberately independent of compositor internals.
 | `framework/jiuxiao-ui` | Software-rasterized RGBA scenes for taskbar, launcher, Control Center, wallpaper, window chrome and File Manager; palette, typography, official HMSymbol catalog and first-party app artwork; navigation helpers; decoration policy tokens | No Wayland connection; not a retained-mode application toolkit; no blur |
 | `sdk/jiuxiao-sdk` | Versioned public data types and the `DesktopIntegration` trait; permission and API validation | No runtime implementation of privileged services |
 | `runtime/jiuxiao-runtime` | `ApplicationRuntime`: catalog + environment, argv construction, terminal wrapping, controlled environment, spawning | No shell invocation, no DBus activation, no sandbox, no permission mediation |
-| `compositor/jiuxiao-compositor` | Wayland compositor, window management, input routing, shell state and rendering integration; nested winit backend and a single-output Linux DRM/KMS backend (libseat, udev/libinput, GBM/EGL/GLES) | No XWayland, no multi-output session management, no hardware cursor plane or direct scan-out; the shell itself is still CPU-rasterized |
+| `compositor/jiuxiao-compositor` | Wayland compositor, window management, input routing, shell state and rendering integration; nested winit backend and a single-output Linux DRM/KMS backend (libseat, udev/libinput, GBM/EGL/GLES) | No XWayland, no multi-output session management, no hardware cursor plane or direct scan-out; wallpaper, taskbar, tint and overlay are Skia GPU textures, while the remaining shell surfaces (`MemoryRenderBuffer`s) are still CPU-rasterized |
 | `applications/file-manager` | Native Wayland File Manager with XDG locations, tabs/history, search, sorted list/grid views, clipboard operations, trash/delete, previews, recent files and desktop entry | No SDK service integration, sandbox, removable-media abstraction or translation layer yet |
 | `tools/jiuxiao-cli` | `jiuxiao create/build/run/package/install/doctor/templates` | Does not install itself; packaging is cargo-only today |
 
@@ -87,9 +87,11 @@ unprivileged child processes with no handle to compositor memory.
 - **Snapshot:** `ShellSnapshot` is the plain-data view of apps, pinned/running
   state, clock, palette, DND, launcher/quick-settings state, and layout
   parameters. `jiuxiao-ui` renders it; it never reads config or the catalog.
-- **Rendering:** `ShellUi` returns `Pixmap`s and hit regions. `ShellHost`
-  converts them to Smithay `MemoryRenderBuffer`s, which are uploaded by the
-  GLES renderer. See [`architecture/RENDERING.md`](architecture/RENDERING.md).
+- **Rendering:** `ShellUi` returns `Pixmap`s and hit regions. The shell's
+  wallpaper, taskbar, taskbar tint and overlay stay as Skia GPU pixmaps and are
+  wrapped in Smithay `GlesTexture` / `TextureRenderElement`s; the remaining
+  surfaces are converted to `MemoryRenderBuffer`s and uploaded by the GLES
+  renderer. See [`architecture/RENDERING.md`](architecture/RENDERING.md).
 - **Input:** the pointer first leaves the shell when taskbar or an open overlay
   covers the point; otherwise the surface under the pointer is computed from
   layer-shell surfaces and windows (in that z-order). Keyboard shortcuts are
@@ -120,7 +122,9 @@ or another mechanism) is still to be designed; see
 ## Current architectural limitations
 
 - The built-in shell is **not** a Wayland client and does not use layer-shell.
-  It is in-process state rendered to memory buffers. Layer-shell is implemented
+  It is in-process state rendered to Skia pixmaps (GPU textures for wallpaper,
+  taskbar, tint and overlay; memory buffers for the remaining surfaces).
+  Layer-shell is implemented
   for external clients, including rendering and pointer hit-testing.
 - No session manager, systemd unit, lock screen, login, or shutdown flow is
   integrated. `jiuxiao-compositor` is nested and stops when its winit window

@@ -1,4 +1,4 @@
-﻿//! Central HarmonyOS Symbol catalog.
+//! Central HarmonyOS Symbol catalog.
 //!
 //! Every variant maps one semantic UI role to a named symbol in the official
 //! `HMSymbolVF.ttf` font. The font is embedded unmodified under the HarmonyOS
@@ -335,7 +335,9 @@ pub fn draw_wifi(pixmap: &mut Pixmap, level: u8, cx: f32, cy: f32, size: f32, co
     draw(pixmap, Symbol::Wifi, cx, cy, size, faded, fonts);
 
     let side = (size * 2.0).ceil() as u32;
-    let Some(mut strong) = Pixmap::new(side, side) else {
+    // The dot cutout edits pixels directly, so start from a CPU raster and
+    // let the final draw_pixmap upload it into a GPU target.
+    let Some(mut strong) = Pixmap::new_raster(side, side) else {
         return;
     };
     // Whole-pixel origin, so both layers rasterise on the same grid.

@@ -5,6 +5,7 @@
 //! and presents [`jiuxiao_gfx::Pixmap`] frames into the Wayland window with a
 //! GPU-to-GPU blit and `eglSwapBuffers` (no `wl_shm` staging).
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -15,6 +16,30 @@ use wayland_egl::WlEglSurface;
 pub type Egl = egl::DynamicInstance<egl::EGL1_5>;
 
 const EGL_NONE: egl::Int = egl::NONE;
+
+thread_local! {
+    static DEFAULT_EGL: RefCell<Option<Arc<Egl>>> = const { RefCell::new(None) };
+}
+
+/// Install Skia's GPU context on this thread using a lazily loaded `libEGL`.
+/// The compositor calls this after binding its GlesRenderer; when it returns
+/// false the caller keeps the CPU raster fallback.
+pub fn install_skia_default() -> bool {
+    if jiuxiao_gfx::gpu_available() {
+        return true;
+    }
+    let egl = DEFAULT_EGL.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = load_egl().ok();
+        }
+        slot.clone()
+    });
+    let Some(egl) = egl else {
+        return false;
+    };
+    install_skia_from_egl(&egl).is_ok()
+}
 
 pub fn load_egl() -> Result<Arc<Egl>, String> {
     let instance = unsafe { Egl::load_required().map_err(|error| error.to_string())? };

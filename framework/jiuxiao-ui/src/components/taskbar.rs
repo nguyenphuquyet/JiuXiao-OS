@@ -1,4 +1,4 @@
-﻿//! Reference-matched, dynamic taskbar scene.
+//! Reference-matched, dynamic taskbar scene.
 //!
 //! The visual chrome follows the 1618×112 reference supplied on 2026-12-27:
 //! a 64 px light frosted strip, a left launcher/search cluster, a centred app
@@ -1498,7 +1498,9 @@ fn draw_avatar(pixmap: &mut Pixmap, cx: f32, cy: f32, radius: f32) {
         return;
     }
     let size = (radius * 2.0).ceil() as u32 + 4;
-    let Some(mut art) = Pixmap::new(size, size) else {
+    // Direct pixel painting needs a CPU target; upload it once into the GPU
+    // taskbar instead of forcing a GPU->CPU readback on every shell redraw.
+    let Some(mut art) = Pixmap::new_raster(size, size) else {
         return;
     };
     let half = size as f32 * 0.5;
@@ -1549,7 +1551,7 @@ fn draw_avatar(pixmap: &mut Pixmap, cx: f32, cy: f32, radius: f32) {
 // ---------------------------------------------------------------------------
 
 fn system_icon_art(icon: SystemIcon, fonts: &Fonts) -> Pixmap {
-    let mut canvas = Pixmap::new(52, 52).expect("fixed icon canvas");
+    let mut canvas = Pixmap::new_raster(52, 52).expect("fixed icon canvas");
     let builtin = match icon {
         SystemIcon::Start => "org.jiuxiao.launchpad",
         SystemIcon::TaskView => "org.jiuxiao.taskview",
@@ -1565,7 +1567,7 @@ fn system_icon_art(icon: SystemIcon, fonts: &Fonts) -> Pixmap {
         );
         return canvas;
     }
-    let mut tile = Pixmap::new(40, 40).expect("fixed icon tile");
+    let mut tile = Pixmap::new_raster(40, 40).expect("fixed icon tile");
     match icon {
         SystemIcon::Start => draw_start(&mut tile, fonts),
         SystemIcon::TaskView => draw_task_view(&mut tile, fonts),

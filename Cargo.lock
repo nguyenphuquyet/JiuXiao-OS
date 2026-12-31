@@ -1140,6 +1140,7 @@ dependencies = [
  "image",
  "jiuxiao-core",
  "jiuxiao-gfx",
+ "jiuxiao-gpu",
  "jiuxiao-runtime",
  "jiuxiao-ui",
  "libc",

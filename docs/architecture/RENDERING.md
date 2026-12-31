@@ -3,11 +3,12 @@
 ## Pipeline
 
 ```text
-jiuxiao-ui (tiny-skia + fontdue + resvg)
-        │  premultiplied RGBA pixmap
+jiuxiao-ui (Skia skia-safe + fontdue + resvg)
+        │  premultiplied RGBA pixmap (Skia GPU surface in the compositor)
         ▼
-MemoryRenderBuffer::from_slice (Fourcc::Abgr8888)
-        │  uploaded by GlesRenderer
+Pixmap::present_to_framebuffer into a GlesTexture (shell: wallpaper, taskbar,
+taskbar tint, overlay), or MemoryRenderBuffer::from_slice (remaining surfaces)
+        │  TextureRenderElement / MemoryRenderBufferRenderElement
         ▼
 OutputDamageTracker::render_output(elements, clear colour)
         │  front-to-back element list
@@ -17,8 +18,9 @@ winit nested surface (EGL/GLES)
 
 Client windows are rendered by Smithay's `WaylandSurfaceRenderElement` through
 `space_render_elements`; layer-shell surfaces use `AsRenderElements` for
-`LayerSurface`. Shell memory elements are uploaded from the pixmaps produced
-by `jiuxiao-ui`.
+`LayerSurface`. GPU shell pixmaps are blitted into a Smithay-owned GL texture
+and submitted as `TextureRenderElement`; CPU fallback pixmaps are uploaded as
+memory elements.
 
 ## Element order
 
@@ -27,9 +29,9 @@ overlay, `Overlay`/`Top` layer-shell surfaces, windows, `Bottom`/`Background`
 layer-shell surfaces, wallpaper. Fullscreen hides the built-in shell
 (taskbar and overlay); external layer surfaces remain.
 
-The `MemoryRenderBuffer` for the wallpaper is full-output and opaque, so the
-damage tracker has an opaque base. The shell taskbar and overlay are
-translucent; blending is done by the GLES renderer. The current winit loop
+The wallpaper element is full-output and opaque, so the damage tracker has an
+opaque base. The shell taskbar and overlay are translucent; blending is done by
+the GLES renderer. The current winit loop
 reports the full window as damage each frame and requests a redraw after each
 frame; damage tracking is wired but not yet exploited for partial updates.
 

@@ -135,11 +135,14 @@ plane.
 ## What the GPU UI work is not
 
 The UI drawing backend is now `framework/jiuxiao-gfx` (Skia `skia-safe 0.159`)
-instead of tiny-skia. Apps present through Wayland-EGL/Skia GPU and the
-compositor advertises `zwp_linux_dmabuf_v1`; however the compositor-owned
-taskbar, overlay, desktop, lock screen and server-side titlebar are still
+instead of tiny-skia. Apps present through Wayland-EGL/Skia GPU, the compositor
+advertises `zwp_linux_dmabuf_v1`, and its wallpaper, taskbar, taskbar tint and
+launcher/Control Center overlay are drawn into Skia GPU surfaces and composed
+as `GlesTexture` / `TextureRenderElement`. Desktop, lock screen, task view,
+server-side titlebar, compositor menus, drag ghosts and cursor are still
 rasterized by Skia on the CPU into `MemoryRenderBuffer`s, which are uploaded as
-textures and composited by GLES. There is no `DrawCommand` display-list layer,
+textures and composited by GLES. Shell textures are created while building
+each frame rather than cached. There is no `DrawCommand` display-list layer,
 no SDF rounded-rect/shadow renderer, no Dual Kawase FBO chain and no GPU
 glyph/icon atlas engine. The blur that exists is the launcher/preview snapshot
 path described above. That larger redesign remains outstanding; see

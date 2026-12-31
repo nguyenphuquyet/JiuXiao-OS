@@ -146,16 +146,19 @@ dark-aware viewer colors. The Arch PKGBUILD now also builds and installs
 entries. Browser, App Store, System Monitor and the remaining first-party
 applications do not exist yet.
 
-**Skia GPU migration (branch `feat/skia-gpu`, 2026-12-31).** The UI no longer
+**Skia GPU migration (2026-12-31).** The UI no longer
 rasterizes with tiny-skia: `framework/jiuxiao-gfx` is a Skia drawing surface
 (`skia-safe 0.159`, feature `gl`) with a tiny-skia-compatible API, and every
 UI/app drawing call goes through it. Settings, File Manager, Viewer/Gallery/
 Music and Terminal create a Wayland-EGL window, install a Skia Ganesh GLES
 context and present frames with a GPU blit; the compositor advertises
-`zwp_linux_dmabuf_v1`. The compositor-owned shell/desktop/lock/titlebar
-surfaces are still Skia CPU-rasterized before GLES composition, so the full
-GPU UI is not finished. Ubuntu builds run in GitHub Actions (`linux-build`);
-187 workspace tests pass on the Skia CPU path. See
+`zwp_linux_dmabuf_v1`. The compositor's wallpaper, taskbar, taskbar tint and
+launcher/Control Center overlay are drawn in Skia GPU surfaces and enter the
+scene as `GlesTexture` / `TextureRenderElement`; desktop, lock screen, task
+view, server-side titlebar, compositor menus, drag ghosts and cursor are still
+Skia CPU-rasterized, so the full GPU UI is not finished. Ubuntu builds run in
+GitHub Actions (`linux-build`); 187 workspace tests pass on the Skia CPU path.
+See
 [Skia GPU](docs/SKIA_GPU.md).
 
 ## Status at a glance
@@ -200,17 +203,18 @@ VM builds passed; see [Testing](docs/TESTING.md) and
 
 What has **not** been verified:
 
-- The compositor-owned taskbar, launcher/Control Center, desktop, lock screen
-  and server-side titlebar are still rasterized by Skia on the CPU before GLES
-  composition; only the apps' own windows present through EGL/Skia GPU. The
-  CI-built `feat/skia-gpu` artifacts were not downloaded and run in the VM
-  (runtime checks used the VM build).
+- The compositor's wallpaper, taskbar, taskbar tint and launcher/Control
+  Center overlay run through Skia GPU and `TextureRenderElement`. Desktop,
+  lock screen, task view, server-side titlebar, compositor menus, drag ghosts
+  and cursor are still rasterized by Skia on the CPU before GLES composition.
+  The CI-built artifacts were not downloaded and run in the VM (runtime checks
+  used the VM build).
 - The DRM/KMS path was exercised only on a virtual display (`vmwgfx` /
   `Virtual-1`, 1280 x 800) with Mesa `llvmpipe` and with VMware SVGA3D hardware
   GL; bare-metal PCI GPUs, GPU passthrough, multi-output and hotplug are not
-  verified. It is not yet packaged as a display-manager login session, and the
-  shell UI is still rasterized on the CPU before GLES composition (the
-  display-list / SDF / Dual Kawase GPU UI redesign is not implemented).
+  verified. It is not yet packaged as a display-manager login session, and
+  most shell surfaces are still rasterized on the CPU before GLES composition
+  (the display-list / SDF / Dual Kawase GPU UI redesign is not implemented).
 - The 1.1.2 lock screen was verified for PAM password unlock, wrong-password
   handling, client hiding and idle rendering. Avatar editing and password
   change were not exercised end to end. The display name is stored in

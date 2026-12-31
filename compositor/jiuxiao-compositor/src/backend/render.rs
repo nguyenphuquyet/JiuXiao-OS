@@ -13,7 +13,8 @@ use smithay::{
         allocator::Fourcc,
         renderer::{
             element::{
-                memory::MemoryRenderBufferRenderElement,
+                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+                texture::{TextureBuffer, TextureRenderElement},
                 surface::{
                     render_elements_from_surface_tree, WaylandSurfaceRenderElement,
                     WaylandSurfaceTexture,
@@ -49,13 +50,96 @@ smithay::backend::renderer::element::render_elements! {
     Layer=WaylandSurfaceRenderElement<GlesRenderer>,
     Window=WindowRenderElement,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
+    Texture=TextureRenderElement<GlesTexture>,
     Preview=RoundedTextureElement,
     Glass=GlassCardElement,
+}
+
+/// Draw a Skia GPU pixmap into a fresh Smithay texture (GL texture + temporary
+/// FBO) or fall back to a memory upload when the Skia GPU context is absent.
+fn shell_element(
+    renderer: &mut GlesRenderer,
+    pixmap: &jiuxiao_gfx::Pixmap,
+    location: (f64, f64),
+) -> anyhow::Result<JiuXiaoRenderElement> {
+    if pixmap.is_gpu() && jiuxiao_gfx::gpu_available() {
+        if let Ok(texture) = pixmap_texture(renderer, pixmap) {
+            let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
+            let element = TextureRenderElement::from_texture_buffer(
+                location,
+                &buffer,
+                None,
+                None,
+                None,
+                Kind::Unspecified,
+            );
+            return Ok(JiuXiaoRenderElement::Texture(element));
+        }
+    }
+    let buffer = MemoryRenderBuffer::from_slice(
+        pixmap.data(),
+        Fourcc::Abgr8888,
+        (pixmap.width() as i32, pixmap.height() as i32),
+        1,
+        Transform::Normal,
+        None,
+    );
+    Ok(JiuXiaoRenderElement::Memory(
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            location,
+            &buffer,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        )?,
+    ))
+}
+
+fn pixmap_texture(
+    renderer: &mut GlesRenderer,
+    pixmap: &jiuxiao_gfx::Pixmap,
+) -> anyhow::Result<GlesTexture> {
+    let (width, height) = (pixmap.width() as i32, pixmap.height() as i32);
+    if width <= 0 || height <= 0 {
+        anyhow::bail!("empty shell pixmap");
+    }
+    let texture: GlesTexture =
+        renderer.create_buffer(Fourcc::Abgr8888, Size::from((width, height)))?;
+    let texture_id = texture.tex_id();
+    let mut fbo: ffi::types::GLuint = 0;
+    let mut previous: ffi::types::GLint = 0;
+    renderer.with_context(|gl| unsafe {
+        gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut previous);
+        gl.GenFramebuffers(1, &mut fbo);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+        gl.FramebufferTexture2D(
+            ffi::FRAMEBUFFER,
+            ffi::COLOR_ATTACHMENT0,
+            ffi::TEXTURE_2D,
+            texture_id,
+            0,
+        );
+    })?;
+    let rendered = pixmap.present_to_framebuffer(width, height, fbo);
+    jiuxiao_gfx::gpu_flush();
+    renderer.with_context(|gl| unsafe {
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, previous as u32);
+        gl.DeleteFramebuffers(1, &fbo);
+    })?;
+    if !rendered {
+        anyhow::bail!("Skia could not draw the shell pixmap into a GL texture");
+    }
+    Ok(texture)
 }
 
 /// Update shell state, window decorations and UI buffers before building a
 /// frame. `size` is the physical output size.
 pub fn prepare_frame(state: &mut JiuXiaoState, size: Size<i32, Physical>) {
+    // The previous frame was drawn by Smithay's GLES renderer on the same
+    // context that Skia uses. Re-sync Skia's cached GL state before it draws.
+    jiuxiao_gfx::reset_gpu_context();
     state.desktop.set_dark(state.shell.snapshot.dark);
     state.desktop.flush();
     state.sync_shell_windows();
@@ -168,8 +252,10 @@ pub fn build_scene(
     if let Some(lock) = state.lock.as_mut() {
         lock.prepare(size.w, size.h);
         let mut elements = Vec::new();
-        let wallpaper = state.shell.buffers.as_ref().map(|buffers| &buffers.wallpaper);
-        for buffer in lock.buffer.iter().chain(wallpaper) {
+        if let Some(buffers) = state.shell.buffers.as_ref() {
+            elements.push(shell_element(renderer, &buffers.wallpaper, (0.0, 0.0))?);
+        }
+        for buffer in lock.buffer.iter() {
             elements.push(JiuXiaoRenderElement::Memory(
                 MemoryRenderBufferRenderElement::from_buffer(
                     renderer, (0.0, 0.0), buffer, None, None, None, Kind::Unspecified,
@@ -223,17 +309,7 @@ pub fn build_scene(
         ));
     }
     if let Some(buffers) = &state.shell.buffers {
-        background_elements.push(JiuXiaoRenderElement::Memory(
-            MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                (0.0, 0.0),
-                &buffers.wallpaper,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            )?,
-        ));
+        background_elements.push(shell_element(renderer, &buffers.wallpaper, (0.0, 0.0))?);
     }
 
     // The window-preview flyout is the only shell surface that needs a
@@ -287,40 +363,15 @@ pub fn build_scene(
     // windows cannot wash out the bar by overlapping it.
     if state.fullscreen.is_none() {
         if let Some(buffers) = &state.shell.buffers {
-            elements.push(JiuXiaoRenderElement::Memory(
-                MemoryRenderBufferRenderElement::from_buffer(
-                    renderer,
-                    (0.0, f64::from(buffers.taskbar_y)),
-                    &buffers.taskbar,
-                    None,
-                    None,
-                    None,
-                    Kind::Unspecified,
-                )?,
-            ));
-            elements.push(JiuXiaoRenderElement::Memory(
-                MemoryRenderBufferRenderElement::from_buffer(
-                    renderer,
-                    (0.0, f64::from(buffers.taskbar_y)),
-                    &buffers.taskbar_tint,
-                    None,
-                    None,
-                    None,
-                    Kind::Unspecified,
-                )?,
-            ));
+            let taskbar_y = f64::from(buffers.taskbar_y);
+            elements.push(shell_element(renderer, &buffers.taskbar, (0.0, taskbar_y))?);
+            elements.push(shell_element(renderer, &buffers.taskbar_tint, (0.0, taskbar_y))?);
             if let Some(overlay) = &buffers.overlay {
-                elements.push(JiuXiaoRenderElement::Memory(
-                    MemoryRenderBufferRenderElement::from_buffer(
-                        renderer,
-                        (0.0, f64::from(buffers.overlay_y)),
-                        overlay,
-                        None,
-                        None,
-                        None,
-                        Kind::Unspecified,
-                    )?,
-                ));
+                elements.push(shell_element(
+                    renderer,
+                    overlay,
+                    (0.0, f64::from(buffers.overlay_y)),
+                )?);
             }
         }
     }
@@ -488,8 +539,6 @@ pub fn render_winit_frame(
     // whole output as damage. Age 0 is the correct damage-tracker input here.
     let age = 0;
 
-    prepare_frame(state, size);
-
     let Some(render_output) = state.output.clone() else {
         error!("frame render failed: no output");
         return;
@@ -497,6 +546,8 @@ pub fn render_winit_frame(
 
     let render_result = (|| -> anyhow::Result<()> {
         let (renderer, mut framebuffer) = backend.bind()?;
+        jiuxiao_gpu::install_skia_default();
+        prepare_frame(state, size);
         let elements = build_scene(state, &render_output, renderer, size)?;
         if let Some(tracker) = state.damage_tracker.as_mut() {
             tracker.render_output(
@@ -531,23 +582,20 @@ fn task_view_elements(
     renderer: &mut GlesRenderer,
 ) -> anyhow::Result<Vec<JiuXiaoRenderElement>> {
     let mut elements = Vec::new();
-    for (y, buffer) in [
-        (buffers.taskbar_y, &buffers.taskbar),
-        (buffers.taskbar_y, &buffers.taskbar_tint),
-        (0, &view.buffer),
-    ] {
-        elements.push(JiuXiaoRenderElement::Memory(
-            MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                (0.0, f64::from(y)),
-                buffer,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            )?,
-        ));
-    }
+    let taskbar_y = f64::from(buffers.taskbar_y);
+    elements.push(shell_element(renderer, &buffers.taskbar, (0.0, taskbar_y))?);
+    elements.push(shell_element(renderer, &buffers.taskbar_tint, (0.0, taskbar_y))?);
+    elements.push(JiuXiaoRenderElement::Memory(
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            (0.0, 0.0),
+            &view.buffer,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        )?,
+    ));
     for (index, (window, card)) in view.windows.iter().zip(&view.cards).enumerate() {
         let thumb = jiuxiao_ui::PreviewThumbnail {
             card: index,
@@ -569,17 +617,7 @@ fn task_view_elements(
             renderer, effects, window, &thumb, decoration,
         ));
     }
-    elements.push(JiuXiaoRenderElement::Memory(
-        MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            (0.0, 0.0),
-            &buffers.wallpaper,
-            None,
-            None,
-            None,
-            Kind::Unspecified,
-        )?,
-    ));
+    elements.push(shell_element(renderer, &buffers.wallpaper, (0.0, 0.0))?);
     Ok(elements)
 }
 

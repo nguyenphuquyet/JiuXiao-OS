@@ -89,6 +89,17 @@ pub fn gpu_flush() {
     });
 }
 
+/// Tell Skia that GL state was changed outside its knowledge (for example by
+/// Smithay's renderer sharing the same context) so it resends bindings and
+/// buffer state before its next draw.
+pub fn reset_gpu_context() {
+    GPU.with(|gpu| {
+        if let Some(context) = gpu.borrow_mut().as_mut() {
+            context.reset(None);
+        }
+    });
+}
+
 #[derive(Clone, Debug)]
 pub struct GradientStop {
     pub position: f32,
@@ -315,6 +326,15 @@ impl Pixmap {
         }
         if let Some(gpu) = Self::new_gpu_offscreen(width, height) {
             return Some(gpu);
+        }
+        Self::new_raster(width, height)
+    }
+
+    /// Allocate a CPU-raster Skia pixmap even when a GPU context is installed.
+    /// Used for one-time static art (icons) that is cached and later uploaded.
+    pub fn new_raster(width: u32, height: u32) -> Option<Self> {
+        if width == 0 || height == 0 {
+            return None;
         }
         let len = usize::try_from(width).ok()? * usize::try_from(height).ok()? * 4;
         Some(Self {
@@ -631,7 +651,12 @@ impl Pixmap {
                 cpu.image = Some(image.clone());
                 Some(image)
             }
-            Inner::Gpu(surface) => Some(surface.image_snapshot()),
+            Inner::Gpu(surface) => {
+                // Make pending draws (including nested GPU pixmaps) visible to
+                // the snapshot before another surface samples it.
+                gpu_flush();
+                Some(surface.image_snapshot())
+            }
         }
     }
 
@@ -835,7 +860,7 @@ impl Pixmap {
 
     /// Draw this pixmap into an OpenGL framebuffer (for example an EGL window
     /// surface's default framebuffer 0) with a single GPU blit.
-    pub fn present_to_framebuffer(&mut self, width: i32, height: i32, fboid: u32) -> bool {
+    pub fn present_to_framebuffer(&self, width: i32, height: i32, fboid: u32) -> bool {
         let Some(image) = self.skia_image() else {
             return false;
         };
@@ -844,6 +869,9 @@ impl Pixmap {
             let Some(context) = borrow.as_mut() else {
                 return false;
             };
+            // The caller may have bound this FBO and changed GL state outside
+            // Skia (the compositor's Smithay renderer does exactly that).
+            context.reset(None);
             let target = backend_render_targets::make_gl(
                 (width, height),
                 None,

@@ -298,6 +298,10 @@ impl DrmState {
 
         let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
             .map_err(|error| format!("could not initialize the EGL display: {error}"))?;
+        // A device switch or VT recreate builds a new EGL context; drop the
+        // Skia DirectContext that referenced the previous one before creating
+        // a new renderer. The next frame installs a fresh Skia context.
+        jiuxiao_gfx::remove_gpu_context();
         let egl_context = EGLContext::new(&egl_display)
             .map_err(|error| format!("could not create the EGL context: {error}"))?;
         let mut renderer = unsafe { GlesRenderer::new(egl_context) }
@@ -660,6 +664,7 @@ impl DrmState {
         let size = mode.size;
         let software_gl = *software_gl;
 
+        jiuxiao_gpu::install_skia_default();
         render::prepare_frame(state, size);
         let cursor_icon = state.cursor_icon;
         let mut elements = match render::build_scene(state, &active.output, renderer, size) {
@@ -760,7 +765,6 @@ impl DrmState {
                 needs_redraw.store(true, Ordering::Release);
             }
         }
-
         let mut display_handle = state.display_handle.clone();
         render::finish_frame(state, &mut display_handle, &active.output);
     }

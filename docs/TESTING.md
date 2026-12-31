@@ -888,14 +888,25 @@ Additional template smoke tests:
   before compiling because the host lock file was stale; `Cargo.lock` was
   synced from the VM and run 52999649880 rebuilt the branch successfully in
   9m 59s (build, workspace tests, artifact upload).
-- **Still not GPU:** the compositor-owned taskbar, taskbar tint, overlay,
-  desktop, lock screen, server-side titlebar, compositor menus, drag labels/
-  ghosts and cursor are still Skia CPU-rasterized into `MemoryRenderBuffer`s
-  before GLES composition. The display-list/SDF/Dual Kawase renderer redesign
-  is not implemented. The EGL fallback, bare-metal GPUs, CI-built binaries in
-  the VM and release-build frame-time measurements were not exercised. The
-  viewer still has no `WouldBlock` flush retry (only File Manager, Settings and
-  Terminal do).
+- **Shell GPU follow-up (2026-12-31):** the compositor now draws wallpaper,
+  taskbar, taskbar tint and launcher/Control Center overlay into Skia GPU
+  surfaces and submits them as `GlesTexture` / `TextureRenderElement`. Session
+  `jiuxiao-drm-158` was verified with a clean app log, and a fresh session
+  `jiuxiao-drm-159` showed the taskbar upright from the first frame before any
+  pointer input
+  ([shell GPU](test-reports/2026-12-31-jiuxiao-shell-gpu.png)). The VM workspace
+  test run passed **187 tests, 0 failed**
+  ([log](test-reports/2026-12-31-jiuxiao-shell-gpu-tests.log)). Still on the
+  CPU path: desktop icons/selection, lock screen, server-side titlebar, task
+  view, compositor menus, drag labels/ghosts and cursor. Shell textures are
+  currently created per scene build, not cached. Some VM starts still print a
+  single Mesa `GL_INVALID_OPERATION` warning during the first seconds while
+  Smithay and Skia share one GL context; the captured frames were correct.
+  The display-list/SDF/Dual
+  Kawase renderer redesign is not implemented. The EGL fallback, bare-metal
+  GPUs, CI-built binaries in the VM and release-build frame-time measurements
+  were not exercised. The viewer still has no `WouldBlock` flush retry (only
+  File Manager, Settings and Terminal do).
 
 ### Not smoke-tested
 

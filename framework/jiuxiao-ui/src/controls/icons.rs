@@ -159,7 +159,7 @@ fn render_raster(bytes: &[u8], size: u32) -> Result<Pixmap, String> {
 pub fn render_monogram(label: &str, size: u32, fonts: &Fonts) -> Pixmap {
     let size_f = size as f32;
     let accent = monogram_accent(label);
-    let mut pixmap = Pixmap::new(size, size).expect("nonzero icon size");
+    let mut pixmap = Pixmap::new_raster(size, size).expect("nonzero icon size");
     let inset = (size_f * 0.035).max(1.0);
     let radius = size_f * 0.26;
 
