@@ -1,13 +1,15 @@
 //! Image viewer, music player and the "Open with" dialog.
 //! Keys: ←/→ previous/next, +/- zoom, Space pause, Esc close.
 mod content;
+mod media;
 
 use std::{io::Write, os::fd::AsFd};
 use wayland_client::{delegate_noop, protocol::*, Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 struct App {
-    content: content::Content,
+    content: Option<content::Content>,
+    media: Option<media::Media>,
     size: (i32, i32),
     pointer: (f32, f32),
     shm: Option<wl_shm::WlShm>,
@@ -21,7 +23,11 @@ impl App {
     fn draw(&mut self, qh: &QueueHandle<Self>) -> std::io::Result<()> {
         let (Some(shm), Some(surface)) = (&self.shm, &self.surface) else { return Ok(()) };
         let (w, h) = self.size;
-        let mut data = self.content.draw(w as u32, h as u32);
+        let mut data = match (&mut self.media, &self.content) {
+            (Some(m), _) => m.draw(w as u32, h as u32),
+            (_, Some(c)) => c.draw(w as u32, h as u32),
+            _ => return Ok(()),
+        };
         data.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         let mut file = tempfile::tempfile()?;
         file.write_all(&data)?;
@@ -89,11 +95,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
         match event {
             wl_pointer::Event::Enter { surface_x, surface_y, .. } | wl_pointer::Event::Motion { surface_x, surface_y, .. } => app.pointer = (surface_x as f32, surface_y as f32),
             wl_pointer::Event::Button { button: 272, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
-                app.running &= app.content.click(app.pointer, app.size);
+                if let Some(m) = &mut app.media { m.click(app.pointer, app.size) }
+                if let Some(c) = &mut app.content { app.running &= c.click(app.pointer, app.size) }
                 app.dirty = true;
             }
             wl_pointer::Event::Axis { value, .. } => {
-                app.content.zoom(if value < 0.0 { 1.1 } else { 0.9 });
+                if let Some(m) = &mut app.media { m.scroll(value > 0.0) }
+                if let Some(c) = &mut app.content { c.zoom(if value < 0.0 { 1.1 } else { 0.9 }) }
                 app.dirty = true;
             }
             _ => {}
@@ -103,14 +111,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
     fn event(app: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } = event {
-            match key {
-                1 => app.running = false,
-                105 => app.content.step(-1),
-                106 => app.content.step(1),
-                13 => app.content.zoom(1.25),
-                12 => app.content.zoom(0.8),
-                57 => app.content.toggle_pause(),
-                _ => return,
+            if key == 1 { app.running = false; }
+            if let Some(m) = &mut app.media {
+                match key { 105 => m.step(-1), 106 => m.step(1), 57 => m.toggle(), _ => {} }
             }
             app.dirty = true;
         }
@@ -128,29 +131,61 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for App {
     }
 }
 
+/// Hand `path` to an application. False when none can open it.
+fn open(path: &std::path::Path) -> bool {
+    use std::process::Command;
+    if let Some(app) = media::app_for(path) {
+        let sibling = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(app)));
+        return Command::new(sibling.unwrap_or_else(|| app.into())).arg(path).spawn().is_ok();
+    }
+    match Command::new("gio").arg("open").arg(path).status() {
+        Ok(status) => status.success(),
+        Err(_) => Command::new("xdg-open").arg(path).status().is_ok_and(|s| s.success()),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let first = args.next().ok_or("usage: jiuxiao-viewer [--open-with] FILE")?;
-    let chooser = first == "--open-with";
-    let path = if chooser { args.next().ok_or("missing FILE")? } else { first };
-    let content = content::Content::new(std::path::absolute(path)?, chooser);
+    let mut args: Vec<_> = std::env::args_os().collect();
+    let program = args.remove(0).to_string_lossy().into_owned();
+    let chooser = args.first().is_some_and(|a| a == "--open-with");
+    let opener = args.first().is_some_and(|a| a == "--open");
+    if chooser || opener { args.remove(0); }
+    let path = args.first().map(std::path::absolute).transpose()?;
+    let music = program.ends_with("jiuxiao-music");
+    if opener && path.as_deref().is_some_and(open) {
+        return Ok(());
+    }
+    let content = path.as_ref().filter(|_| chooser || opener).map(|p| content::Content::new(p.clone(), true));
+    let media = (!chooser && !opener).then(|| media::Media::new(music, path));
+    let (title, id) = match (&content, music) {
+        (Some(c), _) => (c.title(), "org.jiuxiao.viewer"),
+        (_, true) => ("Nhạc".into(), "org.jiuxiao.music"),
+        _ => ("Thư viện".into(), "org.jiuxiao.gallery"),
+    };
     let connection = Connection::connect_to_env()?;
     let mut queue = connection.new_event_queue();
     let qh = queue.handle();
     connection.display().get_registry(&qh, ());
-    let size = if chooser { (420, 460) } else { (900, 620) };
-    let mut app = App { content, size, pointer: (0.0, 0.0), shm: None, surface: None, shell: None, dirty: false, running: true };
+    let size = if content.as_ref().is_some_and(|c| c.unsupported()) { (440, 200) } else if content.is_some() { (420, 460) } else { (900, 620) };
+    let mut app = App { content, media, size, pointer: (0.0, 0.0), shm: None, surface: None, shell: None, dirty: false, running: true };
     // Create the window once every global is known.
     queue.roundtrip(&mut app)?;
     let (Some(shell), Some(surface)) = (&app.shell, &app.surface) else {
         return Err("compositor lacks xdg_wm_base".into());
     };
     let top = shell.get_xdg_surface(surface, &qh, ()).get_toplevel(&qh, ());
-    top.set_title(app.content.title());
-    top.set_app_id("org.jiuxiao.viewer".into());
+    top.set_title(title);
+    top.set_app_id(id.into());
     surface.commit();
     while app.running {
-        queue.blocking_dispatch(&mut app)?;
+        queue.flush()?;
+        if let Some(guard) = queue.prepare_read() {
+            let mut fd = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&guard.connection_fd()), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd.
+            if unsafe { libc::poll(&mut fd, 1, 500) } > 0 { guard.read()?; }
+        }
+        queue.dispatch_pending(&mut app)?;
+        app.dirty |= app.media.as_mut().is_some_and(|m| m.tick());
         if std::mem::take(&mut app.dirty) {
             app.draw(&qh)?;
         }

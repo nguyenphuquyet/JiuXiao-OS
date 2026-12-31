@@ -90,7 +90,7 @@ fn publish_system_theme(dark: bool) {
 
 /// First-party apps shipped next to the compositor. They appear in the
 /// launcher even before their desktop entries are installed system-wide.
-const FIRST_PARTY: [(&str, &str, &str); 2] = [
+const FIRST_PARTY: [(&str, &str, &str); 4] = [
     (
         "org.jiuxiao.files.desktop",
         "jiuxiao-file-manager",
@@ -100,6 +100,16 @@ const FIRST_PARTY: [(&str, &str, &str); 2] = [
         "org.jiuxiao.settings.desktop",
         "jiuxiao-settings",
         include_str!("../../../applications/settings/org.jiuxiao.settings.desktop"),
+    ),
+    (
+        "org.jiuxiao.gallery.desktop",
+        "jiuxiao-gallery",
+        include_str!("../../../applications/viewer/org.jiuxiao.gallery.desktop"),
+    ),
+    (
+        "org.jiuxiao.music.desktop",
+        "jiuxiao-music",
+        include_str!("../../../applications/viewer/org.jiuxiao.music.desktop"),
     ),
 ];
 
@@ -135,6 +145,8 @@ pub(crate) fn display_name(id: &str, name: &str) -> String {
     match id {
         "org.jiuxiao.files.desktop" => tr("文件管理").into(),
         "org.jiuxiao.settings.desktop" => tr("设置").into(),
+        "org.jiuxiao.gallery.desktop" => "Thư viện".into(),
+        "org.jiuxiao.music.desktop" => "Nhạc".into(),
         _ => name.into(),
     }
 }

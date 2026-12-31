@@ -13,3 +13,15 @@ tempfile.workspace = true
 libc = "0.2"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
+
+[[bin]]
+name = "jiuxiao-viewer"
+path = "src/main.rs"
+
+[[bin]]
+name = "jiuxiao-gallery"
+path = "src/main.rs"
+
+[[bin]]
+name = "jiuxiao-music"
+path = "src/main.rs"

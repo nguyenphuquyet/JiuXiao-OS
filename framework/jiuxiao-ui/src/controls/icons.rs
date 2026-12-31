@@ -24,8 +24,15 @@ const BUILTIN_TASKVIEW: &[u8] =
 // Original artwork drawn for this project.
 const BUILTIN_SETTINGS: &[u8] =
     include_bytes!("../../../../assets/icons/apps/org.jiuxiao.settings.png");
+const BUILTIN_TERMINAL: &[u8] =
+    include_bytes!("../../../../assets/icons/apps/org.jiuxiao.terminal.png");
 const BUILTIN_FILES: &[u8] =
     include_bytes!("../../../../assets/icons/apps/org.jiuxiao.files.png");
+
+const BUILTIN_GALLERY: &[u8] =
+    include_bytes!("../../../../assets/icons/apps/org.jiuxiao.gallery.png");
+const BUILTIN_MUSIC: &[u8] =
+    include_bytes!("../../../../assets/icons/apps/org.jiuxiao.music.png");
 
 fn builtin_icon_bytes(name: &str) -> Option<&'static [u8]> {
     let base = name
@@ -42,6 +49,9 @@ fn builtin_icon_bytes(name: &str) -> Option<&'static [u8]> {
         }
         "org.jiuxiao.files" | "org.jiuxiao.file-manager" | "file-manager" => Some(BUILTIN_FILES),
         "org.jiuxiao.settings" => Some(BUILTIN_SETTINGS),
+        "org.jiuxiao.terminal" => Some(BUILTIN_TERMINAL),
+        "org.jiuxiao.gallery" => Some(BUILTIN_GALLERY),
+        "org.jiuxiao.music" => Some(BUILTIN_MUSIC),
         _ => None,
     }
 }

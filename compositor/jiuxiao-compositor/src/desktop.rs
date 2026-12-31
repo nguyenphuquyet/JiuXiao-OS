@@ -75,6 +75,8 @@ pub struct Desktop {
     menu_target: Option<PathBuf>,
     rename: Option<RenameState>,
     last_click: Option<(usize, Instant)>,
+    /// JiuXiao socket handed to programs started from the desktop.
+    pub socket: std::ffi::OsString,
     clipboard: Vec<PathBuf>,
     clipboard_cut: bool,
     positions: HashMap<String, (usize, usize)>,
@@ -127,6 +129,7 @@ impl Desktop {
             menu_target: None,
             rename: None,
             last_click: None,
+            socket: Default::default(),
             clipboard: Vec::new(),
             clipboard_cut: false,
             positions,
@@ -777,7 +780,7 @@ impl Desktop {
             MenuAction::Remote(_) => {}
             A::OpenWith => {
                 if let Some(path) = picked.first().cloned() {
-                    if let Ok(mut child) = std::process::Command::new("jiuxiao-viewer").arg("--open-with").arg(&path).spawn() {
+                    if let Ok(mut child) = self.tool("jiuxiao-viewer").arg("--open-with").arg(&path).spawn() {
                     std::thread::spawn(move || {
                         let _ = child.wait();
                     });
@@ -833,10 +836,20 @@ impl Desktop {
         }
     }
 
+    /// A program shipped next to the compositor (else from PATH), on our display.
+    fn tool(&self, program: &str) -> Command {
+        let sibling = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(program)));
+        let mut command = Command::new(sibling.filter(|p| p.is_file()).unwrap_or_else(|| program.into()));
+        if !self.socket.is_empty() {
+            command.env("WAYLAND_DISPLAY", &self.socket);
+        }
+        command
+    }
+
     fn open_path(&self, path: &Path) {
         let desktop_entry = path.extension().is_some_and(|e| e == "desktop");
         if path.is_dir() {
-            if let Ok(mut child) = Command::new("jiuxiao-file-manager").arg(path).spawn() {
+            if let Ok(mut child) = self.tool("jiuxiao-file-manager").arg(path).spawn() {
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
@@ -844,11 +857,13 @@ impl Desktop {
             }
         }
         let mut command = if desktop_entry {
-            let mut command = Command::new("gio");
+            let mut command = self.tool("gio");
             command.arg("launch");
             command
         } else {
-            Command::new("xdg-open")
+            let mut command = self.tool("jiuxiao-viewer");
+            command.arg("--open");
+            command
         };
         command.arg(path);
         if let Ok(mut child) = command.spawn() {

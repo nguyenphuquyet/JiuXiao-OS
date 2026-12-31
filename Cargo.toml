@@ -11,6 +11,7 @@ members = [
     "applications/file-portal",
     "applications/settings",
     "applications/viewer",
+    "applications/terminal",
 ]
 default-members = [
     "crates/jiuxiao-core",

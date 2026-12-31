@@ -1050,7 +1050,14 @@ pub fn empty_trash() -> Result<(), String> {
 }
 
 pub fn open_path_target(path: &Path) -> Result<(), String> {
-    std::process::Command::new("xdg-open")
+    // The viewer picks the application, or says that none can open the file.
+    let viewer = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("jiuxiao-viewer")))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| "jiuxiao-viewer".into());
+    std::process::Command::new(viewer)
+        .arg("--open")
         .arg(path)
         .spawn()
         // Reap the child so it does not linger as a zombie.

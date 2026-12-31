@@ -26,7 +26,10 @@ fn mime(path: &Path) -> String {
         "mp4" | "webm" => format!("video/{e}"),
         "mkv" => "video/x-matroska".into(),
         "pdf" => "application/pdf".into(),
-        _ => "text/plain".into(),
+        // Ask the system, so unknown files are not mistaken for text.
+        _ => Command::new("gio").args(["info", "-a", "standard::content-type"]).arg(path).output().ok()
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.trim().strip_prefix("standard::content-type: ").map(String::from)))
+            .unwrap_or_else(|| "application/octet-stream".into()),
     }
 }
 
@@ -44,7 +47,10 @@ fn applications(mime: &str) -> Vec<(PathBuf, String)> {
             if !takes_files || field("NoDisplay=") == Some("true") || found.iter().any(|f| f.1 == name) {
                 continue;
             }
-            let other = !field("MimeType=").is_some_and(|m| m.split(';').any(|m| m == mime));
+            let other = !field("MimeType=").is_some_and(|m| m.split(';').any(|m| m == mime || (m == "text/plain" && mime.starts_with("text/"))));
+            if other {
+                continue;
+            }
             found.push((other, name.to_string(), entry.path()));
         }
     }
@@ -66,12 +72,24 @@ pub struct Content {
 
 impl Content {
     pub fn new(path: PathBuf, chooser: bool) -> Self {
-        let apps = chooser.then(|| applications(&mime(&path)));
+        let apps = chooser.then(|| {
+            let mut apps = applications(&mime(&path));
+            // Our own media apps may not be installed system-wide.
+            if let Some(program) = crate::media::app_for(&path) {
+                let name = if program == "jiuxiao-music" { "Nhạc" } else { "Thư viện" };
+                if !apps.iter().any(|a| a.1 == name) {
+                    apps.insert(0, (PathBuf::from(program), name.to_string()));
+                }
+            }
+            apps
+        });
         let mut content = Self { path, fonts: Fonts::new(), image: None, scale: 1.0, player: None, paused: false, apps, scroll: 0, always: false };
-        if !chooser {
-            content.load();
-        }
         content
+    }
+
+    /// Nothing can open the file: the window is only a notice.
+    pub fn unsupported(&self) -> bool {
+        self.apps.as_ref().is_none_or(Vec::is_empty)
     }
 
     pub fn title(&self) -> String {
@@ -142,6 +160,10 @@ impl Content {
 
     /// Returns false when the window should close.
     pub fn click(&mut self, (x, y): (f32, f32), size: (i32, i32)) -> bool {
+        if self.unsupported() {
+            let (w, h) = (size.0 as f32, size.1 as f32);
+            return !(x > w - 120.0 && y > h - 60.0);
+        }
         let Some(apps) = &self.apps else {
             if y > size.1 as f32 - 56.0 {
                 match x / size.0 as f32 {
@@ -161,6 +183,10 @@ impl Content {
                         let _ = Command::new("gio").arg("mime").arg(mime(&self.path)).arg(id).status();
                     }
                 }
+                if desktop.extension().is_none() {
+                    let sibling = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(desktop)));
+                    return Command::new(sibling.unwrap_or_else(|| desktop.clone())).arg(&self.path).spawn().is_err();
+                }
                 return Command::new("gio").arg("launch").arg(desktop).arg(&self.path).spawn().is_err();
             }
         }
@@ -177,6 +203,14 @@ impl Content {
             let s = self.fonts.fit(FontWeight::Regular, s, 14.0, wf - 32.0);
             self.fonts.draw_centered(pix, FontWeight::Regular, &s, x, y, 14.0, white, align);
         };
+        if self.unsupported() {
+            text(&mut pix, "Không thể mở tệp", 20.0, 32.0, TextAlign::Left);
+            text(&mut pix, &self.path.file_name().unwrap_or_default().to_string_lossy(), 20.0, 72.0, TextAlign::Left);
+            text(&mut pix, "Không có ứng dụng nào hỗ trợ mở tệp này.", 20.0, 100.0, TextAlign::Left);
+            paint::fill_rounded_rect(&mut pix, wf - 116.0, hf - 52.0, 100.0, 36.0, 18.0, Color::from_rgba8(10, 89, 247, 255));
+            text(&mut pix, "Đã hiểu", wf - 66.0, hf - 34.0, TextAlign::Center);
+            return pix.take();
+        }
         if let Some(apps) = &self.apps {
             text(&mut pix, "Bạn muốn mở tệp này bằng gì?", 16.0, ROW * 0.5, TextAlign::Left);
             let fit = ((hf - ROW * 2.0) / ROW).max(0.0) as usize;

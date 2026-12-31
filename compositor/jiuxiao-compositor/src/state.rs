@@ -311,7 +311,7 @@ impl JiuXiaoState {
 
         Self {
             start_time: Instant::now(),
-            socket_name,
+            socket_name: socket_name.clone(),
             display_handle: dh,
             loop_handle,
             space: Space::default(),
@@ -342,7 +342,11 @@ impl JiuXiaoState {
             next_cascade: 0,
             children: Vec::new(),
             shell_pointer_capture: false,
-            desktop: crate::desktop::Desktop::new(),
+            desktop: {
+                let mut desktop = crate::desktop::Desktop::new();
+                desktop.socket = socket_name.clone();
+                desktop
+            },
             taskbar_drag: None,
             cursor_icon: ::winit::window::CursorIcon::Default,
             dnd_icon: None,
@@ -944,12 +948,7 @@ impl JiuXiaoState {
     }
 
     fn launch_terminal_tool(&mut self, command: &str) -> bool {
-        for (terminal, args) in [
-            ("foot", vec!["-e", command]),
-            ("alacritty", vec!["-e", command]),
-            ("kitty", vec![command]),
-            ("xterm", vec!["-e", command]),
-        ] {
+        for (terminal, args) in [("jiuxiao-terminal", vec!["-e", command])] {
             match Command::new(terminal).args(args).spawn() {
                 Ok(child) => {
                     info!(

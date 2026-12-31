@@ -7,7 +7,7 @@
 
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     path::PathBuf,
     process::{Child, Command},
 };
@@ -17,7 +17,7 @@ use jiuxiao_core::apps::{
 };
 use thiserror::Error;
 
-const TERMINAL_CANDIDATES: &[&str] = &["foot", "alacritty", "kitty", "xterm", "gnome-terminal"];
+const TERMINAL_CANDIDATES: &[&str] = &["jiuxiao-terminal"];
 
 /// Environment supplied to launched applications.
 #[derive(Debug, Clone)]
@@ -163,20 +163,7 @@ impl ApplicationRuntime {
                 .terminal_program()
                 .ok_or_else(|| RuntimeError::TerminalUnavailable(entry.id.clone()))?;
             let mut command = Command::new(&terminal);
-            let name = PathBuf::from(&terminal)
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            match name.as_str() {
-                "xterm" | "konsole" => {
-                    command.arg("-e");
-                }
-                "gnome-terminal" | "kgx" => {
-                    command.arg("--");
-                }
-                _ => {}
-            }
+            command.arg("-e");
             command.arg(&plan.program).args(&plan.args);
             command
         } else {
@@ -200,11 +187,6 @@ impl ApplicationRuntime {
         if let Some(configured) = self.environment.terminal.as_deref() {
             if !configured.trim().is_empty() {
                 return Some(configured.to_string());
-            }
-        }
-        if let Ok(configured) = env::var("TERMINAL") {
-            if !configured.trim().is_empty() {
-                return Some(configured);
             }
         }
         let path = self.environment.path();
@@ -236,6 +218,7 @@ impl ApplicationRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
     use std::fs;
 
     fn catalog_with(contents: &str) -> ApplicationCatalog {

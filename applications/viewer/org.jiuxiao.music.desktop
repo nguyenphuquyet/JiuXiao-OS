@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Nhạc
+Exec=jiuxiao-music %f
+Icon=org.jiuxiao.music
+MimeType=audio/mpeg;audio/flac;audio/x-wav;audio/ogg;audio/mp4;

@@ -19,7 +19,7 @@ arch=('x86_64')
 url=""
 license=('MIT')
 groups=()
-depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libegl' 'libgles' 'mesa' 'libglvnd' 'pam' 'shadow' 'dbus' 'xdg-desktop-portal')
+depends=('ttf-dejavu' 'noto-fonts-cjk' 'libxkbcommon' 'glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libegl' 'libgles' 'mesa' 'libglvnd' 'pam' 'shadow' 'dbus' 'xdg-desktop-portal')
 makedepends=('rust' 'cargo' 'pkgconf' 'wayland-protocols' 'libx11' 'libxcursor' 'libxi' 'libxrandr')
 optdepends=('qt6-declarative: run the file dialog test app' 'xdg-desktop-portal-gtk: other portal dialogs' 'accountsservice: share name and avatar with other desktops')
 provides=()
@@ -36,7 +36,7 @@ validpgpkeys=()
 
 build() {
     cd "$srcdir/jiuxiao-os-$pkgver"
-    cargo build --release --locked -p jiuxiao-compositor -p jiuxiao-cli -p jiuxiao-settings -p jiuxiao-file-manager -p jiuxiao-file-portal
+    cargo build --release --locked -p jiuxiao-compositor -p jiuxiao-cli -p jiuxiao-settings -p jiuxiao-file-manager -p jiuxiao-file-portal -p jiuxiao-terminal
 }
 
 package() {
@@ -56,6 +56,8 @@ package() {
     install -Dm644 applications/settings/org.jiuxiao.settings.desktop \
       "$pkgdir/usr/share/applications/org.jiuxiao.settings.desktop"
 
+    install -Dm755 target/release/jiuxiao-terminal "$pkgdir/usr/bin/jiuxiao-terminal"
+    install -Dm644 applications/terminal/org.jiuxiao.terminal.desktop "$pkgdir/usr/share/applications/org.jiuxiao.terminal.desktop"
     install -Dm644 packaging/arch/jiuxiao.desktop \
         "$pkgdir/usr/share/wayland-sessions/jiuxiao.desktop"
     install -Dm644 packaging/arch/jiuxiao-compositor.service \

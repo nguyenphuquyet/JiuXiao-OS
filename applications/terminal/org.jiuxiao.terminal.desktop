@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[vi]=Dòng lệnh
+Exec=jiuxiao-terminal
+Icon=org.jiuxiao.terminal
+Categories=System;TerminalEmulator;
