@@ -23,7 +23,9 @@ respectively; see the checks below). For 1.2.1 the guest ran the changed
 compositor and File Manager suites (17 and 15 tests, 32 passed) rather than a
 fresh full-workspace run; see the 1.2.1 check below. The complete 1.2.2
 workspace was then built and tested in the guest: **172 passed, 0 failed**
-(see the 1.2.2 check below).
+(see the 1.2.2 check below). The 1.2.3 source update was merged afterwards,
+but it has not been built or tested in the guest because the VM became
+unreachable; see the 1.2.3 note below.
 
 Run the default workspace members with:
 
@@ -458,6 +460,26 @@ starving the compositor during the rebuild. The Rust sources, manifests and
   session, but the new Enter/F5/Ctrl+A shortcuts, multi-icon dragging,
   cross-window drag-and-drop, visual thumbnails and desktop Cut/Copy/Paste
   were not all driven in the visible VM in this run.
+
+### JiuXiao OS 1.2.3 update (merged, guest run pending)
+
+The 1.2.3 archive was extracted and compared against 1.2.2. Only five source
+files differ: `applications/file-manager/src/view.rs`,
+`compositor/jiuxiao-compositor/src/desktop.rs`,
+`compositor/jiuxiao-compositor/src/input.rs`,
+`framework/jiuxiao-ui/src/components/flyouts.rs` and
+`framework/jiuxiao-ui/src/controls/menu.rs`. They replace the ad-hoc menu
+state with a reusable `ContextMenu<A>` (auto-width panels, Up/Down/Enter
+navigation) shared by the desktop, File Manager and shell taskbar right-click
+menus.
+
+The workspace Rust sources, manifests and `Cargo.lock` were hash-compared with
+the 1.2.3 zip and match. The source still declares 172 `#[test]` functions.
+The Arch guest at `192.168.144.50` stopped answering on port 22 during this
+update (the VMware processes were no longer present on the host), so **no
+1.2.3 build, test or visible-session run was performed**. The build logs and
+172-test evidence above remain those of 1.2.2. The 1.2.3 menu refactor is
+therefore unverified on the guest until the VM is started again.
 
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
