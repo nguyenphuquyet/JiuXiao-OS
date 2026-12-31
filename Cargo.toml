@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/jiuxiao-core",
+    "framework/jiuxiao-gfx",
+    "framework/jiuxiao-gpu",
     "framework/jiuxiao-ui",
     "sdk/jiuxiao-sdk",
     "runtime/jiuxiao-runtime",
@@ -24,7 +26,7 @@ default-members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.87"
 license = "MIT"
 
 [workspace.dependencies]
@@ -38,6 +40,7 @@ serde_json = "1"
 tempfile = "3"
 thiserror = "2"
 tiny-skia = "0.11"
+skia-safe = { version = "0.159", features = ["gl"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -4,7 +4,7 @@ use std::{io::Write, process::{Command, Stdio}};
 use jiuxiao_core::i18n::tr;
 use jiuxiao_core::apps::ApplicationCatalog;
 use jiuxiao_ui::{
-    components::settings::{AppItem, LiveRow, SettingsPage as Page},
+    components::settings::{AppItem, LiveRow, Removal, SettingsPage as Page},
     controls::IconCache,
     typography::Fonts,
 };
@@ -93,6 +93,47 @@ if [ -n \"$2\" ]; then nmcli connection up uuid \"$u\" passwd-file /dev/stdin; e
     run(&words(&["sh", "-c", script, "sh", ssid, key_mgmt]), &secret).map(|_| ())
 }
 
+/// Packages the desktop cannot work without. pacman itself also refuses to
+/// remove anything another package depends on.
+const PROTECTED: [&str; 17] = [
+    "base", "bash", "coreutils", "systemd", "pacman", "sudo", "polkit", "shadow", "util-linux",
+    "linux", "mesa", "glib2", "networkmanager", "bluez", "pipewire", "wireplumber", "flatpak",
+];
+
+fn removal(id: &str, path: &str, package: Option<&str>) -> Removal {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let in_home = !home.is_empty() && std::path::Path::new(path).starts_with(&home);
+    if id.starts_with("org.jiuxiao.") {
+        Removal::System
+    } else if path.contains("/flatpak/") {
+        let id = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        Removal::Flatpak { id, user: in_home }
+    } else if let Some(name) = package {
+        if name.starts_with("jiuxiao") || PROTECTED.contains(&name) {
+            Removal::System
+        } else {
+            Removal::Package(name.to_string())
+        }
+    } else if in_home {
+        Removal::Entry
+    } else {
+        Removal::System
+    }
+}
+
+/// Slow (package manager): call off the UI thread.
+pub fn uninstall(removal: &Removal, path: &str, password: &str) -> Result<(), String> {
+    let cmd = match removal {
+        Removal::System => return Err(tr("系统应用，无法卸载").into()),
+        Removal::Entry => return std::fs::remove_file(path).map_err(|e| e.to_string()),
+        Removal::Package(name) => words(&["sudo", "-S", "-k", "-p", "", "--", "pacman", "-R", "--noconfirm", "--", name]),
+        Removal::Flatpak { id, user: true } => words(&["flatpak", "uninstall", "-y", "--user", id]),
+        Removal::Flatpak { id, user: false } => words(&["sudo", "-S", "-k", "-p", "", "--", "flatpak", "uninstall", "-y", "--system", id]),
+    };
+    let input = if removal.needs_password() { format!("{password}\n") } else { String::new() };
+    run(&cmd, &input).map(|_| ())
+}
+
 /// Visible applications with icons, versioned by their owning package.
 pub fn apps() -> Vec<AppItem> {
     let catalog = ApplicationCatalog::discover();
@@ -106,13 +147,15 @@ pub fn apps() -> Vec<AppItem> {
     let fonts = Fonts::new();
     let mut apps: Vec<AppItem> = entries.iter().map(|entry| {
         let path = entry.path.display().to_string();
-        let version = owners.lines()
-            .find_map(|line| line.strip_prefix(&path)?.strip_prefix(" is owned by ")?.split(' ').nth(1))
+        let owner = owners.lines()
+            .find_map(|line| line.strip_prefix(&path)?.strip_prefix(" is owned by ")?.split_once(' '));
+        let removal = removal(&entry.id, &path, owner.map(|(name, _)| name));
+        let version = owner.map(|(_, version)| version)
             .map(|v| v.rsplit_once('-').map_or(v, |(v, _)| v).to_string())
             .or_else(|| entry.id.starts_with("org.jiuxiao.").then(|| env!("CARGO_PKG_VERSION").to_string()))
             .unwrap_or_default();
         let icon = icons.get(entry.icon.as_deref(), &entry.name, 28, &fonts).as_ref().clone();
-        AppItem { name: entry.name.clone(), version, path, icon }
+        AppItem { name: entry.name.clone(), version, path, icon, removal }
     }).collect();
     apps.sort_by_key(|a| a.name.to_lowercase());
     apps

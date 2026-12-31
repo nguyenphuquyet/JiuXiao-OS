@@ -1,4 +1,4 @@
-//! Windows-like desktop: icons for ~/Desktop, rubber band, shortcuts,
+﻿//! Windows-like desktop: icons for ~/Desktop, rubber band, shortcuts,
 //! menu actions, icon repositioning, thumbnails and client DnD helpers.
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -16,9 +16,10 @@ use jiuxiao_ui::{
     controls::{icons::IconCache, menu as ui_menu, paint},
         symbols::{self, Symbol},
     typography::{FontWeight, Fonts, TextAlign},
+    window::RectF,
 };
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
-use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
+use jiuxiao_gfx::{Color, Pixmap, PixmapPaint, Transform};
 use xkbcommon::xkb::keysyms as xkb;
 
 const CELL: (f32, f32) = (96.0, 104.0);
@@ -27,6 +28,9 @@ const DRAG_DISTANCE: f32 = 5.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
     Remote(usize),
+    /// Entry of the "Open with" menu.
+    OpenApp(usize),
+    AlwaysUse,
     Open,
     OpenWith,
     CreateShortcut,
@@ -73,6 +77,10 @@ pub struct Desktop {
     drag: Option<DragIcon>,
     menu: ui_menu::ContextMenu<MenuAction>,
     menu_target: Option<PathBuf>,
+    /// The item the menu hangs from, and the point of the right click.
+    menu_place: (Option<RectF>, (f32, f32)),
+    /// File, candidate apps and "always use" of the "Open with" menu.
+    open_with: Option<(PathBuf, Vec<jiuxiao_core::open_with::App>, bool)>,
     rename: Option<RenameState>,
     last_click: Option<(usize, Instant)>,
     /// JiuXiao socket handed to programs started from the desktop.
@@ -83,9 +91,8 @@ pub struct Desktop {
     thumbs: HashMap<PathBuf, (Option<SystemTime>, Option<Pixmap>)>,
     active: bool,
     dirty: bool,
-    /// Last rendering, the source of the faded drag image.
-    canvas: Option<Pixmap>,
-    ghost: Option<(usize, MemoryRenderBuffer)>,
+    /// Drag image, keyed by the dragged files (grabbed one first).
+    ghost: Option<(Vec<PathBuf>, MemoryRenderBuffer)>,
     label: Option<(String, MemoryRenderBuffer, (f64, f64))>,
     trash_tile: Option<(bool, Language, MemoryRenderBuffer)>,
     dark: bool,
@@ -127,6 +134,8 @@ impl Desktop {
             drag: None,
             menu: Default::default(),
             menu_target: None,
+            menu_place: (None, (0.0, 0.0)),
+            open_with: None,
             rename: None,
             last_click: None,
             socket: Default::default(),
@@ -136,7 +145,6 @@ impl Desktop {
             thumbs: HashMap::new(),
             active: false,
             dirty: false,
-            canvas: None,
             ghost: None,
             label: None,
             trash_tile: None,
@@ -225,35 +233,41 @@ impl Desktop {
         self.trash_tile.as_ref().map(|t| &t.2)
     }
 
-    /// The image following the pointer: the faded icon (for our own drags),
-    /// or a plain file tile for another app's files (`foreign` of them).
-    pub fn drag_ghost(&mut self, foreign: usize) -> Option<&MemoryRenderBuffer> {
-        let count = self.dragging();
-        let kind = if count.is_some() { usize::MAX } else { foreign };
-        if !self.ghost.as_ref().is_some_and(|g| g.0 == kind) {
-            let mut pix = Pixmap::new(300, 140)?;
-            if let (Some(count), Some(drag), Some(canvas)) = (count, self.drag.as_ref(), self.canvas.as_ref()) {
-                let (x, y) = self.cell_xy(drag.index);
-                if let Some(rect) = tiny_skia::IntRect::from_xywh(x.max(0.0) as i32, y.max(0.0) as i32, CELL.0 as u32, CELL.1 as u32) {
-                    if let Some(cell) = canvas.clone_rect(rect) {
-                        let faded = PixmapPaint { opacity: 0.6, ..Default::default() };
-                        pix.draw_pixmap(0, 0, cell.as_ref(), &faded, Transform::identity(), None);
-                    }
+    /// The image following the pointer, the same for every file drag: the
+    /// desktop icon of the file, faded. Several files are stacked, the grabbed
+    /// one in front, with a count. `files` are the paths of the drag.
+    pub fn drag_ghost(&mut self, files: &[PathBuf]) -> Option<&MemoryRenderBuffer> {
+        let grabbed = self.drag.as_ref().filter(|d| d.moved).and_then(|d| self.items.get(d.index));
+        let first = grabbed.or_else(|| files.first())?.clone();
+        let mut order = vec![first.clone()];
+        order.extend(files.iter().filter(|file| **file != first).cloned());
+        if !self.ghost.as_ref().is_some_and(|g| g.0 == order) {
+            let (w, h) = (CELL.0 as u32, CELL.1 as u32);
+            let mut cell = Pixmap::new(w, h)?;
+            let layers = order.len().min(paint::DRAG_STACK.len());
+            let offsets = &paint::DRAG_STACK[paint::DRAG_STACK.len() - layers..];
+            // Back to front, so the grabbed file ends up on top.
+            for (path, &offset) in order[..layers].iter().rev().zip(offsets) {
+                if is_image_file(path) {
+                    self.ensure_thumbnail(path);
                 }
-                if count > 1 {
-                    paint::fill_circle(&mut pix, 76.0, 14.0, 11.0, Color::from_rgba8(45, 110, 240, 235));
-                    self.fonts.draw_centered(&mut pix, FontWeight::SemiBold, &count.to_string(), 76.0, 14.0, 12.0, Color::WHITE, TextAlign::Center);
+                let front = path == &first;
+                if layers > 1 {
+                    let fill = Color::from_rgba8(40, 44, 56, 245);
+                    paint::drag_stack_card(&mut cell, offset, fill, Color::from_rgba8(255, 255, 255, 110));
+                } else {
+                    paint::fill_rounded_rect(&mut cell, 2.0, 2.0, CELL.0 - 4.0, CELL.1 - 4.0, 8.0, Color::from_rgba8(10, 110, 255, 90));
                 }
-            } else if foreign > 0 {
-                paint::fill_rounded_rect(&mut pix, 52.0, 44.0, 48.0, 48.0, 10.0, Color::from_rgba8(248, 249, 252, 235));
-                let symbol = if foreign > 1 { Symbol::Copy } else { Symbol::Document };
-                symbols::draw(&mut pix, symbol, 76.0, 68.0, 28.0, Color::from_rgba8(10, 110, 255, 255), &self.fonts);
-                if foreign > 1 {
-                    paint::fill_circle(&mut pix, 100.0, 46.0, 11.0, Color::from_rgba8(45, 110, 240, 235));
-                    self.fonts.draw_centered(&mut pix, FontWeight::SemiBold, &foreign.to_string(), 100.0, 46.0, 12.0, Color::WHITE, TextAlign::Center);
-                }
+                self.draw_item(&mut cell, path, offset.0, offset.1, front);
             }
-            self.ghost = crate::shell::buffer_from_pixmap(&pix).map(|b| (kind, b));
+            let mut pix = Pixmap::new(w, h)?;
+            let faded = PixmapPaint { opacity: 0.6, ..Default::default() };
+            pix.draw_pixmap(0, 0, cell.as_ref(), &faded, Transform::identity(), None);
+            if order.len() > 1 {
+                paint::fill_circle(&mut pix, 80.0, 62.0, 11.0, Color::from_rgba8(45, 110, 240, 235));
+                self.fonts.draw_centered(&mut pix, FontWeight::SemiBold, &order.len().to_string(), 80.0, 62.0, 12.0, Color::WHITE, TextAlign::Center);
+            }
+            self.ghost = crate::shell::buffer_from_pixmap(&pix).map(|b| (order, b));
         }
         self.ghost.as_ref().map(|g| &g.1)
     }
@@ -278,8 +292,16 @@ impl Desktop {
         self.menu.is_open()
     }
 
-    /// Show an app's menu at the pointer.
-    pub fn open_remote(&mut self, x: f32, y: f32, entries: Vec<ui_menu::remote::Entry>, reply: std::os::unix::net::UnixStream) {
+    /// Show an app's menu.
+    pub fn open_remote(&mut self, x: f32, y: f32, anchor: ui_menu::remote::Anchor, entries: Vec<ui_menu::remote::Entry>, reply: std::os::unix::net::UnixStream) {
+        use ui_menu::remote::Anchor;
+        match anchor {
+            Anchor::Pointer => self.menu_place = (None, (x, y)),
+            Anchor::Item { dx, dy, width, height } => {
+                self.menu_place = (Some(RectF::new(x + dx, y + dy, width, height)), (x, y));
+            }
+            Anchor::Previous => {}
+        }
         self.menu.close();
         self.answer("-");
         let items = entries
@@ -293,8 +315,7 @@ impl Desktop {
                 item
             })
             .collect();
-        let screen = (self.size.0 as f32, self.size.1 as f32);
-        self.menu.open(x, y, items, screen, &self.fonts);
+        self.show_menu(items);
         self.menu_target = None;
         self.menu_reply = Some(reply);
         self.paint();
@@ -729,7 +750,44 @@ impl Desktop {
         }
     }
 
+    /// Open the menu at `menu_place`: beside its item, else at its point.
+    fn show_menu(&mut self, items: Vec<ui_menu::Item<MenuAction>>) {
+        let screen = (self.size.0 as f32, self.size.1 as f32);
+        match self.menu_place {
+            (Some(item), _) => self.menu.open_beside(item, items, screen, &self.fonts),
+            (None, (x, y)) => self.menu.open(x, y, items, screen, &self.fonts),
+        }
+    }
+
+    /// The "Open with" menu takes the place of the file's menu.
+    fn show_open_with(&mut self) {
+        let Some((path, apps, always)) = &self.open_with else { return };
+        let mut items: Vec<_> = apps
+            .iter()
+            .take(10)
+            .enumerate()
+            .map(|(i, app)| ui_menu::Item::new(app.name.clone(), Symbol::Grid, MenuAction::OpenApp(i)))
+            .collect();
+        if items.is_empty() {
+            let mut none = ui_menu::Item::new(tr("没有可用的应用"), Symbol::Info, MenuAction::AlwaysUse);
+            none.enabled = false;
+            items.push(none);
+        } else {
+            let mut item = ui_menu::Item::new(tr("始终使用此应用打开"), Symbol::Pin, MenuAction::AlwaysUse);
+            item.checked = *always;
+            items.push(item);
+        }
+        let target = path.clone();
+        self.show_menu(items);
+        self.menu_target = Some(target);
+    }
+
     fn open_menu(&mut self, x: f32, y: f32, target: Option<PathBuf>) {
+        let item = target.as_ref().and_then(|t| self.items.iter().position(|p| p == t)).map(|i| {
+            let (cx, cy) = self.cell_xy(i);
+            RectF::new(cx, cy, CELL.0, CELL.1)
+        });
+        self.menu_place = (item, (x, y));
         use MenuAction as A;
         let mut items = Vec::new();
         if target.is_some() {
@@ -751,8 +809,7 @@ impl Desktop {
                 item
             })
             .collect();
-        let screen = (self.size.0 as f32, self.size.1 as f32);
-        self.menu.open(x, y, items, screen, &self.fonts);
+        self.show_menu(items);
         self.menu_target = target;
     }
 
@@ -760,6 +817,35 @@ impl Desktop {
         if let MenuAction::Remote(index) = action {
             self.answer(&index.to_string());
             return;
+        }
+        match action {
+            MenuAction::OpenApp(index) => {
+                if let Some((path, apps, always)) = self.open_with.take() {
+                    if let Some(app) = apps.get(index) {
+                        if always {
+                            jiuxiao_core::open_with::set_default(app, &path);
+                        }
+                        let mut command = jiuxiao_core::open_with::command(app, &path);
+                        if !self.socket.is_empty() {
+                            command.env("WAYLAND_DISPLAY", &self.socket);
+                        }
+                        if let Ok(mut child) = command.spawn() {
+                            std::thread::spawn(move || {
+                                let _ = child.wait();
+                            });
+                        }
+                    }
+                }
+                return;
+            }
+            MenuAction::AlwaysUse => {
+                if let Some((_, _, always)) = self.open_with.as_mut() {
+                    *always = !*always;
+                }
+                self.show_open_with();
+                return;
+            }
+            _ => {}
         }
         use MenuAction as A;
         let picked: Vec<PathBuf> = match target {
@@ -780,13 +866,12 @@ impl Desktop {
             MenuAction::Remote(_) => {}
             A::OpenWith => {
                 if let Some(path) = picked.first().cloned() {
-                    if let Ok(mut child) = self.tool("jiuxiao-viewer").arg("--open-with").arg(&path).spawn() {
-                    std::thread::spawn(move || {
-                        let _ = child.wait();
-                    });
-                }
+                    let apps = jiuxiao_core::open_with::apps_for(&path);
+                    self.open_with = Some((path, apps, false));
+                    self.show_open_with();
                 }
             }
+            A::OpenApp(_) | A::AlwaysUse => {}
             A::Open => {
                 for path in &picked {
                     self.open_path(path);
@@ -1058,6 +1143,77 @@ impl Desktop {
         self.paint();
     }
 
+    /// Icon of one file, and its name when `named`, in the cell whose top-left
+    /// corner is `(x, y)`.
+    fn draw_item(&mut self, pix: &mut Pixmap, path: &Path, x: f32, y: f32, named: bool) {
+        let white = Color::WHITE;
+        let blue = |a| Color::from_rgba8(10, 110, 255, a);
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut label = name.clone();
+        if path.extension().is_some_and(|e| e == "desktop") {
+            let text = fs::read_to_string(path).unwrap_or_default();
+            let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(str::to_string);
+            label = field("Name=").unwrap_or(name);
+            let icon = self.icons.get(field("Icon=").as_deref(), &label, 48, &self.fonts);
+            pix.draw_pixmap(
+                x as i32 + 24,
+                y as i32 + 12,
+                icon.as_ref().as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+        } else if let Some(thumb) = self.thumbs.get(path).and_then(|(_, thumb)| thumb.as_ref()) {
+            paint::fill_rounded_rect(pix, x + 16.0, y + 8.0, 64.0, 62.0, 10.0, Color::from_rgba8(255, 255, 255, 235));
+            let (w, h) = (thumb.width() as f32, thumb.height() as f32);
+            pix.draw_pixmap(
+                (x + 48.0 - w * 0.5).round() as i32,
+                (y + 39.0 - h * 0.5).round() as i32,
+                thumb.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+        } else {
+            let ext = path.extension().unwrap_or_default().to_ascii_lowercase();
+            let symbol = if path.is_dir() {
+                Symbol::FolderFill
+            } else {
+                match ext.to_str().unwrap_or("") {
+                    "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif" | "bmp" => Symbol::Picture,
+                    "mp4" | "mkv" | "webm" | "mov" | "avi" => Symbol::Video,
+                    "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" => Symbol::Music,
+                    _ => Symbol::Document,
+                }
+            };
+            let color = if path.is_dir() {
+                Color::from_rgba8(240, 180, 50, 255)
+            } else {
+                white
+            };
+            symbols::draw(pix, symbol, x + 48.0, y + 38.0, 46.0, color, &self.fonts);
+        }
+        if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+            paint::fill_circle(pix, x + 28.0, y + 58.0, 7.0, blue(255));
+        }
+        if !named {
+            return;
+        }
+        let label = self.fonts.fit(FontWeight::Medium, &label, 12.0, CELL.0 - 8.0);
+        for (dy, color) in [(1.0, Color::from_rgba8(0, 0, 0, 190)), (0.0, white)] {
+            self.fonts.draw_centered(
+                pix,
+                FontWeight::Medium,
+                &label,
+                x + 48.0 + dy,
+                y + 82.0 + dy,
+                12.0,
+                color,
+                TextAlign::Center,
+            );
+        }
+    }
+
     fn paint(&mut self) {
         if !self.menu.is_open() {
             self.answer("-");
@@ -1065,11 +1221,9 @@ impl Desktop {
         let Some(mut pix) = Pixmap::new(self.size.0.max(1) as u32, self.size.1.max(1) as u32) else {
             return;
         };
-        let white = Color::WHITE;
         let blue = |a| Color::from_rgba8(10, 110, 255, a);
         for i in 0..self.items.len() {
-            let path = &self.items[i];
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let path = self.items[i].clone();
             let (x, y) = self.cell_xy(i);
             if !self.selected.contains(&i) && self.hover == Some(i) {
                 paint::fill_rounded_rect(&mut pix, x + 2.0, y + 2.0, CELL.0 - 4.0, CELL.1 - 4.0, 8.0, Color::from_rgba8(255, 255, 255, 40));
@@ -1077,66 +1231,7 @@ impl Desktop {
             if self.selected.contains(&i) {
                 paint::fill_rounded_rect(&mut pix, x + 2.0, y + 2.0, CELL.0 - 4.0, CELL.1 - 4.0, 8.0, blue(90));
             }
-            let mut label = name.clone();
-            if path.extension().is_some_and(|e| e == "desktop") {
-                let text = fs::read_to_string(path).unwrap_or_default();
-                let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(str::to_string);
-                label = field("Name=").unwrap_or(name);
-                let icon = self.icons.get(field("Icon=").as_deref(), &label, 48, &self.fonts);
-                pix.draw_pixmap(
-                    x as i32 + 24,
-                    y as i32 + 12,
-                    icon.as_ref().as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
-                );
-            } else if let Some(thumb) = self.thumbs.get(path).and_then(|(_, thumb)| thumb.as_ref()) {
-                paint::fill_rounded_rect(&mut pix, x + 16.0, y + 8.0, 64.0, 62.0, 10.0, Color::from_rgba8(255, 255, 255, 235));
-                let (w, h) = (thumb.width() as f32, thumb.height() as f32);
-                pix.draw_pixmap(
-                    (x + 48.0 - w * 0.5).round() as i32,
-                    (y + 39.0 - h * 0.5).round() as i32,
-                    thumb.as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
-                );
-            } else {
-                let ext = path.extension().unwrap_or_default().to_ascii_lowercase();
-                let symbol = if path.is_dir() {
-                    Symbol::FolderFill
-                } else {
-                    match ext.to_str().unwrap_or("") {
-                        "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif" | "bmp" => Symbol::Picture,
-                        "mp4" | "mkv" | "webm" | "mov" | "avi" => Symbol::Video,
-                        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" => Symbol::Music,
-                        _ => Symbol::Document,
-                    }
-                };
-                let color = if path.is_dir() {
-                    Color::from_rgba8(240, 180, 50, 255)
-                } else {
-                    white
-                };
-                symbols::draw(&mut pix, symbol, x + 48.0, y + 38.0, 46.0, color, &self.fonts);
-            }
-            if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-                paint::fill_circle(&mut pix, x + 28.0, y + 58.0, 7.0, blue(255));
-            }
-            let label = self.fonts.fit(FontWeight::Medium, &label, 12.0, CELL.0 - 8.0);
-            for (dy, color) in [(1.0, Color::from_rgba8(0, 0, 0, 190)), (0.0, white)] {
-                self.fonts.draw_centered(
-                    &mut pix,
-                    FontWeight::Medium,
-                    &label,
-                    x + 48.0 + dy,
-                    y + 82.0 + dy,
-                    12.0,
-                    color,
-                    TextAlign::Center,
-                );
-            }
+            self.draw_item(&mut pix, &path, x, y, true);
         }
         if let Some(band) = &self.band {
             let (x, y) = (band.start.0.min(band.end.0), band.start.1.min(band.end.1));
@@ -1179,7 +1274,6 @@ impl Desktop {
             }
         }
         self.buffer = crate::shell::buffer_from_pixmap(&pix);
-        self.canvas = Some(pix);
     }
 }
 
@@ -1187,6 +1281,8 @@ fn menu_meta(action: MenuAction) -> (Symbol, Option<&'static str>) {
     use MenuAction as A;
     match action {
         MenuAction::Remote(_) => (Symbol::Document, None),
+        A::OpenApp(_) => (Symbol::Grid, None),
+        A::AlwaysUse => (Symbol::Pin, None),
         A::Open => (Symbol::FolderFill, Some("Enter")),
         A::OpenWith => (Symbol::Grid, None),
         A::CreateShortcut => (Symbol::Pin, None),
@@ -1203,7 +1299,7 @@ fn menu_meta(action: MenuAction) -> (Symbol, Option<&'static str>) {
 
 fn menu_label(action: MenuAction) -> &'static str {
     match action {
-        MenuAction::Remote(_) => "",
+        MenuAction::Remote(_) | MenuAction::OpenApp(_) | MenuAction::AlwaysUse => "",
         MenuAction::Open => tr("打开"),
         MenuAction::OpenWith => tr("打开方式"),
         MenuAction::CreateShortcut => desktop_text("创建快捷方式", "Tạo lối tắt", "Create shortcut"),
@@ -1244,7 +1340,7 @@ fn load_thumbnail(path: &Path) -> Option<Pixmap> {
             *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
         }
     }
-    Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(width, height)?)
+    Pixmap::from_vec(data, jiuxiao_gfx::IntSize::from_wh(width, height)?)
 }
 
 fn prev_boundary(text: &str, at: usize) -> usize {

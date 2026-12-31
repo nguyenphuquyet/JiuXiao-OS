@@ -2,10 +2,13 @@
 
 use smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction;
 use smithay::{
-    backend::renderer::utils::on_commit_buffer_handler,
-    delegate_compositor, delegate_data_device, delegate_fractional_scale, delegate_layer_shell,
-    delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_decoration,
-    delegate_xdg_shell,
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        renderer::utils::on_commit_buffer_handler,
+    },
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_fractional_scale,
+    delegate_layer_shell, delegate_output, delegate_seat, delegate_shm, delegate_viewporter,
+    delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output,
         PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -34,6 +37,7 @@ use smithay::{
     utils::{Point, Rectangle, Serial},
     wayland::{
         buffer::BufferHandler,
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         compositor::{
             get_parent, is_sync_subsurface, with_states, CompositorClientState, CompositorHandler,
             CompositorState,
@@ -150,6 +154,18 @@ impl BufferHandler for JiuXiaoState {
     fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
 }
 
+impl DmabufHandler for JiuXiaoState {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, _dmabuf: Dmabuf, notifier: ImportNotifier) {
+        // GlesRenderer imports dmabufs lazily when the client surface commits;
+        // accept the buffer now so EGL clients can keep submitting frames.
+        let _ = notifier.successful::<JiuXiaoState>();
+    }
+}
+
 impl ShmHandler for JiuXiaoState {
     fn shm_state(&self) -> &ShmState {
         &self.shm_state
@@ -157,6 +173,7 @@ impl ShmHandler for JiuXiaoState {
 }
 
 delegate_compositor!(JiuXiaoState);
+delegate_dmabuf!(JiuXiaoState);
 delegate_shm!(JiuXiaoState);
 
 // ---------------------------------------------------------------------------

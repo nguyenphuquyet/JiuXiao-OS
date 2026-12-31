@@ -1,4 +1,4 @@
-//! Central HarmonyOS Symbol catalog.
+﻿//! Central HarmonyOS Symbol catalog.
 //!
 //! Every variant maps one semantic UI role to a named symbol in the official
 //! `HMSymbolVF.ttf` font. The font is embedded unmodified under the HarmonyOS
@@ -7,7 +7,7 @@
 //! This is the single source of truth for system iconography. Components must
 //! not draw their own icon paths, and must not carry private symbol tables.
 
-use tiny_skia::{Color, Pixmap};
+use jiuxiao_gfx::{Color, Pixmap};
 
 use crate::typography::Fonts;
 
@@ -369,8 +369,8 @@ pub fn draw_wifi(pixmap: &mut Pixmap, level: u8, cx: f32, cy: f32, size: f32, co
         left as i32,
         top as i32,
         strong.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        tiny_skia::Transform::identity(),
+        &jiuxiao_gfx::PixmapPaint::default(),
+        jiuxiao_gfx::Transform::identity(),
         None,
     );
 }

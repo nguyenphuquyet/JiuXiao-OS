@@ -9,6 +9,8 @@ pub struct TaskbarDrag {
     pub id: String,
     start_x: f64,
     pub active: bool,
+    /// Pointer offset from the icon centre at the press, so it does not jump.
+    pub grab: f64,
     /// Last button the pointer was over. Hit boxes lag one frame behind a
     /// reorder, so a move happens only when this changes.
     last_over: Option<String>,
@@ -16,7 +18,7 @@ pub struct TaskbarDrag {
 
 impl TaskbarDrag {
     pub fn new(id: String, start_x: f64) -> Self {
-        Self { id, start_x, active: false, last_over: None }
+        Self { id, start_x, active: false, grab: 0.0, last_over: None }
     }
 
     /// Returns true on the motion event that starts the drag.

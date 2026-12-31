@@ -4,6 +4,7 @@ mod system;
 
 use jiuxiao_core::i18n::{set_language, tr, trf};
 use jiuxiao_core::ime::{self, ImeConfig, ImeMacro};
+use jiuxiao_gpu::WaylandGpu;
 use std::{
     error::Error,
     io::Write,
@@ -26,7 +27,7 @@ use wayland_client::{
         wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat,
         wl_shm, wl_shm_pool, wl_surface,
     },
-    Connection, Dispatch, QueueHandle, WEnum,
+    Connection, Dispatch, Proxy, QueueHandle, WEnum,
 };
 use wayland_protocols::{
     wp::text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3},
@@ -56,6 +57,7 @@ enum Done {
     Scanned(Result<Vec<(String, String)>, String>),
     Paired(Result<(), String>),
     Joined(Result<(), String>),
+    Removed(Result<(), String>),
 }
 
 fn live_info(text: &str) -> LiveRow {
@@ -132,6 +134,7 @@ struct State {
     model: SettingsModel,
     fonts: Option<Fonts>,
     frame: Option<SettingsFrame>,
+    gpu: Option<WaylandGpu>,
     size: (i32, i32),
     pointer: (f64, f64),
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -149,6 +152,7 @@ struct State {
     running: bool,
     job: Option<Receiver<Done>>,
     scan: Option<Receiver<[u64; 4]>>,
+    large_scan: Option<Receiver<Vec<(String, u64)>>>,
     /// Previous resolution and when to restore it unless confirmed.
     revert: Option<(DisplayConfig, Instant)>,
 }
@@ -207,11 +211,38 @@ impl State {
         });
     }
 
+    fn uninstall(&mut self, index: usize) {
+        let Some(app) = self.model.apps.get(index) else { return };
+        let (removal, path) = (app.removal.clone(), app.path.clone());
+        if self.job.is_some() || (removal.needs_password() && self.model.account.remove_password.is_empty()) {
+            return;
+        }
+        let password = std::mem::take(&mut self.model.account.remove_password);
+        self.clear_ime_focus();
+        self.start(tr("正在卸载…"), move || Done::Removed(live::uninstall(&removal, &path, &password)));
+    }
+
+    /// Forget typed passwords and messages when moving between pages.
+    fn reset_forms(&mut self) {
+        let form = &mut self.model.account;
+        form.old.clear();
+        form.new.clear();
+        form.confirm.clear();
+        form.remove_password.clear();
+        form.message.clear();
+        self.model.confirm_remove = false;
+    }
+
     /// Collect finished background work and run the resolution countdown.
     fn tick(&mut self) {
         if let Some(usage) = self.scan.as_ref().and_then(|scan| scan.try_recv().ok()) {
             self.scan = None;
             self.model.usage = Some(usage);
+            self.dirty = true;
+        }
+        if let Some(items) = self.large_scan.as_ref().and_then(|scan| scan.try_recv().ok()) {
+            self.large_scan = None;
+            self.model.large = Some(items);
             self.dirty = true;
         }
         if let Some(job) = &self.job {
@@ -246,6 +277,16 @@ impl State {
                         self.refresh_live();
                         Some(tr("已连接").into())
                     }
+                    Done::Removed(Ok(())) => {
+                        self.model.confirm_remove = false;
+                        if matches!(self.model.sub, Some(SubPage::App(_))) {
+                            self.model.sub = None;
+                            self.model.scroll = 0.0;
+                        }
+                        self.refresh_page();
+                        None
+                    }
+                    Done::Removed(Err(e)) => Some(trf("卸载失败：{0}", &[&e])),
                     Done::Scanned(Err(e)) | Done::Paired(Err(e)) | Done::Joined(Err(e)) => Some(failed(e)),
                 };
             }
@@ -765,6 +806,10 @@ impl State {
                     ImeField::OldPassword | ImeField::NewPassword | ImeField::ConfirmPassword
                 ) {
                     self.account_action(Action::ChangePassword);
+                } else if self.model.ime_focus == ImeField::RemovePassword {
+                    if let Some(SubPage::App(index)) = self.model.sub {
+                        self.uninstall(index);
+                    }
                 } else if self.model.ime_focus == ImeField::DisplayName {
                     self.account_action(Action::SaveDisplayName);
                 }
@@ -811,7 +856,13 @@ impl State {
         }
         let (x, y) = (self.pointer.0 as f32, self.pointer.1 as f32);
         self.dirty = true;
+        // Any click closes an open drop-down list.
+        let open_menu = self.model.menu.take();
         match self.frame.as_ref().and_then(|f| f.hit_test(x, y)) {
+            Some(Action::ToggleMenu(label)) => {
+                self.model.menu = (open_menu != Some(label)).then_some(label);
+                self.clear_ime_focus();
+            }
             Some(Action::Close) => self.running = false,
             Some(Action::Minimize) => toplevel.set_minimized(),
             Some(Action::Maximize) if self.model.maximized => toplevel.unset_maximized(),
@@ -826,6 +877,7 @@ impl State {
                 self.model.status = None;
                 // Never keep typed passwords around after leaving the page.
                 self.model.account = Default::default();
+                self.model.confirm_remove = false;
                 self.refresh_account();
                 self.refresh_live();
                 self.refresh_page();
@@ -834,17 +886,28 @@ impl State {
                 self.clear_ime_focus();
             }
             Some(Action::Open(sub)) => {
+                self.reset_forms();
                 self.model.sub = Some(sub);
                 self.model.scroll = 0.0;
                 self.clear_ime_focus();
                 if self.job.is_none() {
                     self.model.status = None;
                 }
+                if sub == SubPage::LargeItems && self.large_scan.is_none() {
+                    // Rescan on every visit; files may have changed.
+                    self.model.large = None;
+                    let (send, receive) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = send.send(system::large_items());
+                    });
+                    self.large_scan = Some(receive);
+                }
                 if sub == SubPage::PairBluetooth {
                     self.scan_bluetooth();
                 }
             }
             Some(Action::Back) => {
+                self.reset_forms();
                 self.model.sub = None;
                 self.model.ime_editor = None;
                 self.model.scroll = 0.0;
@@ -902,15 +965,20 @@ impl State {
                 system::set_volume(Action::SetVolume(percent));
                 self.model.system.volume = system::volume();
             }
+            Some(Action::AskRemove) => {
+                self.model.confirm_remove = true;
+                self.model.status = None;
+            }
+            Some(Action::CancelRemove) => {
+                self.reset_forms();
+                self.clear_ime_focus();
+            }
+            Some(Action::ConfirmRemove(index)) => self.uninstall(index),
             Some(Action::LaunchItem(index)) => {
                 if let Some(app) = self.model.apps.get(index) {
                     let cmd = ["sh", "-c", "gio launch \"$1\" >/dev/null 2>&1 &", "sh", &app.path].map(String::from);
                     self.model.error = live::run(&cmd, "").err();
                 }
-            }
-            Some(Action::ManageStorage) => {
-                let cmd = ["sh", "-c", "jiuxiao-file-manager >/dev/null 2>&1 &"].map(String::from);
-                self.model.error = live::run(&cmd, "").err();
             }
             Some(Action::ScanBluetooth) => self.scan_bluetooth(),
             Some(Action::PairDevice(index)) => self.pair_device(index),
@@ -919,12 +987,31 @@ impl State {
         }
     }
 
-    fn draw(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn Error>> {
+    fn draw(&mut self, qh: &QueueHandle<Self>, connection: &Connection) -> Result<(), Box<dyn Error>> {
         let (w, h) = self.size;
         let fonts = self.fonts.get_or_insert_with(Fonts::new);
-        let frame = render(&self.model, w, h, fonts).ok_or("could not render")?;
+        let mut frame = render(&self.model, w, h, fonts).ok_or("could not render")?;
         self.cursor_rect = frame.text_cursor_rect;
         self.sync_text_input();
+        if self.gpu.is_none() {
+            if let Some(surface) = &self.surface {
+                let display = connection.display().id().as_ptr() as *mut std::ffi::c_void;
+                match WaylandGpu::new(display, surface.id(), w, h) {
+                    Ok(gpu) => self.gpu = Some(gpu),
+                    Err(error) => eprintln!(
+                        "jiuxiao-settings: GPU presentation unavailable ({error}); using wl_shm"
+                    ),
+                }
+            }
+        }
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.resize(w, h);
+            if gpu.present(&mut frame.pixmap) {
+                self.model.scroll = self.model.scroll.min(frame.max_scroll);
+                self.frame = Some(frame);
+                return Ok(());
+            }
+        }
         // RGBA to the BGRA byte order wl_shm ARGB8888 expects.
         let pixels: Vec<u8> = frame
             .pixmap
@@ -1223,7 +1310,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.sync_text_input();
 
     while state.running {
-        if state.job.is_none() && state.scan.is_none() && state.revert.is_none() {
+        if state.job.is_none() && state.scan.is_none() && state.large_scan.is_none() && state.revert.is_none() {
             queue.blocking_dispatch(&mut state)?;
         } else {
             // Wake regularly for background results and the countdown.
@@ -1251,7 +1338,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         if state.configured && state.dirty {
             state.dirty = false;
-            state.draw(&qh)?;
+            state.draw(&qh, &connection)?;
         }
     }
     // Closing the window without confirming restores the old resolution.

@@ -1,4 +1,4 @@
-//! Shell scenes: taskbar, launcher, quick settings, and wallpaper.
+﻿//! Shell scenes: taskbar, launcher, quick settings, and wallpaper.
 //!
 //! `ShellUi` produces premultiplied RGBA pixmaps. The compositor uploads these
 //! as GPU textures; this crate never talks to Wayland or captures the screen.
@@ -7,7 +7,7 @@ use jiuxiao_core::i18n::{tr, trf};
 use std::{cell::RefCell, collections::HashMap};
 
 use jiuxiao_core::config::TaskbarPosition;
-use tiny_skia::{Paint, Pixmap, PixmapPaint, Rect, Transform};
+use jiuxiao_gfx::{Paint, Pixmap, PixmapPaint, Rect, Transform};
 
 use crate::{
     controls::{icons::IconCache, paint},
@@ -302,6 +302,8 @@ pub struct ShellSnapshot {
     pub reduce_motion: bool,
     pub text_scale: f32,
     pub hovered_app: Option<String>,
+    /// Taskbar button being dragged, and where its icon centre is now.
+    pub dragged_app: Option<(String, f32)>,
     pub hover_launcher: bool,
     pub hover_launcher_ring: bool,
     pub hover_search: bool,
@@ -393,6 +395,7 @@ impl ShellSnapshot {
             reduce_motion: false,
             text_scale: 1.0,
             hovered_app: None,
+            dragged_app: None,
             hover_launcher: false,
             hover_launcher_ring: false,
             hover_search: false,
@@ -489,7 +492,7 @@ fn cover_picture(bytes: &[u8], width: u32, height: u32) -> Option<Pixmap> {
         }
         pixel[3] = 255;
     }
-    Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(width, height)?)
+    Pixmap::from_vec(data, jiuxiao_gfx::IntSize::from_wh(width, height)?)
 }
 
 impl ShellUi {
@@ -680,7 +683,7 @@ impl ShellUi {
             return Some(frame);
         }
         let rect =
-            tiny_skia::IntRect::from_xywh(0, band_y, width.max(1) as u32, band_height as u32)?;
+            jiuxiao_gfx::IntRect::from_xywh(0, band_y, width.max(1) as u32, band_height as u32)?;
         let pixmap = frame.pixmap.clone_rect(rect)?;
         let band_bottom = band_y + band_height;
         let hits = frame

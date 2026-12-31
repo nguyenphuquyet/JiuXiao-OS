@@ -1,4 +1,4 @@
-use tiny_skia::{
+﻿use jiuxiao_gfx::{
     Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Shader,
     SpreadMode, Stroke, Transform,
 };
@@ -208,11 +208,11 @@ pub fn linear_shader(
 ) -> Option<Shader<'static>> {
     let stops = stops
         .into_iter()
-        .map(|(position, color)| tiny_skia::GradientStop::new(position, color))
+        .map(|(position, color)| jiuxiao_gfx::GradientStop::new(position, color))
         .collect();
-    tiny_skia::LinearGradient::new(
-        tiny_skia::Point::from_xy(x1, y1),
-        tiny_skia::Point::from_xy(x2, y2),
+    jiuxiao_gfx::LinearGradient::new(
+        jiuxiao_gfx::Point::from_xy(x1, y1),
+        jiuxiao_gfx::Point::from_xy(x2, y2),
         stops,
         SpreadMode::Pad,
         Transform::identity(),
@@ -227,11 +227,11 @@ pub fn radial_shader(
 ) -> Option<Shader<'static>> {
     let stops = stops
         .into_iter()
-        .map(|(position, color)| tiny_skia::GradientStop::new(position, color))
+        .map(|(position, color)| jiuxiao_gfx::GradientStop::new(position, color))
         .collect();
-    tiny_skia::RadialGradient::new(
-        tiny_skia::Point::from_xy(cx, cy),
-        tiny_skia::Point::from_xy(cx, cy),
+    jiuxiao_gfx::RadialGradient::new(
+        jiuxiao_gfx::Point::from_xy(cx, cy),
+        jiuxiao_gfx::Point::from_xy(cx, cy),
         radius,
         stops,
         SpreadMode::Pad,
@@ -239,3 +239,13 @@ pub fn radial_shader(
     )
 }
 
+/// Offsets of a drag stack from the back card to the front one; a stack shows
+/// at most this many items.
+pub const DRAG_STACK: [(f32, f32); 3] = [(14.0, -8.0), (7.0, -4.0), (0.0, 0.0)];
+
+/// One card of a drag stack, placed in a 96x104 drag image. It keeps the
+/// icons of stacked items apart.
+pub fn drag_stack_card(pixmap: &mut Pixmap, (dx, dy): (f32, f32), fill: Color, border: Color) {
+    fill_rounded_rect(pixmap, 16.0 + dx, 8.0 + dy, 64.0, 62.0, 10.0, fill);
+    stroke_rounded_rect(pixmap, 16.5 + dx, 8.5 + dy, 63.0, 61.0, 10.0, border, 1.0);
+}

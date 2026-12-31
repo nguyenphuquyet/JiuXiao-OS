@@ -1,0 +1,13 @@
+[package]
+name = "jiuxiao-gpu"
+description = "EGL / Wayland-EGL presentation of Skia GPU surfaces for JiuXiao apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jiuxiao-gfx = { path = "../jiuxiao-gfx" }
+khronos-egl = { version = "6", features = ["dynamic"] }
+wayland-client = "0.31"
+wayland-egl = "0.32"

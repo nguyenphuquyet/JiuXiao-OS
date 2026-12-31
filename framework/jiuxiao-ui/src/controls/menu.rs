@@ -1,8 +1,8 @@
-//! The system default context menu.
+﻿//! The system default context menu.
 //!
 //! An app keeps one [`ContextMenu`], calls `open` on right click, forwards
 //! pointer and key events, and calls `draw` last so it sits on top.
-use tiny_skia::Pixmap;
+use jiuxiao_gfx::Pixmap;
 
 use crate::{
     controls::paint,
@@ -43,6 +43,20 @@ pub fn place(x: f32, y: f32, rows: &[Row], screen: (f32, f32), fonts: &Fonts) ->
     let left = x.min((screen.0 - w - 8.0).max(8.0)).max(8.0);
     let top = if y + 8.0 + h <= screen.1 - 8.0 { y + 8.0 } else { (y - h - 8.0).max(8.0) };
     RectF::new(left, top, w, h)
+}
+
+/// Panel bounds for the menu of one item. It depends only on the item, never
+/// on where inside it was clicked: beside an icon or tile, below a wide row.
+pub fn place_beside(item: RectF, rows: &[Row], screen: (f32, f32), fonts: &Fonts) -> RectF {
+    let (w, h) = (width(rows, fonts), height(rows.len()));
+    let (left, top) = if item.width > WIDTH {
+        let top = if item.bottom() + 4.0 + h <= screen.1 - 8.0 { item.bottom() + 4.0 } else { item.y - h - 4.0 };
+        (item.x + 40.0, top)
+    } else {
+        let left = if item.right() + 4.0 + w <= screen.0 - 8.0 { item.right() + 4.0 } else { item.x - w - 4.0 };
+        (left, item.y.min(screen.1 - h - 8.0))
+    };
+    RectF::new(left.min(screen.0 - w - 8.0).max(8.0), top.max(8.0), w, h)
 }
 
 pub fn row_rect(panel: RectF, index: usize) -> RectF {
@@ -128,6 +142,14 @@ impl<A: Clone> ContextMenu<A> {
     pub fn open(&mut self, x: f32, y: f32, items: Vec<Item<A>>, screen: (f32, f32), fonts: &Fonts) {
         let rows: Vec<Row> = items.iter().map(Item::row).collect();
         self.panel = place(x, y, &rows, screen, fonts);
+        self.items = items;
+        self.hover = None;
+    }
+
+    /// Open the menu of an item, anchored to the item instead of the pointer.
+    pub fn open_beside(&mut self, item: RectF, items: Vec<Item<A>>, screen: (f32, f32), fonts: &Fonts) {
+        let rows: Vec<Row> = items.iter().map(Item::row).collect();
+        self.panel = place_beside(item, &rows, screen, fonts);
         self.items = items;
         self.hover = None;
     }
@@ -226,6 +248,35 @@ pub mod remote {
         Symbol::Scissors, Symbol::Sort,
     ];
 
+    /// Where the compositor should put an app's menu.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum Anchor {
+        /// At the pointer (blank areas).
+        Pointer,
+        /// Beside an item, given as an offset from the pointer and a size.
+        Item { dx: f32, dy: f32, width: f32, height: f32 },
+        /// Where the previous menu was, for a follow-up menu.
+        Previous,
+    }
+
+    impl Anchor {
+        fn header(self) -> String {
+            match self {
+                Self::Pointer => String::new(),
+                Self::Item { dx, dy, width, height } => format!("@{dx}\t{dy}\t{width}\t{height}\n"),
+                Self::Previous => "@\n".into(),
+            }
+        }
+
+        fn parse(header: &str) -> Self {
+            let n: Vec<f32> = header.split('\t').filter_map(|v| v.parse().ok()).collect();
+            match n[..] {
+                [dx, dy, width, height] => Self::Item { dx, dy, width, height },
+                _ => Self::Previous,
+            }
+        }
+    }
+
     pub struct Entry {
         pub icon: Symbol,
         pub enabled: bool,
@@ -240,10 +291,10 @@ pub mod remote {
     }
 
     /// Returns `None` when the compositor has no menu service.
-    pub fn request(rows: &[Row]) -> Option<UnixStream> {
+    pub fn request(rows: &[Row], anchor: Anchor) -> Option<UnixStream> {
         let path = socket_path(&std::env::var("WAYLAND_DISPLAY").ok()?)?;
         let mut stream = UnixStream::connect(path).ok()?;
-        let mut text = String::new();
+        let mut text = anchor.header();
         for row in rows {
             let icon = ICONS.iter().position(|s| *s == row.icon).unwrap_or(0);
             let label = row.label.replace(['\t', '\n'], " ");
@@ -255,10 +306,15 @@ pub mod remote {
         Some(stream)
     }
 
-    pub fn read_request(stream: &UnixStream) -> Vec<Entry> {
+    pub fn read_request(stream: &UnixStream) -> (Anchor, Vec<Entry>) {
+        let mut anchor = Anchor::Pointer;
         let mut entries = Vec::new();
         for line in BufReader::new(stream).lines().take(40) {
-            let Ok(line) = line else { return Vec::new() };
+            let Ok(line) = line else { return (anchor, Vec::new()) };
+            if let Some(header) = line.strip_prefix('@') {
+                anchor = Anchor::parse(header);
+                continue;
+            }
             let parts: Vec<&str> = line.splitn(5, '\t').collect();
             let [icon, enabled, checked, shortcut, label] = parts[..] else { break };
             entries.push(Entry {
@@ -269,6 +325,6 @@ pub mod remote {
                 label: label.into(),
             });
         }
-        entries
+        (anchor, entries)
     }
 }

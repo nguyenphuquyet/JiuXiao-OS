@@ -142,6 +142,7 @@ pub enum MenuKind {
     Context,
     Background,
     Pinned,
+    OpenWith,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +160,9 @@ pub enum MenuAction {
     EmptyTrash,
     Open,
     OpenWith,
+    /// Entry of the "Open with" menu.
+    OpenApp(usize),
+    AlwaysUse,
     Rename,
     Cut,
     Copy,
@@ -189,6 +193,8 @@ pub struct Menu {
     pub items: Vec<MenuItem>,
     /// Shown by the compositor instead of inside this window.
     pub remote: bool,
+    /// Item the menu hangs from; `x`, `y` stay the point of the click.
+    pub anchor: Option<RectF>,
 }
 
 #[derive(Debug, Clone)]
@@ -240,6 +246,8 @@ pub struct FileManagerApp {
     pub view_mode: ViewMode,
     pub recent_filter: FileCategory,
     pub show_hidden: bool,
+    /// Scroll to the selection once the first layout is known.
+    reveal: bool,
     pub preview_open: bool,
     pub clipboard: Vec<PathBuf>,
     pub clipboard_cut: bool,
@@ -248,6 +256,10 @@ pub struct FileManagerApp {
     pub recent: Vec<PathBuf>,
     pub chrome: WindowChromeState,
     pub menu: Option<Menu>,
+    /// Point and item of the last context menu, for its follow-up menu.
+    menu_place: (f32, f32, Option<RectF>),
+    /// File, candidate apps and "always use" of the "Open with" menu.
+    open_with: Option<(PathBuf, Vec<jiuxiao_core::open_with::App>, bool)>,
     pub pins: Vec<PathBuf>,
     /// Sidebar folder the open menu acts on.
     pin_target: Option<PathBuf>,
@@ -358,6 +370,7 @@ impl FileManagerApp {
             view_mode: ViewMode::List,
             recent_filter: FileCategory::All,
             show_hidden: false,
+            reveal: false,
             preview_open: false,
             clipboard: Vec::new(),
             clipboard_cut: false,
@@ -365,6 +378,8 @@ impl FileManagerApp {
             recent,
             chrome: WindowChromeState::default(),
             menu: None,
+            menu_place: (0.0, 0.0, None),
+            open_with: None,
             pins: load_pins(),
             pin_target: None,
             prompt: None,
@@ -872,7 +887,7 @@ impl FileManagerApp {
         })
         .collect();
         self.pin_target = Some(path);
-        self.menu = Some(Menu { kind: MenuKind::Pinned, x, y, items, remote: false });
+        self.menu = Some(Menu { kind: MenuKind::Pinned, x, y, items, remote: false, anchor: None });
     }
 
     fn set_pins(&mut self) {
@@ -1021,7 +1036,7 @@ impl FileManagerApp {
                     enabled: is_trash,
                 },
             ],
-            MenuKind::Pinned => Vec::new(),
+            MenuKind::Pinned | MenuKind::OpenWith => Vec::new(),
             MenuKind::Context if is_trash => vec![
                 MenuItem {
                     label: tr("还原").into(),
@@ -1152,12 +1167,32 @@ impl FileManagerApp {
         }
         self.menu = Some(Menu {
             remote: false,
+            anchor: None,
             kind,
             x,
             y,
             items,
         });
         self.chrome.focus = ChromeFocus::None;
+    }
+
+    /// The "Open with" menu takes the place of the file's menu.
+    fn show_open_with(&mut self) {
+        let Some((_, apps, always)) = &self.open_with else { return };
+        let entry = |label: String, action, checked, enabled| MenuItem { label, shortcut: None, action, checked, enabled };
+        let mut items: Vec<MenuItem> = apps
+            .iter()
+            .take(10)
+            .enumerate()
+            .map(|(i, app)| entry(app.name.clone(), MenuAction::OpenApp(i), false, true))
+            .collect();
+        if items.is_empty() {
+            items.push(entry(tr("没有可用的应用").into(), MenuAction::AlwaysUse, false, false));
+        } else {
+            items.push(entry(tr("始终使用此应用打开").into(), MenuAction::AlwaysUse, *always, true));
+        }
+        let (x, y, anchor) = self.menu_place;
+        self.menu = Some(Menu { kind: MenuKind::OpenWith, x, y, items, remote: false, anchor });
     }
 
     fn apply_menu_action(&mut self, action: MenuAction) {
@@ -1217,12 +1252,33 @@ impl FileManagerApp {
             MenuAction::OpenWith => {
                 let selected = self.active_tab().selected.iter().next().cloned();
                 if let Some(path) = selected.filter(|p| p.is_file()) {
-                    if let Ok(mut child) = std::process::Command::new("jiuxiao-viewer").arg("--open-with").arg(&path).spawn() {
-                    std::thread::spawn(move || {
-                        let _ = child.wait();
-                    });
+                    let apps = jiuxiao_core::open_with::apps_for(&path);
+                    self.open_with = Some((path, apps, false));
+                    self.show_open_with();
                 }
+            }
+            MenuAction::OpenApp(index) => {
+                if let Some((path, apps, always)) = self.open_with.take() {
+                    if let Some(app) = apps.get(index) {
+                        if always {
+                            jiuxiao_core::open_with::set_default(app, &path);
+                        }
+                        match jiuxiao_core::open_with::command(app, &path).spawn() {
+                            Ok(mut child) => {
+                                std::thread::spawn(move || {
+                                    let _ = child.wait();
+                                });
+                            }
+                            Err(error) => self.toast = Some(error.to_string()),
+                        }
+                    }
                 }
+            }
+            MenuAction::AlwaysUse => {
+                if let Some((_, _, always)) = self.open_with.as_mut() {
+                    *always = !*always;
+                }
+                self.show_open_with();
             }
             MenuAction::Open => {
                 if let Some(entry) = self.single_selected_entry() {
@@ -1378,6 +1434,48 @@ impl FileManagerApp {
         if let Some(folder) = folder {
             self.open_location(Location::Directory(folder.to_path_buf()));
         }
+    }
+
+    /// "Show in folder": open the parent of the first item and select every
+    /// requested item that lives there.
+    pub fn show_items(&mut self, arguments: &[String]) {
+        let paths: Vec<PathBuf> = arguments.iter().map(|argument| {
+            let path = match argument.strip_prefix("file://") {
+                Some(encoded) => PathBuf::from(percent_decode(encoded)),
+                None => PathBuf::from(argument),
+            };
+            std::path::absolute(&path).unwrap_or(path)
+        }).collect();
+        let Some(parent) = paths.first().and_then(|path| path.parent()).map(|p| p.to_path_buf()) else { return };
+        if !parent.is_dir() {
+            return;
+        }
+        let found: Vec<PathBuf> = paths.into_iter()
+            .filter(|path| path.parent() == Some(parent.as_path()) && path.symlink_metadata().is_ok())
+            .collect();
+        // A hidden file must still be visible when another program points at it.
+        if found.iter().any(|path| path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))) {
+            self.show_hidden = true;
+        }
+        self.open_location(Location::Directory(parent));
+        let tab = self.active_tab_mut();
+        tab.selected.clear();
+        tab.selected.extend(found);
+        self.reveal = true;
+        self.refresh_chrome();
+    }
+
+    /// Centre the revealed item. Returns whether a redraw is needed.
+    pub fn reveal_selection(&mut self) -> bool {
+        if !std::mem::take(&mut self.reveal) {
+            return false;
+        }
+        let entries = self.visible_entries();
+        let Some(index) = entries.iter().position(|e| self.active_tab().selected.contains(&e.path)) else { return false };
+        let (columns, height, viewport) = self.metrics.get();
+        let top = (index / columns.max(1)) as f32 * height;
+        self.active_tab_mut().scroll = (top - (viewport - height) * 0.5).max(0.0);
+        true
     }
 
     pub fn close_menu(&mut self) {
@@ -1685,6 +1783,16 @@ impl FileManagerApp {
         self.drag.as_ref().filter(|drag| drag.active)?;
         let sources = self.selection_paths(&self.visible_entries());
         (!sources.is_empty()).then_some(sources)
+    }
+
+    /// The dragged entries, the grabbed one first, for the drag image.
+    pub fn drag_entries(&self) -> Vec<crate::fs::Entry> {
+        let Some(drag) = self.drag.as_ref().filter(|drag| drag.active) else { return Vec::new() };
+        let entries = self.visible_entries();
+        let Some(first) = entries.get(drag.index) else { return Vec::new() };
+        let selected = &self.active_tab().selected;
+        let others = entries.iter().filter(|e| e.path != first.path && selected.contains(&e.path));
+        std::iter::once(first).chain(others).cloned().collect()
     }
 
     /// The drag ended outside this window.
@@ -2130,6 +2238,15 @@ impl FileManagerApp {
         tab.scroll = (tab.scroll + delta).clamp(0.0, max_scroll);
     }
 
+    /// Hang the menu just opened from the item under the click.
+    fn anchor_menu(&mut self, x: f32, y: f32, ui_hits: &[UiHit]) {
+        let anchor = ui_hits.iter().rev().find(|hit| hit.rect.contains(x, y)).map(|hit| hit.rect);
+        self.menu_place = (x, y, anchor);
+        if let Some(menu) = &mut self.menu {
+            menu.anchor = anchor;
+        }
+    }
+
     pub fn update_hover(&mut self, x: f32, y: f32, chrome_hits: &[ChromeHit], ui_hits: &[UiHit]) {
         self.pointer = (x, y);
         let menu_open = self.prompt.is_none() && self.menu.is_some();
@@ -2241,8 +2358,12 @@ impl FileManagerApp {
                         self.select_entry(index, &name, modifiers);
                     }
                     self.open_menu(MenuKind::Context, x, y);
+                    self.anchor_menu(x, y, ui_hits);
                 }
-                Some(UiAction::QuickAccess(path) | UiAction::QuickTile(path)) => self.open_pin_menu(path, x, y),
+                Some(UiAction::QuickAccess(path) | UiAction::QuickTile(path)) => {
+                    self.open_pin_menu(path, x, y);
+                    self.anchor_menu(x, y, ui_hits);
+                }
                 Some(UiAction::Background) => {
                     self.clear_selection();
                     self.open_menu(MenuKind::Background, x, y);

@@ -1,6 +1,6 @@
-//! Tab strip and window-control rendering.
+﻿//! Tab strip and window-control rendering.
 
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use jiuxiao_gfx::{Pixmap, PixmapPaint, Transform};
 
 use crate::{
     controls::icons::IconCache,
@@ -413,10 +413,10 @@ pub(crate) fn fill_top_rounded(
     pixmap: &mut Pixmap,
     rect: RectF,
     radius: f32,
-    color: tiny_skia::Color,
+    color: jiuxiao_gfx::Color,
 ) {
     let radius = radius.clamp(0.0, rect.width * 0.5).min(rect.height);
-    let mut path = tiny_skia::PathBuilder::new();
+    let mut path = jiuxiao_gfx::PathBuilder::new();
     path.move_to(rect.x + radius, rect.y);
     path.line_to(rect.right() - radius, rect.y);
     path.quad_to(rect.right(), rect.y, rect.right(), rect.y + radius);
@@ -426,13 +426,13 @@ pub(crate) fn fill_top_rounded(
     path.quad_to(rect.x, rect.y, rect.x + radius, rect.y);
     path.close();
     if let Some(path) = path.finish() {
-        let mut paint = tiny_skia::Paint::default();
+        let mut paint = jiuxiao_gfx::Paint::default();
         paint.set_color(color);
         paint.anti_alias = true;
         pixmap.fill_path(
             &path,
             &paint,
-            tiny_skia::FillRule::Winding,
+            jiuxiao_gfx::FillRule::Winding,
             Transform::identity(),
             None,
         );

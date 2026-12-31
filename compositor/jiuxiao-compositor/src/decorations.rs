@@ -1,4 +1,4 @@
-//! HarmonyOS-style server-side decorations (SSD).
+﻿//! HarmonyOS-style server-side decorations (SSD).
 //!
 //! External clients that bind `xdg-decoration` are forced into server-side
 //! mode and get a compositor-drawn titlebar. JiuXiao's own applications (for
@@ -37,7 +37,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Transform},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
-use tiny_skia::Pixmap;
+use jiuxiao_gfx::Pixmap;
 
 use crate::{grabs::MoveSurfaceGrab, state::JiuXiaoState};
 
@@ -201,7 +201,7 @@ fn draw_restore_glyph(
     cx: f32,
     cy: f32,
     size: f32,
-    color: tiny_skia::Color,
+    color: jiuxiao_gfx::Color,
 ) {
     let s = size / 14.0;
     let line = (1.25 * s).max(1.0);

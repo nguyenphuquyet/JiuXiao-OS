@@ -1,10 +1,10 @@
-//! Light and dark palettes for window chrome.
+﻿//! Light and dark palettes for window chrome.
 //!
 //! The light palette samples the supplied File Manager reference. The dark
 //! palette keeps the same semantic roles and contrast hierarchy instead of
 //! introducing a second visual language.
 
-use tiny_skia::Color;
+use jiuxiao_gfx::Color;
 
 use crate::themes::rgba;
 

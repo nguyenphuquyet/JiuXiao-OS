@@ -11,6 +11,7 @@ pub mod i18n;
 pub mod ime;
 pub mod material;
 pub mod motion;
+pub mod open_with;
 pub mod theme;
 
 use std::path::PathBuf;

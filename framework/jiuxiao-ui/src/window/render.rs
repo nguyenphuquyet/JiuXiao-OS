@@ -1,10 +1,10 @@
-//! Renderer for the shared client-side window chrome.
+﻿//! Renderer for the shared client-side window chrome.
 //!
 //! The output is a premultiplied RGBA pixmap. The application draws its own
 //! content into `layout.content` after chrome rendering; the compositor still
 //! owns the rounded outer silhouette and shadow of the real Wayland window.
 
-use tiny_skia::Pixmap;
+use jiuxiao_gfx::Pixmap;
 
 use crate::{
     controls::{icons::IconCache, paint},
@@ -359,7 +359,7 @@ mod tests {
             1200.0,
             804.0,
             0.0,
-            tiny_skia::Color::WHITE,
+            jiuxiao_gfx::Color::WHITE,
         );
         paint_frame_border(&mut frame.pixmap, &frame.layout, false, false);
         for (x, y) in [(1, 400), (600, 802), (1198, 400), (1194, 798)] {

@@ -97,7 +97,10 @@ impl Dispatch<wl_seat::WlSeat, ()> for App {
 impl Dispatch<wl_pointer::WlPointer, ()> for App {
     fn event(app: &mut Self, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            wl_pointer::Event::Enter { surface_x, surface_y, .. } | wl_pointer::Event::Motion { surface_x, surface_y, .. } => app.pointer = (surface_x as f32, surface_y as f32),
+            wl_pointer::Event::Enter { surface_x, surface_y, .. } | wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
+                app.pointer = (surface_x as f32, surface_y as f32);
+                if let Some(c) = &mut app.content { app.dirty |= c.motion(app.pointer, app.size) }
+            }
             wl_pointer::Event::Button { button: 272, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
                 if let Some(m) = &mut app.media { m.click(app.pointer, app.size) }
                 if let Some(c) = &mut app.content { app.running &= c.click(app.pointer, app.size) }
@@ -164,7 +167,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let content = path.as_ref().filter(|_| chooser || opener).map(|p| content::Content::new(p.clone(), true));
     let media = (!chooser && !opener).then(|| media::Media::new(music, path));
     let (title, id) = match (&content, music) {
-        (Some(c), _) => (c.title(), "org.jiuxiao.viewer"),
+        // Its own ID, so the compositor keeps this dialog off the taskbar.
+        (Some(c), _) => (c.title(), "org.jiuxiao.openwith"),
         (_, true) => ("Nhạc".into(), "org.jiuxiao.music"),
         _ => ("Thư viện".into(), "org.jiuxiao.gallery"),
     };

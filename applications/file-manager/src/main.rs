@@ -1093,6 +1093,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         state.app.start_picker(picker);
         // A dialog opens smaller than a File Manager window.
         (state.width, state.height) = (940, 600);
+    } else if args.first().is_some_and(|a| a == "--show") {
+        state.app.show_items(&args[1..]);
     } else if let Some(argument) = args.first() {
         state.app.open_argument(argument);
     }
@@ -1132,12 +1134,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let choice = std::str::from_utf8(&reply[..length]).ok().and_then(|s| s.trim().parse().ok());
                     state.remote_menu = None;
                     state.app.finish_remote_menu(choice);
+                    // "Open with" follows at once; send it before drawing.
+                    state.remote_menu = view::send_context_menu(&mut state.app);
                     state.needs_redraw = true;
                 }
             }
         }
         if state.needs_redraw && state.configured {
             state.draw(&qh)?;
+            if state.app.reveal_selection() {
+                state.needs_redraw = true;
+            }
         }
         // A full outgoing buffer is transient backpressure, not a reason to
         // exit: wayland-client reports it as WouldBlock and expects the caller

@@ -1,5 +1,5 @@
 use std::{ffi::CString, io::{Read, Write}, os::fd::{FromRawFd, OwnedFd}, sync::mpsc, os::fd::{AsFd, AsRawFd}, time::{Duration, Instant}};
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
+use jiuxiao_gfx::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 use wayland_client::{delegate_noop, protocol::*, Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use xkbcommon::xkb;
@@ -204,17 +204,8 @@ impl App {
     fn text(&self, p: &mut Pixmap, ch: char, x: i32, y: i32, c: (u8, u8, u8)) {
         let font = self.fonts.iter().find(|f| f.lookup_glyph_index(ch) != 0).unwrap_or(&self.fonts[0]);
         let (m, bits) = font.rasterize(ch, 15.0);
-        let (w, h) = (p.width() as i32, p.height() as i32);
-        let data = p.data_mut();
-        for (i, &a) in bits.iter().enumerate() {
-            let px = x + m.xmin + (i % m.width) as i32;
-            let py = y + 15 - m.height as i32 - m.ymin + (i / m.width) as i32;
-            if px < 0 || py < 0 || px >= w || py >= h { continue; }
-            let at = ((py * w + px) * 4) as usize;
-            for (k, v) in [c.0, c.1, c.2].into_iter().enumerate() {
-                data[at + k] = ((v as u32 * a as u32 + data[at + k] as u32 * (255 - a as u32)) / 255) as u8;
-            }
-        }
+        let (px, py) = (x + m.xmin, y + 15 - m.height as i32 - m.ymin);
+        p.blend_coverage(px, py, m.width, m.height, &bits, Color::from_rgba8(c.0, c.1, c.2, 255));
     }
 
     fn draw(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn std::error::Error>> {

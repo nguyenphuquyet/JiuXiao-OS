@@ -1,4 +1,4 @@
-use tiny_skia::Color;
+﻿use jiuxiao_gfx::Color;
 
 /// Resolved colors for one shell frame.
 #[derive(Debug, Clone, Copy)]

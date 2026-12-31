@@ -1,10 +1,10 @@
-//! Task View: every open window as a titled thumbnail over a dimmed desktop.
+﻿//! Task View: every open window as a titled thumbnail over a dimmed desktop.
 //!
 //! The pixmap drawn here sits *above* the compositor's live thumbnails, so each
 //! thumbnail rectangle is cut out of the dim layer and left transparent.
 
 use jiuxiao_core::i18n::tr;
-use tiny_skia::{BlendMode, FillRule, Paint, Pixmap, PixmapPaint, Rect, Transform};
+use jiuxiao_gfx::{BlendMode, FillRule, Paint, Pixmap, PixmapPaint, Rect, Transform};
 
 use crate::{
     controls::paint,

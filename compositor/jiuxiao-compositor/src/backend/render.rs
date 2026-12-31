@@ -421,19 +421,20 @@ pub fn build_scene(
         }
     }
 
-    // Other apps' file drags get the same tile as ours instead of their image.
-    let foreign = match &state.client_drag {
-        Some(drag) if !drag.own => state.drag_files().len(),
-        _ => 0,
-    };
-
-    // Drag icon of any client, faded, above the whole scene.
-    if let (Some(icon), Some(pointer), 0) = (&state.dnd_icon, state.seat.get_pointer(), foreign) {
+    // A drag image is always the original of what was grabbed: the app's own
+    // icon when it gives one, the desktop icon for desktop drags.
+    if let (Some(icon), Some(pointer)) = (&state.dnd_icon, state.seat.get_pointer()) {
         let origin = state.space.output_geometry(render_output).map(|g| g.loc.to_f64()).unwrap_or_default();
-        let location = (pointer.current_location() - origin).to_physical(layer_scale).to_i32_round();
+        let mut location = pointer.current_location() - origin;
+        // The File Manager's image is one desktop-sized cell; hold it alike.
+        if state.client_drag.as_ref().is_some_and(|drag| drag.own) {
+            location.x -= 48.0;
+            location.y -= 40.0;
+        }
+        let location = location.to_physical(layer_scale).to_i32_round();
         let ghost: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             smithay::backend::renderer::element::surface::render_elements_from_surface_tree(
-                renderer, icon, location, layer_scale, 0.75,
+                renderer, icon, location, layer_scale, 0.6,
                 smithay::backend::renderer::element::Kind::Unspecified,
             );
         elements.splice(0..0, ghost.into_iter().map(JiuXiaoRenderElement::Layer));
@@ -443,10 +444,14 @@ pub fn build_scene(
     if let (Some(feedback), Some(pointer)) = (state.drag_feedback(), state.seat.get_pointer()) {
         let pos = pointer.current_location();
         let at = (pos.x - 48.0, pos.y - 40.0);
-        if let Some(buffer) = state.desktop.drag_ghost(foreign) {
-            elements.insert(0, JiuXiaoRenderElement::Memory(
-                MemoryRenderBufferRenderElement::from_buffer(renderer, at, buffer, None, None, None, Kind::Unspecified)?,
-            ));
+        // Only when the source brought no image of its own.
+        if state.dnd_icon.is_none() {
+            let files = state.drag_files();
+            if let Some(buffer) = state.desktop.drag_ghost(&files) {
+                elements.insert(0, JiuXiaoRenderElement::Memory(
+                    MemoryRenderBufferRenderElement::from_buffer(renderer, at, buffer, None, None, None, Kind::Unspecified)?,
+                ));
+            }
         }
         if let Some((buffer, label)) = state.desktop.drag_label(&feedback.hint) {
             let screen = (f64::from(size.w), f64::from(size.h));

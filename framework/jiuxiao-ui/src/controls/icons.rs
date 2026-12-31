@@ -5,7 +5,7 @@ use std::{
 };
 
 use jiuxiao_core::apps::resolve_icon;
-use tiny_skia::{IntSize, Pixmap, Transform};
+use jiuxiao_gfx::{IntSize, Pixmap, Transform};
 
 use crate::{
     controls::paint,
@@ -131,10 +131,12 @@ fn render_svg(bytes: &[u8], size: u32) -> Result<Pixmap, String> {
     let scale = (size as f32 / tree_size.width()).min(size as f32 / tree_size.height());
     let offset_x = (size as f32 - tree_size.width() * scale) * 0.5;
     let offset_y = (size as f32 - tree_size.height() * scale) * 0.5;
-    let mut pixmap = Pixmap::new(size, size).ok_or("could not allocate icon pixmap")?;
+    let mut raster = jiuxiao_gfx::tiny_skia::Pixmap::new(size, size)
+        .ok_or("could not allocate icon pixmap")?;
     let transform = Transform::from_scale(scale, scale).post_translate(offset_x, offset_y);
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-    Ok(pixmap)
+    resvg::render(&tree, transform, &mut raster.as_mut());
+    let dimensions = IntSize::from_wh(size, size).ok_or("invalid icon dimensions")?;
+    Pixmap::from_vec(raster.take(), dimensions).ok_or_else(|| "invalid icon pixel buffer".into())
 }
 
 fn render_raster(bytes: &[u8], size: u32) -> Result<Pixmap, String> {

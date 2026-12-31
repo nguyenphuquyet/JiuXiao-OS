@@ -1,5 +1,5 @@
-//! Lock screen foreground, painted over the wallpaper.
-use tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, PixmapPaint, Transform};
+﻿//! Lock screen foreground, painted over the wallpaper.
+use jiuxiao_gfx::{FillRule, Mask, PathBuilder, Pixmap, PixmapPaint, Transform};
 
 use crate::{controls::paint, symbols::{self, Symbol}, themes::rgba, typography::{FontWeight, Fonts, TextAlign}};
 
@@ -39,7 +39,7 @@ pub fn render(view: &LockView<'_>, width: i32, height: i32, fonts: &Fonts) -> Op
             let mut mask = Mask::new(p.width(), p.height())?;
             mask.fill_path(&PathBuilder::from_circle(ax, ay, r)?, FillRule::Winding, true, Transform::identity());
             let scale = 2.0 * r / image.width().max(1) as f32;
-            let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+            let paint = PixmapPaint { quality: jiuxiao_gfx::FilterQuality::Bilinear, ..Default::default() };
             p.draw_pixmap(0, 0, image.as_ref(), &paint,
                 Transform::from_row(scale, 0.0, 0.0, scale, ax - r, ay - r), Some(&mask));
         }

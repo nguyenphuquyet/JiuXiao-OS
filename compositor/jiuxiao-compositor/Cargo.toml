@@ -16,7 +16,7 @@ jiuxiao-runtime = { path = "../../runtime/jiuxiao-runtime" }
 image = { workspace = true, features = ["jpeg"] }
 libc = "0.2"
 smithay = { version = "=0.7.1", default-features = false, features = ["backend_winit", "wayland_frontend", "desktop", "renderer_gl"] }
-tiny-skia.workspace = true
+jiuxiao-gfx = { path = "../../framework/jiuxiao-gfx" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 winit = { version = "0.30", default-features = false }

@@ -14,7 +14,7 @@ use jiuxiao_ui::{
     typography::{FontWeight, Fonts, TextAlign},
     window::{ChromeFrame, ChromeTheme, RectF},
 };
-use tiny_skia::{Color, IntSize, Paint, Pixmap, PixmapPaint, Rect, Transform};
+use jiuxiao_gfx::{Color, IntSize, Paint, Pixmap, PixmapPaint, Rect, Transform};
 
 use crate::{
     app::{
@@ -666,10 +666,13 @@ fn copy_region(target: &mut Pixmap, source: &Pixmap, area: RectF) {
     let right = (area.right().max(0.0) as usize).clamp(left, width);
     let top = (area.y.max(0.0).ceil() as usize).min(height);
     let bottom = (area.bottom().max(0.0) as usize).clamp(top, height);
-    for row in top..bottom {
-        let span = (row * width + left) * 4..(row * width + right) * 4;
-        target.data_mut()[span.clone()].copy_from_slice(&source.data()[span]);
-    }
+    target.copy_region_from(
+        source,
+        left as i32,
+        top as i32,
+        (right - left) as i32,
+        (bottom - top) as i32,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1332,7 +1335,10 @@ fn draw_computer(
     *max_scroll = maximum_scroll;
     let scroll = app.active_tab().scroll.clamp(0.0, maximum_scroll);
 
-    let before = pixmap.data().to_vec();
+    let storage_clip = Rect::from_ltrb(area.x, area.y, area.right(), area.bottom());
+    if let Some(clip) = storage_clip {
+        pixmap.push_clip_rect(clip);
+    }
     for (index, drive) in storage.iter().enumerate() {
         let card = RectF::new(
             area.x,
@@ -1448,7 +1454,9 @@ fn draw_computer(
 
         hits.push(UiHit { rect: clipped(card, area), action });
     }
-    clip_rows(pixmap, &before, area.y, area.bottom());
+    if storage_clip.is_some() {
+        pixmap.pop_clip();
+    }
     draw_scrollbar(pixmap, area, scroll, maximum_scroll, theme);
 
     let used = storage
@@ -2059,22 +2067,15 @@ fn draw_entries(
     fonts: &Fonts,
     hits: &mut Vec<UiHit>,
 ) -> f32 {
-    let before = pixmap.data().to_vec();
+    let list_clip = Rect::from_ltrb(area.x, area.y, area.right(), area.bottom());
+    if let Some(clip) = list_clip {
+        pixmap.push_clip_rect(clip);
+    }
     let max_scroll = draw_entry_rows(pixmap, app, area, entries, theme, fonts, hits);
-    clip_rows(pixmap, &before, area.y, area.bottom());
+    if list_clip.is_some() {
+        pixmap.pop_clip();
+    }
     max_scroll
-}
-
-/// Restore everything above and below the list, so scrolled items never
-/// overlap the headings or the status bar.
-fn clip_rows(pixmap: &mut Pixmap, before: &[u8], top: f32, bottom: f32) {
-    let stride = pixmap.width() as usize * 4;
-    let height = pixmap.height() as usize;
-    let top = (top.max(0.0).ceil() as usize).min(height);
-    let bottom = (bottom.max(0.0) as usize).clamp(top, height);
-    let data = pixmap.data_mut();
-    data[..top * stride].copy_from_slice(&before[..top * stride]);
-    data[bottom * stride..].copy_from_slice(&before[bottom * stride..]);
 }
 
 /// The visible part of a partly scrolled item stays clickable.
@@ -2358,7 +2359,7 @@ fn draw_preview(
                         let x = body.x + (body.width - width) * 0.5;
                         let y = body.y + (body.height - height) * 0.5;
                         let paint = PixmapPaint {
-                            quality: tiny_skia::FilterQuality::Bilinear,
+                            quality: jiuxiao_gfx::FilterQuality::Bilinear,
                             ..PixmapPaint::default()
                         };
                         pixmap.draw_pixmap(
@@ -2525,7 +2526,8 @@ fn menu_icon(action: crate::app::MenuAction) -> Symbol {
         A::ToggleHidden => Symbol::Eye,
         A::EmptyTrash | A::Delete => Symbol::Delete,
         A::Open => Symbol::FolderFill,
-        A::OpenWith => Symbol::Grid,
+        A::OpenWith | A::OpenApp(_) => Symbol::Grid,
+        A::AlwaysUse => Symbol::Pin,
         A::Rename => Symbol::Rename,
         A::Cut => Symbol::Scissors,
         A::Copy => Symbol::Copy,
@@ -2538,21 +2540,37 @@ fn menu_icon(action: crate::app::MenuAction) -> Symbol {
     }
 }
 
-/// Drag icon that follows the pointer over every window.
-pub fn ghost_pixmap(fonts: &Fonts, dark: bool, allowed: bool, count: usize) -> Option<Pixmap> {
+/// Size of the drag image. The compositor relies on it to put the icon under
+/// the pointer, the same way as for desktop icons.
+pub const GHOST_SIZE: (u32, u32) = (96, 104);
+
+/// Drag icon that follows the pointer: the dragged entries' own icons, exactly
+/// as the current view draws them. `entries` starts with the grabbed one, whose
+/// name is shown; several are stacked behind it, with a count. The compositor
+/// fades the image and says what a release will do.
+pub fn ghost_pixmap(fonts: &Fonts, dark: bool, entries: &[crate::fs::Entry], grid: bool) -> Option<Pixmap> {
     let theme = ChromeTheme::for_mode(dark);
-    let mut pixmap = Pixmap::new(72, 72)?;
-    paint::fill_rounded_rect(&mut pixmap, 10.0, 10.0, 48.0, 48.0, 10.0, theme.header);
-    let icon = if count > 1 { Symbol::Copy } else { Symbol::Document };
-    symbols::draw(&mut pixmap, icon, 34.0, 34.0, 28.0, theme.accent, fonts);
-    // Badge: plus when the drop is allowed, cross when it is not.
-    let (badge, color) = if allowed {
-        (Symbol::Plus, theme.accent)
-    } else {
-        (Symbol::Close, item_tint([220, 50, 50], &theme))
-    };
-    paint::fill_rounded_rect(&mut pixmap, 46.0, 46.0, 22.0, 22.0, 11.0, theme.header);
-    symbols::draw(&mut pixmap, badge, 57.0, 57.0, 15.0, color, fonts);
+    let first = entries.first()?;
+    let mut pixmap = Pixmap::new(GHOST_SIZE.0, GHOST_SIZE.1)?;
+    let size = if grid { 44.0 } else { 18.0 };
+    let layers = entries.len().min(paint::DRAG_STACK.len());
+    let offsets = &paint::DRAG_STACK[paint::DRAG_STACK.len() - layers..];
+    // Back to front, so the grabbed entry ends up on top.
+    for (entry, &offset) in entries[..layers].iter().rev().zip(offsets) {
+        if layers > 1 {
+            paint::drag_stack_card(&mut pixmap, offset, theme.header, theme.field_border);
+        }
+        symbols::draw(&mut pixmap, kind_symbol(entry.kind), 48.0 + offset.0, 38.0 + offset.1, size, kind_color(entry.kind, &theme), fonts);
+    }
+    let name = fonts.fit(FontWeight::Medium, &first.name, 12.0, 88.0);
+    // Readable over the wallpaper and over windows alike.
+    for (offset, color) in [(1.0, Color::from_rgba8(0, 0, 0, 190)), (0.0, Color::WHITE)] {
+        fonts.draw_centered(&mut pixmap, FontWeight::Medium, &name, 48.0 + offset, 82.0 + offset, 12.0, color, TextAlign::Center);
+    }
+    if entries.len() > 1 {
+        paint::fill_circle(&mut pixmap, 80.0, 62.0, 11.0, Color::from_rgba8(45, 110, 240, 235));
+        fonts.draw_centered(&mut pixmap, FontWeight::SemiBold, &entries.len().to_string(), 80.0, 62.0, 12.0, Color::WHITE, TextAlign::Center);
+    }
     Some(pixmap)
 }
 
@@ -2580,7 +2598,10 @@ fn draw_menu(
             checked: item.checked,
         })
         .collect();
-    let panel = ui_menu::place(menu.x, menu.y, &rows, screen, fonts);
+    let panel = match menu.anchor {
+        Some(item) => ui_menu::place_beside(item, &rows, screen, fonts),
+        None => ui_menu::place(menu.x, menu.y, &rows, screen, fonts),
+    };
     let hover = (0..rows.len()).find(|&i| hover_is(app, &UiAction::MenuItem(i)));
     ui_menu::draw(pixmap, panel, &rows, hover, theme, fonts);
     for index in 0..rows.len() {
@@ -2860,7 +2881,13 @@ pub fn send_context_menu(app: &mut FileManagerApp) -> Option<std::os::unix::net:
             checked: item.checked,
         })
         .collect();
-    let stream = ui_menu::remote::request(&rows)?;
+    // The compositor knows the pointer, not where this window is.
+    let anchor = match (menu.kind, menu.anchor) {
+        (K::OpenWith, _) => ui_menu::remote::Anchor::Previous,
+        (_, Some(item)) => ui_menu::remote::Anchor::Item { dx: item.x - menu.x, dy: item.y - menu.y, width: item.width, height: item.height },
+        _ => ui_menu::remote::Anchor::Pointer,
+    };
+    let stream = ui_menu::remote::request(&rows, anchor)?;
     menu.remote = true;
     Some(stream)
 }

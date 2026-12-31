@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use smithay::{
     backend::{
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+    renderer::{damage::OutputDamageTracker, gles::GlesRenderer, ImportDma},
         winit::{self, WinitEvent},
     },
     desktop::layer_map_for_output,
@@ -78,6 +78,7 @@ pub fn init(
         })?;
         state.effects = Some(effects);
         state.software_gl = render::detect_software_renderer(&mut renderer);
+        state.init_dmabuf(renderer.dmabuf_formats());
     }
 
     info!(

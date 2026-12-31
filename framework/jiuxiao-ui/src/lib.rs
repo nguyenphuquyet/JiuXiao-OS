@@ -1,4 +1,4 @@
-//! Reusable JiuXiao OS shell scenes.
+﻿//! Reusable JiuXiao OS shell scenes.
 //!
 //! The UI is rasterized in software into premultiplied RGBA pixmaps. The
 //! compositor imports those pixmaps as GPU textures and composites them with
@@ -27,6 +27,6 @@ pub use tokens::{Easing, Material, MaterialTokens, MotionToken, MotionTokens};
 pub use components::launcher::{launcher_grid, LauncherGrid};
 
 /// Decode a PNG file, or `None` when it is missing or unreadable.
-pub fn load_png(path: &std::path::Path) -> Option<tiny_skia::Pixmap> {
-    tiny_skia::Pixmap::load_png(path).ok()
+pub fn load_png(path: &std::path::Path) -> Option<jiuxiao_gfx::Pixmap> {
+    jiuxiao_gfx::Pixmap::load_png(path).ok()
 }

@@ -258,7 +258,11 @@ impl JiuXiaoState {
                                 Some(jiuxiao_ui::ShellAction::ActivateApp(id))
                                     if self.shell.on_taskbar(pos.y) =>
                                 {
-                                    self.taskbar_drag = Some(TaskbarDrag::new(id, pos.x));
+                                    let mut drag = TaskbarDrag::new(id, pos.x);
+                                    if let Some(center) = self.shell.hit_center_x(pos.x, pos.y) {
+                                        drag.grab = pos.x - center;
+                                    }
+                                    self.taskbar_drag = Some(drag);
                                 }
                                 Some(action) => self.handle_shell_action(action),
                                 None => {}

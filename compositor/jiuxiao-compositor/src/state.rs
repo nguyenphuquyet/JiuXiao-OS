@@ -27,6 +27,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        dmabuf::{DmabufGlobal, DmabufState},
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
@@ -157,6 +158,9 @@ pub struct JiuXiaoState {
     pub fractional_scale_state: FractionalScaleManagerState,
     pub viewporter_state: ViewporterState,
     pub shm_state: ShmState,
+    /// Linux dmabuf global so EGL/GLES clients can present GPU buffers.
+    pub dmabuf_state: DmabufState,
+    pub dmabuf_global: Option<DmabufGlobal>,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
@@ -256,6 +260,18 @@ pub struct JiuXiaoState {
 }
 
 impl JiuXiaoState {
+    /// Advertise the renderer's supported dmabuf formats to clients once.
+    pub fn init_dmabuf(&mut self, formats: smithay::backend::allocator::format::FormatSet) {
+        if self.dmabuf_global.is_some() {
+            return;
+        }
+        let global = self
+            .dmabuf_state
+            .create_global::<Self>(&self.display_handle, formats);
+        info!("zwp_linux_dmabuf_v1 global advertised");
+        self.dmabuf_global = Some(global);
+    }
+
     pub fn new(event_loop: &mut EventLoop<'static, CalloopData>, display: Display<Self>) -> Self {
         let dh = display.handle();
         let loop_handle = event_loop.handle();
@@ -267,6 +283,7 @@ impl JiuXiaoState {
         let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
+        let dmabuf_state = DmabufState::new();
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let popups = PopupManager::default();
@@ -323,6 +340,8 @@ impl JiuXiaoState {
             fractional_scale_state,
             viewporter_state,
             shm_state,
+            dmabuf_state,
+            dmabuf_global: None,
             output_manager_state,
             seat_state,
             data_device_state,
@@ -400,11 +419,11 @@ impl JiuXiaoState {
                         if let Ok((stream, _)) = listener.accept() {
                             let state = &mut data.state;
                             let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
-                            let entries = remote::read_request(&stream);
+                            let (anchor, entries) = remote::read_request(&stream);
                             if let (false, None, Some(pointer)) = (entries.is_empty(), &state.lock, state.seat.get_pointer()) {
                                 let pos = pointer.current_location();
                                 state.shell.close_overlays();
-                                state.desktop.open_remote(pos.x as f32, pos.y as f32, entries, stream);
+                                state.desktop.open_remote(pos.x as f32, pos.y as f32, anchor, entries, stream);
                                 state.shell.invalidate();
                             }
                         }
@@ -622,6 +641,8 @@ impl JiuXiaoState {
                 .iter()
                 .filter_map(|entry| self.taskbar_id_for_window(&entry.window)),
         );
+        // A dialog is not an app: it never gets a taskbar button.
+        running.retain(|id| id != "org.jiuxiao.openwith");
         let active = self
             .focused
             .as_ref()
@@ -1180,13 +1201,15 @@ impl JiuXiaoState {
         // Only one menu at a time: the focused app loses focus and closes its own.
         self.focus_window(None, smithay::utils::SERIAL_COUNTER.next_serial(), false);
         let anchor_x = x as i32;
+        // An app's menu hangs from its icon, wherever inside it was clicked.
+        let icon_x = self.shell.hit_center_x(x, y).map_or(anchor_x, |center| center.round() as i32);
         match self.shell.hit_test(x, y) {
             Some(ShellAction::ActivateApp(id) | ShellAction::LaunchApp(id)) => {
                 let installed = self.shell.is_installed(&id);
                 self.preview_click_suppressed(&id);
                 self.shell.toggle_flyout(Flyout::AppMenu {
                     id,
-                    anchor_x,
+                    anchor_x: icon_x,
                     installed,
                 });
             }
@@ -1545,6 +1568,7 @@ impl JiuXiaoState {
         };
         let target = drag.enter(over);
         let id = drag.id.clone();
+        let grab = drag.grab;
         if started {
             // Drops the window preview and any open menu.
             self.shell.close_overlays();
@@ -1554,6 +1578,8 @@ impl JiuXiaoState {
         if let Some(target) = target {
             self.shell.drag_app(&id, &target);
         }
+        self.shell.snapshot.dragged_app = Some((id, (x - grab) as f32));
+        self.shell.invalidate();
         self.cursor_icon = ::winit::window::CursorIcon::Grabbing;
     }
 

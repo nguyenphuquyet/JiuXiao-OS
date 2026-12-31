@@ -1,0 +1,12 @@
+[package]
+name = "jiuxiao-gfx"
+description = "Skia-backed 2D drawing surface for JiuXiao UI: tiny-skia-compatible API, CPU raster fallback and GPU GL backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+image.workspace = true
+skia-safe.workspace = true
+tiny-skia.workspace = true

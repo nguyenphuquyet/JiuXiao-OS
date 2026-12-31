@@ -1,4 +1,4 @@
-//! The Settings window: account and category sidebar on the left, a title and
+﻿//! The Settings window: account and category sidebar on the left, a title and
 //! rounded cards on the right. Flat surfaces only (no drop shadows).
 //!
 //! This module is pure: it paints a pixmap and reports hit regions. The
@@ -9,7 +9,7 @@ use jiuxiao_core::config::{
     DisplayConfig, JiuXiaoConfig, PowerButtonAction, TaskbarPosition, ThemeMode,
 };
 use jiuxiao_core::ime::{ImeConfig, ImeInputMethod, ImeShortcut, ImeToneStyle};
-use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
+use jiuxiao_gfx::{Color, Pixmap, PixmapPaint, Transform};
 
 use crate::window::tokens::{
     WINDOW_CONTROL_HEIGHT, WINDOW_CONTROL_RIGHT_INSET, WINDOW_CONTROL_TOP, WINDOW_CONTROL_WIDTH,
@@ -130,6 +130,12 @@ pub enum SubPage {
     Resolution,
     /// Index into [`SettingsModel::apps`].
     App(usize),
+    DisplayName,
+    Avatar,
+    Password,
+    Language,
+    Timezone,
+    LargeItems,
     PowerButton,
     HiddenWifi,
     PairBluetooth,
@@ -150,6 +156,12 @@ impl SubPage {
             Self::Login => tr("登录选项"),
             Self::Resolution => tr("分辨率和比例"),
             Self::App(_) => tr("应用详情"),
+            Self::DisplayName => tr("显示名称"),
+            Self::Avatar => tr("头像"),
+            Self::Password => tr("修改密码"),
+            Self::Language => tr("界面语言"),
+            Self::Timezone => tr("时区"),
+            Self::LargeItems => tr("管理存储空间"),
             Self::PowerButton => tr("电源按钮"),
             Self::HiddenWifi => tr("添加隐藏网络"),
             Self::PairBluetooth => tr("配对新设备"),
@@ -176,6 +188,7 @@ pub enum ImeField {
     Gateway,
     HiddenSsid,
     HiddenPassword,
+    RemovePassword,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -199,7 +212,7 @@ impl WifiSecurity {
 
 impl ImeField {
     pub fn is_password(self) -> bool {
-        matches!(self, Self::WifiPassword | Self::HiddenPassword | Self::OldPassword | Self::NewPassword | Self::ConfirmPassword)
+        matches!(self, Self::WifiPassword | Self::HiddenPassword | Self::RemovePassword | Self::OldPassword | Self::NewPassword | Self::ConfirmPassword)
     }
 }
 
@@ -221,6 +234,8 @@ pub struct AccountForm {
     pub hidden_ssid: String,
     pub hidden_password: String,
     pub hidden_security: WifiSecurity,
+    /// Password typed to confirm an uninstall.
+    pub remove_password: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -242,6 +257,7 @@ impl AccountForm {
             ImeField::HiddenSsid => Some(&mut self.hidden_ssid),
             ImeField::HiddenPassword => Some(&mut self.hidden_password),
             ImeField::Gateway => Some(&mut self.gateway),
+            ImeField::RemovePassword => Some(&mut self.remove_password),
             ImeField::DisplayName => Some(&mut self.name),
             ImeField::AvatarPath => Some(&mut self.path),
             ImeField::OldPassword => Some(&mut self.old),
@@ -263,6 +279,12 @@ pub struct ImeMacroEditor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsAction {
     Open(SubPage),
+    AskRemove,
+    /// Open or close the drop-down list with this label.
+    ToggleMenu(&'static str),
+    SetValue(Number, u32),
+    CancelRemove,
+    ConfirmRemove(usize),
     SaveDisplayName,
     SetAvatarFromPath,
     UseAvatar(usize),
@@ -296,7 +318,6 @@ pub enum SettingsAction {
     SetVolume(u32),
     /// Index into [`SettingsModel::apps`].
     LaunchItem(usize),
-    ManageStorage,
     Select(SettingsPage),
     SetTheme(ThemeMode),
     SetLanguage(Language),
@@ -327,6 +348,18 @@ pub enum SettingsAction {
     Close,
     /// Empty header space: drag to move the window.
     Drag,
+}
+
+/// Numeric preferences chosen from a drop-down list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Number {
+    Lock,
+    Sleep,
+    ScreenOff,
+    IconSize,
+    Opacity,
+    Columns,
+    Rows,
 }
 
 /// Apply a preference to the configuration. Returns whether it changed.
@@ -381,6 +414,15 @@ pub fn apply(action: SettingsAction, config: &mut JiuXiaoConfig) -> bool {
         SettingsAction::AdjustRows(step) => {
             config.launcher.rows = (config.launcher.rows as i32 + step).clamp(3, 8) as usize
         }
+        SettingsAction::SetValue(number, value) => match number {
+            Number::Lock => config.session.lock_minutes = value.min(120),
+            Number::Sleep => config.session.sleep_minutes = value.min(240),
+            Number::ScreenOff => config.session.screen_off_minutes = value.min(120),
+            Number::IconSize => config.taskbar.icon_size = (value as i32).clamp(28, 48) as _,
+            Number::Opacity => config.taskbar.opacity = value.clamp(35, 100) as f32 / 100.0,
+            Number::Columns => config.launcher.columns = value.clamp(4, 10) as usize,
+            Number::Rows => config.launcher.rows = value.clamp(3, 8) as usize,
+        },
         SettingsAction::ToggleClock12h => config.session.clock_12h = !config.session.clock_12h,
         SettingsAction::AdjustLockMinutes(step) => {
             config.session.lock_minutes = (config.session.lock_minutes as i32 + step).clamp(0, 120) as u32
@@ -500,6 +542,26 @@ pub struct AppItem {
     pub version: String,
     pub path: String,
     pub icon: Pixmap,
+    pub removal: Removal,
+}
+
+/// How an application can be uninstalled.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Removal {
+    /// Part of the system: cannot be removed.
+    #[default]
+    System,
+    /// pacman package name.
+    Package(String),
+    Flatpak { id: String, user: bool },
+    /// A launcher the user added; only the desktop file is deleted.
+    Entry,
+}
+
+impl Removal {
+    pub fn needs_password(&self) -> bool {
+        matches!(self, Self::Package(_) | Self::Flatpak { user: false, .. })
+    }
 }
 
 /// Legend of the storage bar: applications, documents, pictures, media, other.
@@ -514,8 +576,14 @@ const STORAGE_KINDS: [(&str, [u8; 3]); 5] = [
 #[derive(Debug, Clone, Default)]
 pub struct SettingsModel {
     pub apps: Vec<AppItem>,
+    /// The open application page is asking to confirm an uninstall.
+    pub confirm_remove: bool,
+    /// Label of the open drop-down list.
+    pub menu: Option<&'static str>,
     /// Bytes used by apps, documents, pictures and media; `None` while counting.
     pub usage: Option<[u64; 4]>,
+    /// Biggest folders and files as (path, bytes), largest first; `None` while scanning.
+    pub large: Option<Vec<(String, u64)>>,
     pub page: SettingsPage,
     pub sub: Option<SubPage>,
     pub config: JiuXiaoConfig,
@@ -590,10 +658,14 @@ enum Row {
     Toggle(&'static str, bool, SettingsAction),
     Choice(&'static str, Vec<(&'static str, bool, SettingsAction)>),
     Accents(usize),
-    Stepper(&'static str, String, SettingsAction, SettingsAction),
+    /// Label, current value, then (text, selected, action) for each option.
+    Dropdown(&'static str, String, Vec<(String, bool, SettingsAction)>),
     /// Opens a sub-page: label, current value.
     Link(String, String, SubPage),
     Button(&'static str, SettingsAction),
+    Danger(&'static str, SettingsAction),
+    /// Account banner: avatar, name, administrator flag.
+    Profile(Option<Pixmap>, String, bool),
     Pick(String, SettingsAction),
     /// One option of a list, ticked when selected.
     Check(String, bool, SettingsAction),
@@ -601,6 +673,8 @@ enum Row {
     /// A live Wi-Fi (`true`) or Bluetooth entry with its badge.
     Device(LiveRow, usize, bool),
     Legend,
+    /// Path, size and share of the largest entry.
+    Size(String, String, f32),
     Disk { title: String, free: u64, total: u64, usage: Option<[u64; 4]> },
     /// Coloured dot, label and size.
     Amount([u8; 3], &'static str, String),
@@ -636,9 +710,11 @@ impl Row {
             Self::App(..) => 46.0,
             Self::Device(..) => 56.0,
             Self::Legend => 40.0,
+            Self::Size(..) => 56.0,
             Self::Disk { .. } => 112.0,
             Self::Slider(..) => 80.0,
             Self::Screen(..) => 180.0,
+            Self::Profile(..) => 208.0,
             _ => 48.0,
         }
     }
@@ -648,7 +724,12 @@ fn cards(model: &SettingsModel) -> Vec<Vec<Row>> {
     let mut list = static_cards(model);
     let mut index = 0;
     for card in &model.live {
-        if !card.is_empty() {
+        // The time zones live in their own sub-page; link to it here.
+        if model.page == SettingsPage::Language && card.iter().all(|row| row.on.is_none()) && !card.is_empty() {
+            index += card.len();
+            let zone = card.iter().find(|row| row.value == "✓").map_or_else(String::new, |row| row.label.clone());
+            list.push(vec![link(SubPage::Timezone, zone)]);
+        } else if !card.is_empty() {
             list.push(card.iter().map(|row| {
                 index += 1;
                 let device = matches!(model.page, SettingsPage::Wlan | SettingsPage::Bluetooth) && row.on.is_none();
@@ -681,38 +762,19 @@ fn static_cards(model: &SettingsModel) -> Vec<Vec<Row>> {
     match model.page {
         SettingsPage::Account => {
             let a = &model.account;
-            let field = |label, value: &str, field: ImeField| Row::TextField {
-                label,
-                value: if field.is_password() { "•".repeat(value.chars().count()) } else { value.into() },
-                placeholder: "",
-                field,
-                focused: model.ime_focus == field,
-                cursor: model.ime_macro_cursor,
-            };
-            let mut avatar = vec![field(tr("图片路径"), &a.path, ImeField::AvatarPath),
-                Row::Button(tr("使用此图片"), A::SetAvatarFromPath)];
-            for (i, path) in a.candidates.iter().enumerate() {
-                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                avatar.push(Row::Pick(name, A::UseAvatar(i)));
-            }
-            if a.avatar.is_some() {
-                avatar.push(Row::Button(tr("移除头像"), A::RemoveAvatar));
-            }
+            let name = if a.info.display_name.is_empty() { a.info.user.clone() } else { a.info.display_name.clone() };
             let mut cards = vec![
+                vec![Row::Profile(a.avatar.clone(), name.clone(), a.info.admin)],
+                vec![
+                    Row::Link(tr("显示名称").into(), name, SubPage::DisplayName),
+                    link(SubPage::Avatar, String::new()),
+                    link(SubPage::Password, "••••••".into()),
+                ],
                 vec![
                     Row::Info(tr("用户名"), a.info.user.clone()),
-                    Row::Info(tr("账户类型"), if a.info.admin { tr("管理员") } else { tr("标准用户") }.into()),
-                    Row::Info("UID", a.info.uid.clone()),
                     Row::Info(tr("主目录"), a.info.home.clone()),
                     Row::Info("Shell", a.info.shell.clone()),
-                ],
-                vec![field(tr("显示名称"), &a.name, ImeField::DisplayName), Row::Button(tr("保存"), A::SaveDisplayName)],
-                avatar,
-                vec![
-                    field(tr("当前密码"), &a.old, ImeField::OldPassword),
-                    field(tr("新密码"), &a.new, ImeField::NewPassword),
-                    field(tr("确认新密码"), &a.confirm, ImeField::ConfirmPassword),
-                    Row::Button(tr("修改密码"), A::ChangePassword),
+                    Row::Info("UID", a.info.uid.clone()),
                 ],
             ];
             if !a.message.is_empty() {
@@ -778,7 +840,7 @@ fn static_cards(model: &SettingsModel) -> Vec<Vec<Row>> {
         | SettingsPage::Permissions | SettingsPage::Update => Vec::new(),
         SettingsPage::Security => vec![
             vec![Row::Link(tr("登录选项").into(), String::new(), SubPage::Login)],
-            vec![Row::Stepper(tr("无操作时锁定"), minutes(config.session.lock_minutes), A::AdjustLockMinutes(-1), A::AdjustLockMinutes(1))],
+            vec![dropdown(tr("无操作时锁定"), Number::Lock, config.session.lock_minutes, &[0, 1, 2, 3, 5, 10, 15, 30, 60, 120], minutes)],
         ],
         SettingsPage::Reset => sub_cards(model, SubPage::Reset),
         SettingsPage::Display => vec![vec![
@@ -787,7 +849,7 @@ fn static_cards(model: &SettingsModel) -> Vec<Vec<Row>> {
             link(SubPage::Resolution, system.resolution.map_or_else(unknown, |(w, h)| {
                 format!("{w} × {h} ({})", aspect_label(w, h))
             })),
-            Row::Stepper(tr("无操作时关闭屏幕"), minutes(config.session.screen_off_minutes), A::AdjustScreenOffMinutes(-1), A::AdjustScreenOffMinutes(1)),
+            dropdown(tr("无操作时关闭屏幕"), Number::ScreenOff, config.session.screen_off_minutes, &[0, 1, 2, 3, 5, 10, 15, 30, 60, 120], minutes),
         ], vec![
             link(SubPage::Theme, match config.appearance.theme {
                 ThemeMode::Dark => tr("深色"),
@@ -835,14 +897,14 @@ fn static_cards(model: &SettingsModel) -> Vec<Vec<Row>> {
                         let size = amounts.map_or_else(|| tr("正在计算…").into(), |a| format_bytes(a[i]));
                         Row::Amount(color, tr(label), size)
                     }).collect(),
-                    vec![Row::Button(tr("管理存储空间"), A::ManageStorage)],
+                    vec![Row::Button(tr("管理存储空间"), A::Open(SubPage::LargeItems))],
                 ]
             }
             None => vec![vec![Row::Note(tr("无法读取存储信息").into())]],
         },
         SettingsPage::Battery => vec![vec![
-            Row::Stepper(tr("无操作时关闭屏幕"), minutes(config.session.screen_off_minutes), A::AdjustScreenOffMinutes(-1), A::AdjustScreenOffMinutes(1)),
-            Row::Stepper(tr("无操作时睡眠"), minutes(config.session.sleep_minutes), A::AdjustSleepMinutes(-1), A::AdjustSleepMinutes(1)),
+            dropdown(tr("无操作时关闭屏幕"), Number::ScreenOff, config.session.screen_off_minutes, &[0, 1, 2, 3, 5, 10, 15, 30, 60, 120], minutes),
+            dropdown(tr("无操作时睡眠"), Number::Sleep, config.session.sleep_minutes, &[0, 5, 10, 15, 30, 60, 120, 240], minutes),
             link(SubPage::PowerButton, POWER_BUTTON_ACTIONS.iter()
                 .find(|(action, _)| *action == config.session.power_button)
                 .map_or_else(String::new, |(_, label)| tr(label).into())),
@@ -864,18 +926,7 @@ fn static_cards(model: &SettingsModel) -> Vec<Vec<Row>> {
         SettingsPage::Language => vec![vec![
             Row::Toggle(tr("24小时制"), !config.session.clock_12h, A::ToggleClock12h),
             Row::Link(tr("键盘").into(), model.ime.input_method.label().into(), SubPage::Keyboard),
-        ], vec![Row::Choice(
-            tr("界面语言"),
-            Language::ALL
-                .into_iter()
-                .filter(|&language| language != Language::System)
-                .map(|language| {
-                    // An unset language shows the one actually in use.
-                    let active = current_language() == language;
-                    (language.label(), active, A::SetLanguage(language))
-                })
-                .collect(),
-        )]],
+        ], vec![link(SubPage::Language, current_language().label().into())]],
     }
 }
 
@@ -885,6 +936,63 @@ fn text_field(model: &SettingsModel, label: &'static str, value: String, field: 
 
 fn link(sub: SubPage, value: String) -> Row {
     Row::Link(sub.title().into(), value, sub)
+}
+
+/// The three editors opened from the account page.
+fn account_cards(model: &SettingsModel, sub: SubPage) -> Vec<Vec<Row>> {
+    use SettingsAction as A;
+    let a = &model.account;
+    let field = |label, value: &str, field: ImeField| {
+        let value = if field.is_password() { "•".repeat(value.chars().count()) } else { value.into() };
+        text_field(model, label, value, field)
+    };
+    let mut cards = match sub {
+        SubPage::DisplayName => vec![vec![
+            field(tr("显示名称"), &a.name, ImeField::DisplayName),
+            Row::Button(tr("保存"), A::SaveDisplayName),
+        ]],
+        SubPage::Avatar => {
+            let mut list = Vec::new();
+            if !a.candidates.is_empty() {
+                list.push(a.candidates.iter().enumerate().map(|(i, path)| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    Row::Pick(name, A::UseAvatar(i))
+                }).collect());
+            }
+            list.push(vec![
+                field(tr("图片路径"), &a.path, ImeField::AvatarPath),
+                Row::Button(tr("使用此图片"), A::SetAvatarFromPath),
+            ]);
+            if a.avatar.is_some() {
+                list.push(vec![Row::Danger(tr("移除头像"), A::RemoveAvatar)]);
+            }
+            list.insert(0, vec![Row::Profile(a.avatar.clone(), a.info.display_name.clone(), a.info.admin)]);
+            list
+        }
+        _ => vec![vec![
+            field(tr("当前密码"), &a.old, ImeField::OldPassword),
+            field(tr("新密码"), &a.new, ImeField::NewPassword),
+            field(tr("确认新密码"), &a.confirm, ImeField::ConfirmPassword),
+            Row::Button(tr("修改密码"), A::ChangePassword),
+        ]],
+    };
+    if !a.message.is_empty() {
+        cards.insert(0, vec![Row::Note(a.message.clone())]);
+    }
+    cards
+}
+
+fn dropdown(label: &'static str, number: Number, current: u32, values: &[u32], show: impl Fn(u32) -> String) -> Row {
+    let mut list = values.to_vec();
+    // Keep a hand-edited value selectable.
+    if !list.contains(&current) {
+        list.push(current);
+        list.sort_unstable();
+    }
+    let options = list.into_iter()
+        .map(|v| (show(v), v == current, SettingsAction::SetValue(number, v)))
+        .collect();
+    Row::Dropdown(label, show(current), options)
 }
 
 fn split_at_char(text: &str, index: usize) -> (&str, &str) {
@@ -930,14 +1038,14 @@ fn sub_cards(model: &SettingsModel, sub: SubPage) -> Vec<Vec<Row>> {
                 vec![
                     Row::Toggle(tr("自动隐藏"), config.taskbar.auto_hide, A::ToggleAutoHide),
                     Row::Toggle(tr("显示搜索"), config.taskbar.show_search, A::ToggleSearch),
-                    Row::Stepper(tr("图标大小"), config.taskbar.icon_size.to_string(), A::AdjustIconSize(-1), A::AdjustIconSize(1)),
-                    Row::Stepper(tr("不透明度"), format!("{:.0}%", config.taskbar.opacity * 100.0), A::AdjustOpacity(-1), A::AdjustOpacity(1)),
+                    dropdown(tr("图标大小"), Number::IconSize, config.taskbar.icon_size as u32, &[28, 32, 36, 40, 44, 48], |v: u32| v.to_string()),
+                    dropdown(tr("不透明度"), Number::Opacity, (config.taskbar.opacity * 100.0).round() as u32, &[35, 50, 60, 70, 80, 90, 100], |v: u32| format!("{v}%")),
                 ],
             ]
         }
         SubPage::AppGrid => vec![vec![
-            Row::Stepper(tr("应用列表列数"), config.launcher.columns.to_string(), A::AdjustColumns(-1), A::AdjustColumns(1)),
-            Row::Stepper(tr("应用列表行数"), config.launcher.rows.to_string(), A::AdjustRows(-1), A::AdjustRows(1)),
+            dropdown(tr("应用列表列数"), Number::Columns, config.launcher.columns as u32, &[4, 5, 6, 7, 8, 9, 10], |v: u32| v.to_string()),
+            dropdown(tr("应用列表行数"), Number::Rows, config.launcher.rows as u32, &[3, 4, 5, 6, 7, 8], |v: u32| v.to_string()),
         ]],
         SubPage::Reset => vec![vec![
             Row::Note(tr("固定的应用和语言会保留").into()),
@@ -1033,12 +1141,63 @@ fn sub_cards(model: &SettingsModel, sub: SubPage) -> Vec<Vec<Row>> {
             cards
         }
         SubPage::Resolution => resolution_cards(model),
+        SubPage::Language => vec![Language::ALL.into_iter()
+            .filter(|&language| language != Language::System)
+            .map(|language| {
+                // An unset language shows the one actually in use.
+                Row::Check(language.label().into(), current_language() == language, A::SetLanguage(language))
+            })
+            .collect()],
+        SubPage::Timezone => {
+            // Indices count across all live cards, as `live_action` expects.
+            let mut rows = Vec::new();
+            for (index, row) in model.live.iter().flatten().enumerate() {
+                if row.on.is_none() {
+                    rows.push(Row::Live(row.clone(), index));
+                }
+            }
+            vec![rows]
+        }
+        SubPage::LargeItems => match &model.large {
+            None => vec![vec![Row::Note(tr("正在计算…").into())]],
+            Some(items) if items.is_empty() => vec![vec![Row::Note(tr("无法读取存储信息").into())]],
+            Some(items) => {
+                let biggest = items[0].1.max(1) as f32;
+                vec![items.iter()
+                    .map(|(path, size)| Row::Size(path.clone(), format_bytes(*size), *size as f32 / biggest))
+                    .collect()]
+            }
+        },
+        SubPage::DisplayName | SubPage::Avatar | SubPage::Password => account_cards(model, sub),
         SubPage::App(index) => match model.apps.get(index) {
-            Some(app) => vec![
-                vec![Row::App(app.clone(), index)],
-                vec![Row::Info(tr("版本"), if app.version.is_empty() { tr("不可用").into() } else { app.version.clone() })],
-                vec![Row::Button(tr("打开"), A::LaunchItem(index))],
-            ],
+            Some(app) => {
+                let mut remove = Vec::new();
+                if app.removal == Removal::System {
+                    remove.push(Row::Note(tr("系统应用，无法卸载").into()));
+                } else if !model.confirm_remove {
+                    remove.push(Row::Danger(tr("卸载"), A::AskRemove));
+                } else {
+                    let hint = if app.removal == Removal::Entry { tr("仅删除快捷方式") } else { tr("确定要卸载此应用吗？") };
+                    remove.push(Row::Note(hint.into()));
+                    if app.removal.needs_password() {
+                        let dots = "•".repeat(model.account.remove_password.chars().count());
+                        remove.push(text_field(model, tr("当前密码"), dots, ImeField::RemovePassword));
+                    }
+                    if !model.busy {
+                        remove.push(Row::Danger(tr("确认卸载"), A::ConfirmRemove(index)));
+                        remove.push(Row::Button(tr("取消"), A::CancelRemove));
+                    }
+                }
+                if let Some(status) = &model.status {
+                    remove.push(Row::Note(status.clone()));
+                }
+                vec![
+                    vec![Row::App(app.clone(), index)],
+                    vec![Row::Info(tr("版本"), if app.version.is_empty() { tr("不可用").into() } else { app.version.clone() })],
+                    vec![Row::Button(tr("打开"), A::LaunchItem(index))],
+                    remove,
+                ]
+            }
             None => Vec::new(),
         },
         SubPage::PowerButton => vec![POWER_BUTTON_ACTIONS
@@ -1171,6 +1330,25 @@ fn theme(dark: bool) -> Theme {
     }
 }
 
+/// Round avatar, with a placeholder person when there is no picture.
+fn avatar_circle(pixmap: &mut Pixmap, image: Option<&Pixmap>, cx: f32, cy: f32, r: f32, t: &Theme, fonts: &Fonts) {
+    paint::fill_circle(pixmap, cx, cy, r, t.control);
+    let Some(image) = image else {
+        symbols::draw(pixmap, Symbol::User, cx, cy, r * 1.1, t.muted, fonts);
+        return;
+    };
+    if let (Some(mut mask), Some(circle)) = (
+        jiuxiao_gfx::Mask::new(pixmap.width(), pixmap.height()),
+        jiuxiao_gfx::PathBuilder::from_circle(cx, cy, r),
+    ) {
+        mask.fill_path(&circle, jiuxiao_gfx::FillRule::Winding, true, Transform::identity());
+        let scale = r * 2.0 / image.width().max(1) as f32;
+        let paint = PixmapPaint { quality: jiuxiao_gfx::FilterQuality::Bilinear, ..Default::default() };
+        pixmap.draw_pixmap(0, 0, image.as_ref(), &paint,
+            Transform::from_row(scale, 0.0, 0.0, scale, cx - r, cy - r), Some(&mask));
+    }
+}
+
 /// Painting surface for one region, collecting hit boxes in window space.
 struct Canvas<'a> {
     pixmap: &'a mut Pixmap,
@@ -1178,9 +1356,34 @@ struct Canvas<'a> {
     fonts: &'a Fonts,
     scale: f32,
     text_cursor_rect: Option<(f32, f32, f32, f32)>,
+    /// Label of the open drop-down, and its list to draw above the cards.
+    menu: Option<&'static str>,
+    popup: Option<(f32, f32, Vec<(String, bool, SettingsAction)>)>,
 }
 
 impl Canvas<'_> {
+    fn draw_popup(&mut self, t: &Theme, accent: Color, hover: Option<SettingsAction>) {
+        let Some((x, mid, options)) = self.popup.take() else { return };
+        let item = 32.0;
+        let height = options.len() as f32 * item + 12.0;
+        let limit = self.pixmap.height() as f32;
+        // Drop down when there is room, otherwise open upwards.
+        let y = if mid + 20.0 + height <= limit { mid + 20.0 } else { (mid - 20.0 - height).max(0.0) };
+        self.rect(x - 1.0, y - 1.0, 152.0, height + 2.0, 13.0, t.line);
+        self.rect(x, y, 150.0, height, 12.0, t.card);
+        let mut row_y = y + 6.0;
+        for (label, selected, action) in options {
+            if selected || hover == Some(action) {
+                let fill = if hover == Some(action) { with_alpha(accent, 48) } else { t.control };
+                self.rect(x + 6.0, row_y + 1.0, 138.0, item - 2.0, 8.0, fill);
+            }
+            let color = if selected { accent } else { t.text };
+            self.text(FontWeight::Medium, &label, x + 16.0, row_y + item * 0.5, 13.0, color, TextAlign::Left, 118.0);
+            self.hit(x, row_y, 150.0, item, action);
+            row_y += item;
+        }
+    }
+
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
         paint::fill_rounded_rect(self.pixmap, x, y, w, h, radius, color);
     }
@@ -1210,6 +1413,27 @@ impl Canvas<'_> {
         let (left, right) = (x + 18.0, x + w - 18.0);
         let mid = y + row.height() * 0.5;
         match row {
+            Row::Danger(label, action) => {
+                let red = rgba([229, 72, 77], 255);
+                if hover == Some(*action) {
+                    self.rect(x + 4.0, y + 2.0, w - 8.0, row.height() - 4.0, 12.0, with_alpha(red, 30));
+                }
+                self.text(FontWeight::SemiBold, label, x + w * 0.5, mid, 13.5, red, TextAlign::Center, w - 36.0);
+                self.hit(x, y, w, row.height(), *action);
+            }
+            Row::Profile(image, name, admin) => {
+                let cx = x + w * 0.5;
+                let open = SettingsAction::Open(SubPage::Avatar);
+                self.rect(x + 6.0, y + 2.0, w - 12.0, 86.0, 14.0, with_alpha(accent, 48));
+                let ring = if hover == Some(open) { accent } else { t.card };
+                paint::fill_circle(self.pixmap, cx, y + 86.0, 48.0, ring);
+                avatar_circle(self.pixmap, image.as_ref(), cx, y + 86.0, 44.0, t, self.fonts);
+                self.hit(cx - 48.0, y + 38.0, 96.0, 96.0, open);
+                self.text(FontWeight::SemiBold, name, cx, y + 154.0, 21.0, t.text, TextAlign::Center, w - 36.0);
+                let role = if *admin { tr("管理员") } else { tr("标准用户") };
+                self.rect(cx - 64.0, y + 173.0, 128.0, 24.0, 12.0, with_alpha(accent, 32));
+                self.text(FontWeight::Medium, role, cx, y + 185.0, 12.0, accent, TextAlign::Center, 116.0);
+            }
             Row::Link(label, value, sub) => {
                 let action = SettingsAction::Open(*sub);
                 if hover == Some(action) {
@@ -1295,6 +1519,13 @@ impl Canvas<'_> {
                     None => self.text(FontWeight::Medium, &item.value, right, mid, 12.5, accent, TextAlign::Right, w * 0.3),
                 }
                 self.hit(x, y, w, row.height(), action);
+            }
+            Row::Size(path, size, share) => {
+                self.text(FontWeight::Medium, path, left, mid - 9.0, 13.0, t.text, TextAlign::Left, w - 140.0);
+                self.text(FontWeight::Regular, size, right, mid - 9.0, 12.5, t.muted, TextAlign::Right, 96.0);
+                let full = right - left;
+                self.rect(left, mid + 9.0, full, 5.0, 2.5, t.control);
+                self.rect(left, mid + 9.0, (full * share).max(5.0), 5.0, 2.5, accent);
             }
             Row::Legend => {
                 let step = (w - 36.0) / STORAGE_KINDS.len() as f32;
@@ -1404,18 +1635,21 @@ impl Canvas<'_> {
                     self.hit(cx - 20.0, cy - 20.0, 40.0, 40.0, action);
                 }
             }
-            Row::Stepper(label, value, minus, plus) => {
+            Row::Dropdown(label, value, options) => {
+                let action = SettingsAction::ToggleMenu(*label);
+                let open = self.menu == Some(*label);
                 self.text(FontWeight::Medium, label, left, mid, 13.5, t.text, TextAlign::Left, w - 210.0);
-                for (cx, sign, action) in [(right - 144.0, "−", *minus), (right - 14.0, "+", *plus)] {
-                    let fill = if hover == Some(action) { with_alpha(accent, 60) } else { t.control };
-                    paint::fill_circle(self.pixmap, cx, mid, 14.0, fill);
-                    paint::draw_line(self.pixmap, cx - 5.0, mid, cx + 5.0, mid, t.text, 1.6);
-                    if sign == "+" {
-                        paint::draw_line(self.pixmap, cx, mid - 5.0, cx, mid + 5.0, t.text, 1.6);
-                    }
-                    self.hit(cx - 16.0, mid - 16.0, 32.0, 32.0, action);
+                let bx = right - 150.0;
+                let fill = if open || hover == Some(action) { with_alpha(accent, 40) } else { t.control };
+                self.rect(bx, mid - 16.0, 150.0, 32.0, 10.0, fill);
+                self.text(FontWeight::Medium, value, bx + 14.0, mid, 13.0, t.text, TextAlign::Left, 104.0);
+                let (cx, tip) = (right - 18.0, if open { -3.0 } else { 3.0 });
+                paint::draw_line(self.pixmap, cx - 5.0, mid - tip, cx, mid + tip, t.muted, 1.6);
+                paint::draw_line(self.pixmap, cx, mid + tip, cx + 5.0, mid - tip, t.muted, 1.6);
+                self.hit(bx, mid - 16.0, 150.0, 32.0, action);
+                if open {
+                    self.popup = Some((bx, mid, options.clone()));
                 }
-                self.text(FontWeight::Medium, value, right - 79.0, mid, 14.0, t.text, TextAlign::Center, 100.0);
             }
             Row::Macro { index, from, to } => {
                 let edit = SettingsAction::EditImeMacro(*index);
@@ -1560,7 +1794,7 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
     }
 
     let side = SIDEBAR_WIDTH as f32;
-    let mut canvas = Canvas { pixmap: &mut pixmap, hits: &mut hits, fonts, scale, text_cursor_rect: None };
+    let mut canvas = Canvas { pixmap: &mut pixmap, hits: &mut hits, fonts, scale, text_cursor_rect: None, menu: model.menu, popup: None };
     canvas.hit(0.0, 0.0, w, HEADER_HEIGHT as f32, SettingsAction::Drag);
 
     // Sidebar: window label, account card, categories.
@@ -1574,20 +1808,13 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
     canvas.text(FontWeight::Regular, shown, 28.0, 68.0, 13.0, if query.is_empty() { t.muted } else { t.text }, TextAlign::Left, side - 56.0);
     canvas.hit(14.0, 52.0, side - 28.0, 32.0, SettingsAction::FocusImeField(ImeField::Search));
 
-    paint::fill_circle(canvas.pixmap, 42.0, 118.0, 22.0, t.control);
-    canvas.symbol(Symbol::User, 42.0, 118.0, 24.0, t.muted);
-    if let Some(image) = &model.account.avatar {
-        if let (Some(mut mask), Some(circle)) = (
-            tiny_skia::Mask::new(canvas.pixmap.width(), canvas.pixmap.height()),
-            tiny_skia::PathBuilder::from_circle(42.0, 118.0, 22.0),
-        ) {
-            mask.fill_path(&circle, tiny_skia::FillRule::Winding, true, Transform::identity());
-            let scale = 44.0 / image.width().max(1) as f32;
-            let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
-            canvas.pixmap.draw_pixmap(0, 0, image.as_ref(), &paint,
-                Transform::from_row(scale, 0.0, 0.0, scale, 20.0, 96.0), Some(&mask));
-        }
+    let account = SettingsAction::Select(SettingsPage::Account);
+    if model.page == SettingsPage::Account {
+        canvas.rect(12.0, 92.0, side - 24.0, 52.0, 14.0, t.selected);
+    } else if model.hover == Some(account) {
+        canvas.rect(12.0, 92.0, side - 24.0, 52.0, 14.0, t.hover);
     }
+    avatar_circle(canvas.pixmap, model.account.avatar.as_ref(), 42.0, 118.0, 22.0, &t, fonts);
     canvas.hit(12.0, 92.0, side - 24.0, 52.0, SettingsAction::Select(SettingsPage::Account));
     let name = if model.account.info.display_name.is_empty() { &model.system.user_name } else { &model.account.info.display_name };
     canvas.text(FontWeight::SemiBold, name, 74.0, 109.0, 16.0, t.text, TextAlign::Left, side - 86.0);
@@ -1600,7 +1827,7 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
     let mut list_hits = Vec::new();
     let side_max_scroll;
     {
-        let mut nav = Canvas { pixmap: &mut list, hits: &mut list_hits, fonts, scale, text_cursor_rect: None };
+        let mut nav = Canvas { pixmap: &mut list, hits: &mut list_hits, fonts, scale, text_cursor_rect: None, menu: model.menu, popup: None };
         let mut y = -model.side_scroll;
         for page in SettingsPage::ALL {
             if !page.title().to_lowercase().contains(&query) {
@@ -1648,7 +1875,7 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
     let content_height;
     let pane_cursor;
     {
-        let mut body = Canvas { pixmap: &mut pane, hits: &mut pane_hits, fonts, scale, text_cursor_rect: None };
+        let mut body = Canvas { pixmap: &mut pane, hits: &mut pane_hits, fonts, scale, text_cursor_rect: None, menu: model.menu, popup: None };
         let mut y = -model.scroll;
         if model.page == SettingsPage::About && model.sub.is_none() {
             hero(&mut body, card_x, y, card_w, dark, accent);
@@ -1682,6 +1909,7 @@ pub fn render(model: &SettingsModel, width: i32, height: i32, fonts: &Fonts) -> 
             body.text(FontWeight::Medium, error, card_x + 8.0, y + 12.0, 12.5, rgba([229, 72, 77], 255), TextAlign::Left, card_w);
             y += 32.0;
         }
+        body.draw_popup(&t, accent, model.hover);
         content_height = y + model.scroll;
         pane_cursor = body.text_cursor_rect;
     }

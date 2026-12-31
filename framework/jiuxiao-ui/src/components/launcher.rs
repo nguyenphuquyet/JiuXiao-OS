@@ -1,8 +1,8 @@
-//! Full-screen launchpad: search pill, paged icon grid, edge arrows and page
+﻿//! Full-screen launchpad: search pill, paged icon grid, edge arrows and page
 //! dots over a dark "horizon glow" backdrop.
 
 use jiuxiao_core::i18n::tr;
-use tiny_skia::{Paint, Pixmap, PixmapPaint, Rect, Transform};
+use jiuxiao_gfx::{Paint, Pixmap, PixmapPaint, Rect, Transform};
 
 use crate::{
     controls::paint,

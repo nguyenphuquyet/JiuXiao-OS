@@ -1,4 +1,4 @@
-//! Shell host: owns the persisted configuration, the application catalog and
+﻿//! Shell host: owns the persisted configuration, the application catalog and
 //! the software-rendered taskbar/overlay buffers used by the compositor.
 //!
 //! This module deliberately contains no Wayland protocol state. Window
@@ -35,7 +35,7 @@ use smithay::{
     },
     utils::Transform,
 };
-use tiny_skia::Pixmap;
+use jiuxiao_gfx::Pixmap;
 use tracing::{info, warn};
 
 pub struct ShellBuffers {
@@ -200,7 +200,7 @@ impl ShellHost {
             pinned: config.taskbar.pinned.clone(),
             active_app: None,
             time: format!("{:02}:{:02}", if config.session.clock_12h { (now.hour() + 11) % 12 + 1 } else { now.hour() }, now.minute()),
-            date: trf("{0}月{1}日", &[&now.month(), &now.day()]),
+            date: trf("{0}年{1}月{2}日", &[&now.year(), &now.month(), &now.day()]),
             user_name: current_user_name(),
             dark,
             dnd: config.notifications.do_not_disturb,
@@ -227,6 +227,7 @@ impl ShellHost {
             reduce_motion: config.appearance.reduce_motion,
             text_scale: config.appearance.text_scale,
             hovered_app: None,
+            dragged_app: None,
             hover_launcher: false,
             hover_launcher_ring: false,
             hover_search: false,
@@ -330,7 +331,7 @@ impl ShellHost {
             }
         }
         let now = Local::now();
-        self.snapshot.date = trf("{0}月{1}日", &[&now.month(), &now.day()]);
+        self.snapshot.date = trf("{0}年{1}月{2}日", &[&now.year(), &now.month(), &now.day()]);
     }
 
     pub fn save_config(&mut self) -> Result<(), ConfigError> {
@@ -360,7 +361,7 @@ impl ShellHost {
         let now = Local::now();
         let hour = if self.config.session.clock_12h { (now.hour() + 11) % 12 + 1 } else { now.hour() };
         let time = format!("{:02}:{:02}", hour, now.minute());
-        let date = trf("{0}月{1}日", &[&now.month(), &now.day()]);
+        let date = trf("{0}年{1}月{2}日", &[&now.year(), &now.month(), &now.day()]);
         if self.snapshot.time != time || self.snapshot.date != date {
             self.snapshot.today = (now.year(), now.month(), now.day());
             self.snapshot.battery_percent = battery_percent();
@@ -614,6 +615,7 @@ impl ShellHost {
     pub fn finish_app_drag(&mut self) {
         self.persist();
         self.snapshot.hovered_app = None;
+        self.snapshot.dragged_app = None;
         self.invalidate();
     }
 
@@ -944,6 +946,16 @@ impl ShellHost {
             }
         }
         hit_test(&buffers.overlay_hits, x, y)
+    }
+
+    /// Horizontal centre of the control under the point.
+    pub fn hit_center_x(&self, x: f64, y: f64) -> Option<f64> {
+        let buffers = self.buffers.as_ref()?;
+        let local_y = y - f64::from(buffers.taskbar_y);
+        let taskbar = buffers.taskbar_hits.iter().rev().find(|hit| local_y >= 0.0 && hit.contains(x, local_y));
+        taskbar
+            .or_else(|| buffers.overlay_hits.iter().rev().find(|hit| hit.contains(x, y)))
+            .map(|hit| f64::from(hit.x) + f64::from(hit.width) * 0.5)
     }
 
     /// True when nothing clickable sits on the taskbar at this column. Probes

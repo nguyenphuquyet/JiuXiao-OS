@@ -1,4 +1,4 @@
-//! Reference-matched, dynamic taskbar scene.
+﻿//! Reference-matched, dynamic taskbar scene.
 //!
 //! The visual chrome follows the 1618×112 reference supplied on 2026-12-27:
 //! a 64 px light frosted strip, a left launcher/search cluster, a centred app
@@ -18,7 +18,7 @@ use jiuxiao_core::i18n::{tr, trf};
 use std::collections::HashMap;
 
 use jiuxiao_core::config::TaskbarPosition;
-use tiny_skia::{
+use jiuxiao_gfx::{
     Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform,
 };
 
@@ -124,7 +124,7 @@ impl TrayMetrics {
             gap_avatar_bell: 20.0,
             bell: 15.5,
             gap_bell_clock: 10.5,
-            clock: 49.0,
+            clock: 62.0,
             gap_clock_sep: 13.5,
             sep: 1.0,
             gap_sep_battery: 14.0,
@@ -154,7 +154,7 @@ impl TrayMetrics {
             gap_avatar_bell: 21.6,
             bell: 16.7,
             gap_bell_clock: 11.3,
-            clock: 52.9,
+            clock: 66.0,
             gap_clock_sep: 14.6,
             sep: 1.0,
             gap_sep_battery: 15.1,
@@ -335,46 +335,66 @@ pub fn taskbar_layout(snapshot: &ShellSnapshot, width: i32) -> TaskbarLayout {
     let tray = TrayLayout::new(metrics, w, snapshot.battery_present);
     let tray_total = w - tray.left - metrics.right_margin;
     let tray_left = tray.left;
-    let max_group = (w - 2.0 * (tray_total + metrics.right_margin + CENTER_GAP)).max(0.0);
+    let left_space = left_reserve(w, snapshot.show_search);
+    let centred_max = (w - 2.0 * (tray_total + metrics.right_margin + CENTER_GAP)).max(0.0);
+    // At narrow widths the centred group can lose all its app slots even
+    // though the real gap between the left cluster and the tray still has
+    // room. Keep the centred layout when it fits anything; otherwise use that
+    // gap (centred within it) rather than hiding every running app.
+    let between_max =
+        (w - left_space - tray_total - metrics.right_margin - 2.0 * CENTER_GAP).max(0.0);
     let apps = taskbar_apps(snapshot);
     let n = apps.len();
 
-    let (slot, visible, overflow) = if n == 0 {
-        let slot = (max_group * 0.5).clamp(MIN_SLOT, REFERENCE_SLOT);
-        (slot, 0, false)
-    } else {
-        let all_buttons = SYSTEM_BUTTONS + n;
-        let extra = if all_buttons > PINNED_DIVIDER_INDEX {
-            DIVIDER_EXTRA
+    let fit = |max_group: f32| -> (f32, usize, bool) {
+        if n == 0 {
+            let slot = (max_group * 0.5).clamp(MIN_SLOT, REFERENCE_SLOT);
+            (slot, 0, false)
         } else {
-            0.0
-        };
-        let desired = if max_group > extra {
-            (max_group - extra) / all_buttons as f32
-        } else {
-            0.0
-        };
-        if desired >= MIN_SLOT {
-            (desired.min(REFERENCE_SLOT), n, false)
-        } else {
-            // Windows 11 first shrinks icons to a minimum; only then does it
-            // move the excess buttons under the three-dot overflow menu.
-            let mut visible = n;
-            while visible > 0 {
-                let total = SYSTEM_BUTTONS + visible + 1;
-                let extra = if total > PINNED_DIVIDER_INDEX {
-                    DIVIDER_EXTRA
-                } else {
-                    0.0
-                };
-                if total as f32 * MIN_SLOT + extra <= max_group {
-                    break;
+            let all_buttons = SYSTEM_BUTTONS + n;
+            let extra = if all_buttons > PINNED_DIVIDER_INDEX {
+                DIVIDER_EXTRA
+            } else {
+                0.0
+            };
+            let desired = if max_group > extra {
+                (max_group - extra) / all_buttons as f32
+            } else {
+                0.0
+            };
+            if desired >= MIN_SLOT {
+                (desired.min(REFERENCE_SLOT), n, false)
+            } else {
+                // Windows 11 first shrinks icons to a minimum; only then does it
+                // move the excess buttons under the three-dot overflow menu.
+                let mut visible = n;
+                while visible > 0 {
+                    let total = SYSTEM_BUTTONS + visible + 1;
+                    let extra = if total > PINNED_DIVIDER_INDEX {
+                        DIVIDER_EXTRA
+                    } else {
+                        0.0
+                    };
+                    if total as f32 * MIN_SLOT + extra <= max_group {
+                        break;
+                    }
+                    visible -= 1;
                 }
-                visible -= 1;
+                (MIN_SLOT, visible, true)
             }
-            (MIN_SLOT, visible, true)
         }
     };
+    let (mut slot, mut visible, mut overflow) = fit(centred_max);
+    let mut use_between = false;
+    if n > 0 && visible == 0 && between_max > centred_max {
+        let (between_slot, between_visible, between_overflow) = fit(between_max);
+        if between_visible > 0 {
+            slot = between_slot;
+            visible = between_visible;
+            overflow = between_overflow;
+            use_between = true;
+        }
+    }
 
     let total_buttons = SYSTEM_BUTTONS + visible + usize::from(overflow);
     let extra = if total_buttons > PINNED_DIVIDER_INDEX {
@@ -383,7 +403,11 @@ pub fn taskbar_layout(snapshot: &ShellSnapshot, width: i32) -> TaskbarLayout {
         0.0
     };
     let group_width = total_buttons as f32 * slot + extra;
-    let group_left = (w - group_width) * 0.5;
+    let group_left = if use_between {
+        left_space + CENTER_GAP + (between_max - group_width) * 0.5
+    } else {
+        (w - group_width) * 0.5
+    };
 
     let mut buttons = Vec::with_capacity(total_buttons);
     buttons.push(TaskbarButton::Start);
@@ -515,21 +539,25 @@ pub fn render_taskbar(
                 let Some(app) = snapshot.apps.iter().find(|app| &app.id == id) else {
                     continue;
                 };
-                if snapshot.hovered_app.as_deref() == Some(id.as_str()) {
-                    draw_hover(&mut pixmap, center_x, center_y, tile, palette.hover);
-                }
-                let size = tile.round().max(1.0) as u32;
-                let icon = icons.get(app.icon.as_deref(), &app.name, size, fonts);
-                pixmap.draw_pixmap(
-                    (center_x - tile * 0.5).round() as i32,
-                    (center_y - tile * 0.5).round() as i32,
-                    icon.as_ref().as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
-                );
-                if app.running > 0 {
-                    draw_running_indicator(&mut pixmap, center_x, h, app.active, palette.ink);
+                // The dragged button leaves a gap here and is drawn last.
+                let dragged = snapshot.dragged_app.as_ref().is_some_and(|(drag, _)| drag == id);
+                if !dragged {
+                    if snapshot.hovered_app.as_deref() == Some(id.as_str()) {
+                        draw_hover(&mut pixmap, center_x, center_y, tile, palette.hover);
+                    }
+                    let size = tile.round().max(1.0) as u32;
+                    let icon = icons.get(app.icon.as_deref(), &app.name, size, fonts);
+                    pixmap.draw_pixmap(
+                        (center_x - tile * 0.5).round() as i32,
+                        (center_y - tile * 0.5).round() as i32,
+                        icon.as_ref().as_ref(),
+                        &PixmapPaint::default(),
+                        Transform::identity(),
+                        None,
+                    );
+                    if app.running > 0 {
+                        draw_running_indicator(&mut pixmap, center_x, h, app.active, palette.ink);
+                    }
                 }
                 hits.push(HitRegion {
                     x: (slot_x + 1.0).round() as i32,
@@ -557,6 +585,27 @@ pub fn render_taskbar(
 
     if let Some(divider_x) = matrix.divider_x {
         draw_tray_separator(&mut pixmap, divider_x, center_y, palette.separator);
+    }
+
+    // Above its neighbours, under the pointer, kept inside the centre group.
+    if let Some((app, x)) = snapshot.dragged_app.as_ref().and_then(|(id, x)| {
+        snapshot.apps.iter().find(|app| &app.id == id).map(|app| (app, *x))
+    }) {
+        let half = tile * 0.5;
+        let x = x.max(matrix.group_left + half).min(matrix.group_left + matrix.group_width - half);
+        draw_hover(&mut pixmap, x, center_y, tile, palette.hover);
+        let icon = icons.get(app.icon.as_deref(), &app.name, tile.round().max(1.0) as u32, fonts);
+        pixmap.draw_pixmap(
+            (x - half).round() as i32,
+            (center_y - half).round() as i32,
+            icon.as_ref().as_ref(),
+            &PixmapPaint { opacity: 0.6, ..Default::default() },
+            Transform::identity(),
+            None,
+        );
+        if app.running > 0 {
+            draw_running_indicator(&mut pixmap, x, h, app.active, palette.ink);
+        }
     }
 
     draw_tray(
@@ -1135,7 +1184,7 @@ fn draw_tray(
 /// The wired connection: a monitor with an Ethernet plug. HM Symbol has no such
 /// glyph, so it is drawn on a 556 × 478 grid taken from the reference artwork.
 fn draw_wired(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, ink: Color) {
-    use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, Stroke};
+    use jiuxiao_gfx::{FillRule, LineCap, Paint, PathBuilder, Stroke};
 
     fn polygon(path: &mut PathBuilder, points: &[(f32, f32)]) {
         path.move_to(points[0].0, points[0].1);
@@ -1269,11 +1318,11 @@ fn draw_launcher_ring(pixmap: &mut Pixmap, cx: f32, cy: f32, radius: f32) {
     let mut paint = Paint::default();
     paint.shader = shader;
     paint.anti_alias = true;
-    let stroke = tiny_skia::Stroke {
+    let stroke = jiuxiao_gfx::Stroke {
         width: stroke_width,
-        line_cap: tiny_skia::LineCap::Round,
-        line_join: tiny_skia::LineJoin::Round,
-        ..tiny_skia::Stroke::default()
+        line_cap: jiuxiao_gfx::LineCap::Round,
+        line_join: jiuxiao_gfx::LineJoin::Round,
+        ..jiuxiao_gfx::Stroke::default()
     };
     pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
 }

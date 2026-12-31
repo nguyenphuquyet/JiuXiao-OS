@@ -1,9 +1,9 @@
-//! Gallery and Music, laid out like desktop system apps: sidebar, rounded content, player bar.
+﻿//! Gallery and Music, laid out like desktop system apps: sidebar, rounded content, player bar.
 use jiuxiao_ui::{controls::paint::fill_rounded_rect as rect, typography::{FontWeight as W, Fonts, TextAlign as A}};
 use jiuxiao_ui::window::ChromeTheme;
 use jiuxiao_ui::symbols::{self, Symbol};
 use std::{collections::HashMap, fs, path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::Instant};
-use tiny_skia::{Color, FillRule, Mask, PathBuilder, Pixmap, PixmapPaint, Rect, Transform};
+use jiuxiao_gfx::{Color, FillRule, Mask, PathBuilder, Pixmap, PixmapPaint, Rect, Transform};
 
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 const VIDEOS: &[&str] = &["mp4", "mkv", "webm", "mov", "avi"];
@@ -63,7 +63,7 @@ fn blit(pix: &mut Pixmap, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, cover: b
         shape.close();
         if let Some(shape) = shape.finish() { m.fill_path(&shape, FillRule::Winding, true, Transform::identity()); }
     }
-    let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+    let paint = PixmapPaint { quality: jiuxiao_gfx::FilterQuality::Bilinear, ..Default::default() };
     pix.draw_pixmap(0, 0, img.as_ref(), &paint, t, mask.as_ref());
 }
 

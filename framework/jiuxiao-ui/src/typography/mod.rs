@@ -5,7 +5,7 @@ use std::{
 };
 
 use fontdue::{Font, FontSettings, Metrics};
-use tiny_skia::{Color, Pixmap};
+use jiuxiao_gfx::{Color, Pixmap};
 
 const FONT_REGULAR: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
 const FONT_MEDIUM: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Medium.ttf");
@@ -185,8 +185,6 @@ impl Fonts {
             TextAlign::Right => x - width,
         };
 
-        let rgba = color.to_color_u8();
-        let color_alpha = u32::from(rgba.alpha());
         let mut previous: Option<(char, u8)> = None;
 
         for ch in text.chars() {
@@ -199,17 +197,13 @@ impl Fonts {
             let (metrics, bitmap) = self.glyph(face, font, ch, px);
             let glyph_x = pen_x.round() as i32 + metrics.xmin;
             let glyph_y = baseline.round() as i32 - (metrics.ymin + metrics.height as i32);
-            blend_coverage(
-                pixmap,
+            pixmap.blend_coverage(
                 glyph_x,
                 glyph_y,
                 metrics.width,
                 metrics.height,
                 &bitmap,
-                rgba.red(),
-                rgba.green(),
-                rgba.blue(),
-                color_alpha,
+                color,
             );
             pen_x += metrics.advance_width;
             previous = Some((ch, face));
@@ -252,78 +246,13 @@ impl Fonts {
         }
         let x = (cx - metrics.width as f32 * 0.5).round() as i32;
         let y = (cy - metrics.height as f32 * 0.5).round() as i32;
-        let rgba = color.to_color_u8();
-        blend_coverage(
-            pixmap,
-            x,
-            y,
-            metrics.width,
-            metrics.height,
-            &bitmap,
-            rgba.red(),
-            rgba.green(),
-            rgba.blue(),
-            u32::from(rgba.alpha()),
-        );
+        pixmap.blend_coverage(x, y, metrics.width, metrics.height, &bitmap, color);
     }
 }
 
 impl Default for Fonts {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn blend_coverage(
-    pixmap: &mut Pixmap,
-    x: i32,
-    y: i32,
-    width: usize,
-    height: usize,
-    coverage: &[u8],
-    red: u8,
-    green: u8,
-    blue: u8,
-    color_alpha: u32,
-) {
-    if width == 0 || height == 0 || coverage.len() < width * height {
-        return;
-    }
-    let pixmap_width = pixmap.width() as i32;
-    let pixmap_height = pixmap.height() as i32;
-    let data = pixmap.data_mut();
-
-    for row in 0..height as i32 {
-        let py = y + row;
-        if py < 0 || py >= pixmap_height {
-            continue;
-        }
-        for col in 0..width as i32 {
-            let px = x + col;
-            if px < 0 || px >= pixmap_width {
-                continue;
-            }
-            let mask = u32::from(coverage[row as usize * width + col as usize]);
-            if mask == 0 {
-                continue;
-            }
-            let source_alpha = (mask * color_alpha + 127) / 255;
-            if source_alpha == 0 {
-                continue;
-            }
-            let inv = 255 - source_alpha;
-            let index = (py as usize * pixmap_width as usize + px as usize) * 4;
-            let src_r = (u32::from(red) * source_alpha + 127) / 255;
-            let src_g = (u32::from(green) * source_alpha + 127) / 255;
-            let src_b = (u32::from(blue) * source_alpha + 127) / 255;
-            for (channel, src) in [src_r, src_g, src_b].into_iter().enumerate() {
-                let dst = u32::from(data[index + channel]);
-                data[index + channel] = (src + (dst * inv + 127) / 255).min(255) as u8;
-            }
-            let dst_alpha = u32::from(data[index + 3]);
-            data[index + 3] = (source_alpha + (dst_alpha * inv + 127) / 255).min(255) as u8;
-        }
     }
 }
 

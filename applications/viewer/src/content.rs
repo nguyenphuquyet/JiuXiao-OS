@@ -1,61 +1,19 @@
-use jiuxiao_ui::{
-    controls::paint,
+﻿use jiuxiao_ui::{
+    controls::{menu::{self as ui_menu, Row}, paint},
+    symbols::Symbol,
     typography::{FontWeight, Fonts, TextAlign},
+    window::{ChromeTheme, RectF},
 };
+use jiuxiao_core::{i18n::tr, open_with::{self, App}};
 use std::{fs, path::{Path, PathBuf}, process::{Child, Command, Stdio}};
-use tiny_skia::{Color, IntSize, Pixmap, PixmapPaint, Transform, FilterQuality};
+use jiuxiao_gfx::{Color, IntSize, Pixmap, PixmapPaint, Transform, FilterQuality};
 
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 const AUDIO: &[&str] = &["mp3", "flac", "wav", "ogg", "m4a", "aac"];
-const ROW: f32 = 40.0;
+const HEADER: f32 = 48.0;
 
 fn ext(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
-}
-
-fn mime(path: &Path) -> String {
-    let e = ext(path);
-    match e.as_str() {
-        "jpg" | "jpeg" => "image/jpeg".into(),
-        "svg" => "image/svg+xml".into(),
-        "png" | "gif" | "webp" | "bmp" => format!("image/{e}"),
-        "mp3" => "audio/mpeg".into(),
-        "wav" => "audio/x-wav".into(),
-        "m4a" | "aac" => "audio/mp4".into(),
-        "flac" | "ogg" => format!("audio/{e}"),
-        "mp4" | "webm" => format!("video/{e}"),
-        "mkv" => "video/x-matroska".into(),
-        "pdf" => "application/pdf".into(),
-        // Ask the system, so unknown files are not mistaken for text.
-        _ => Command::new("gio").args(["info", "-a", "standard::content-type"]).arg(path).output().ok()
-            .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.trim().strip_prefix("standard::content-type: ").map(String::from)))
-            .unwrap_or_else(|| "application/octet-stream".into()),
-    }
-}
-
-/// Installed applications as (desktop file, name), those for `mime` first.
-fn applications(mime: &str) -> Vec<(PathBuf, String)> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut found: Vec<(bool, String, PathBuf)> = Vec::new();
-    for dir in [format!("{home}/.local/share/applications"), "/usr/local/share/applications".into(), "/usr/share/applications".into()] {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let text = fs::read_to_string(entry.path()).unwrap_or_default();
-            let main = text.split("\n[Desktop Action").next().unwrap_or("");
-            let field = |key: &str| main.lines().find_map(|l| l.strip_prefix(key));
-            let takes_files = field("Exec=").is_some_and(|e| ["%f", "%F", "%u", "%U"].iter().any(|c| e.contains(c)));
-            let Some(name) = field("Name=") else { continue };
-            if !takes_files || field("NoDisplay=") == Some("true") || found.iter().any(|f| f.1 == name) {
-                continue;
-            }
-            let other = !field("MimeType=").is_some_and(|m| m.split(';').any(|m| m == mime || (m == "text/plain" && mime.starts_with("text/"))));
-            if other {
-                continue;
-            }
-            found.push((other, name.to_string(), entry.path()));
-        }
-    }
-    found.sort();
-    found.into_iter().map(|(_, name, path)| (path, name)).collect()
 }
 
 pub struct Content {
@@ -65,26 +23,50 @@ pub struct Content {
     scale: f32,
     player: Option<Child>,
     paused: bool,
-    apps: Option<Vec<(PathBuf, String)>>,
+    apps: Option<Vec<App>>,
+    hover: Option<usize>,
     scroll: usize,
     always: bool,
 }
 
 impl Content {
     pub fn new(path: PathBuf, chooser: bool) -> Self {
-        let apps = chooser.then(|| {
-            let mut apps = applications(&mime(&path));
-            // Our own media apps may not be installed system-wide.
-            if let Some(program) = crate::media::app_for(&path) {
-                let name = if program == "jiuxiao-music" { "Nhạc" } else { "Thư viện" };
-                if !apps.iter().any(|a| a.1 == name) {
-                    apps.insert(0, (PathBuf::from(program), name.to_string()));
-                }
-            }
-            apps
-        });
-        let mut content = Self { path, fonts: Fonts::new(), image: None, scale: 1.0, player: None, paused: false, apps, scroll: 0, always: false };
-        content
+        let apps = chooser.then(|| open_with::apps_for(&path));
+        Self { path, fonts: Fonts::new(), image: None, scale: 1.0, player: None, paused: false, apps, hover: None, scroll: 0, always: false }
+    }
+
+    /// The chooser's menu panel inside a window of this size.
+    fn panel(w: f32, h: f32) -> RectF {
+        RectF::new(8.0, HEADER, w - 16.0, (h - HEADER - 8.0).max(0.0))
+    }
+
+    /// Visible entries; the last one is the "always use" switch.
+    fn rows(&self, height: f32) -> Vec<Row<'_>> {
+        let apps = self.apps.as_deref().unwrap_or(&[]);
+        let fit = (((height - HEADER - 20.0) / ui_menu::ITEM_HEIGHT) as usize).saturating_sub(1);
+        let row = |label, icon, checked| Row { label, icon, shortcut: None, enabled: true, checked };
+        apps.iter()
+            .skip(self.scroll)
+            .take(fit)
+            .map(|app| row(app.name.as_str(), Symbol::Grid, false))
+            .chain([row(tr("始终使用此应用打开"), Symbol::Pin, self.always)])
+            .collect()
+    }
+
+    fn row_at(&self, (x, y): (f32, f32), (w, h): (f32, f32)) -> Option<usize> {
+        (0..self.rows(h).len()).find(|&i| {
+            let r = ui_menu::row_rect(Self::panel(w, h), i);
+            x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
+        })
+    }
+
+    /// Returns true when the highlight moved.
+    pub fn motion(&mut self, pointer: (f32, f32), size: (i32, i32)) -> bool {
+        if self.apps.is_none() {
+            return false;
+        }
+        let hover = self.row_at(pointer, (size.0 as f32, size.1 as f32));
+        std::mem::replace(&mut self.hover, hover) != hover
     }
 
     /// Nothing can open the file: the window is only a notice.
@@ -174,21 +156,19 @@ impl Content {
             }
             return true;
         };
-        if y > size.1 as f32 - ROW {
-            self.always = !self.always;
-        } else if y >= ROW {
-            if let Some((desktop, _)) = apps.get(self.scroll + ((y - ROW) / ROW) as usize) {
-                if self.always {
-                    if let Some(id) = desktop.file_name() {
-                        let _ = Command::new("gio").arg("mime").arg(mime(&self.path)).arg(id).status();
+        let size = (size.0 as f32, size.1 as f32);
+        let count = self.rows(size.1).len();
+        match self.row_at((x, y), size) {
+            Some(i) if i + 1 == count => self.always = !self.always,
+            Some(i) => {
+                if let Some(app) = apps.get(self.scroll + i) {
+                    if self.always {
+                        open_with::set_default(app, &self.path);
                     }
+                    return open_with::command(app, &self.path).spawn().is_err();
                 }
-                if desktop.extension().is_none() {
-                    let sibling = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(desktop)));
-                    return Command::new(sibling.unwrap_or_else(|| desktop.clone())).arg(&self.path).spawn().is_err();
-                }
-                return Command::new("gio").arg("launch").arg(desktop).arg(&self.path).spawn().is_err();
             }
+            None => {}
         }
         true
     }
@@ -211,16 +191,13 @@ impl Content {
             text(&mut pix, "Đã hiểu", wf - 66.0, hf - 34.0, TextAlign::Center);
             return pix.take();
         }
-        if let Some(apps) = &self.apps {
-            text(&mut pix, "Bạn muốn mở tệp này bằng gì?", 16.0, ROW * 0.5, TextAlign::Left);
-            let fit = ((hf - ROW * 2.0) / ROW).max(0.0) as usize;
-            for (i, (_, name)) in apps.iter().skip(self.scroll).take(fit).enumerate() {
-                let y = ROW * (i as f32 + 1.0);
-                paint::fill_rounded_rect(&mut pix, 8.0, y + 2.0, wf - 16.0, ROW - 4.0, 8.0, Color::from_rgba8(255, 255, 255, 18));
-                text(&mut pix, name, 20.0, y + ROW * 0.5, TextAlign::Left);
-            }
-            let mark = if self.always { "[x]" } else { "[  ]" };
-            text(&mut pix, &format!("{mark} Luôn dùng ứng dụng này"), 16.0, hf - ROW * 0.5, TextAlign::Left);
+        if self.apps.is_some() {
+            // The system dialog look: the same menu as every right click.
+            let theme = ChromeTheme::for_mode(jiuxiao_core::config::load_or_default(&jiuxiao_core::default_config_path()).0.dark_mode(false));
+            pix.fill(theme.header);
+            let title = self.fonts.fit(FontWeight::SemiBold, tr("打开方式"), 14.0, wf - 32.0);
+            self.fonts.draw_centered(&mut pix, FontWeight::SemiBold, &title, 20.0, HEADER * 0.5, 14.0, theme.text, TextAlign::Left);
+            ui_menu::draw(&mut pix, Self::panel(wf, hf), &self.rows(hf), self.hover, &theme, &self.fonts);
             return pix.take();
         }
         if let Some(image) = &self.image {

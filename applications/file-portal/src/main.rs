@@ -215,7 +215,58 @@ impl FileChooser {
     }
 }
 
+/// `org.freedesktop.FileManager1`: "Show in folder" in browsers and other apps.
+struct FileManager1;
+
+fn open_file_manager(args: Vec<String>) -> zbus::fdo::Result<()> {
+    let program = std::env::var_os("JIUXIAO_FILE_MANAGER").unwrap_or_else(|| "jiuxiao-file-manager".into());
+    let mut child = Command::new(program)
+        .args(args)
+        .spawn()
+        .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
+    // Reap the window when it closes.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn show(uris: Vec<String>) -> zbus::fdo::Result<()> {
+    // Only local files can be shown.
+    let mut args = vec![String::from("--show")];
+    args.extend(uris.into_iter().filter(|uri| uri.starts_with("file://")));
+    if args.len() == 1 {
+        return Ok(());
+    }
+    open_file_manager(args)
+}
+
+#[interface(name = "org.freedesktop.FileManager1")]
+impl FileManager1 {
+    fn show_items(&self, uris: Vec<String>, _startup_id: &str) -> zbus::fdo::Result<()> {
+        show(uris)
+    }
+
+    fn show_item_properties(&self, uris: Vec<String>, _startup_id: &str) -> zbus::fdo::Result<()> {
+        show(uris)
+    }
+
+    fn show_folders(&self, uris: Vec<String>, _startup_id: &str) -> zbus::fdo::Result<()> {
+        for uri in uris.into_iter().filter(|uri| uri.starts_with("file://")) {
+            open_file_manager(vec![uri])?;
+        }
+        Ok(())
+    }
+}
+
 fn main() -> zbus::Result<()> {
+    if std::env::args().any(|a| a == "--file-manager1") {
+        let _connection = zbus::blocking::connection::Builder::session()?
+            .serve_at("/org/freedesktop/FileManager1", FileManager1)?
+            .name("org.freedesktop.FileManager1")?
+            .build()?;
+        loop {
+            std::thread::park();
+        }
+    }
     let _connection = zbus::blocking::connection::Builder::session()?
         .serve_at("/org/freedesktop/portal/desktop", FileChooser)?
         .name("org.freedesktop.impl.portal.desktop.jiuxiao")?

@@ -1,4 +1,4 @@
-//! libinput event source and the software cursor images used by the DRM
+﻿//! libinput event source and the software cursor images used by the DRM
 //! backend. The cursor is always painted as a GLES texture element; no DRM
 //! hardware cursor plane is requested.
 
@@ -10,7 +10,7 @@ use smithay::{
     reexports::{calloop::EventLoop, input::Libinput},
     utils::Transform,
 };
-use tiny_skia::{
+use jiuxiao_gfx::{
     Color, FillRule, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform as SkTransform,
 };
 

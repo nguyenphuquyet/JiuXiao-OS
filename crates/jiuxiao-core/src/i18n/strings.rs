@@ -1,6 +1,15 @@
 //! (Chinese source, Vietnamese, English).
 
 pub(super) const STRINGS: &[(&str, &str, &str)] = &[
+    ("时区", "Múi giờ", "Time zone"),
+    ("头像", "Ảnh đại diện", "Profile picture"),
+    ("卸载", "Gỡ cài đặt", "Uninstall"),
+    ("确认卸载", "Xác nhận gỡ", "Confirm uninstall"),
+    ("系统应用，无法卸载", "Ứng dụng hệ thống, không thể gỡ", "System app, cannot be uninstalled"),
+    ("确定要卸载此应用吗？", "Gỡ ứng dụng này khỏi máy?", "Uninstall this app?"),
+    ("仅删除快捷方式", "Chỉ xoá lối tắt, tệp chương trình vẫn còn", "Only the launcher is removed"),
+    ("正在卸载…", "Đang gỡ…", "Uninstalling…"),
+    ("卸载失败：{0}", "Gỡ thất bại: {0}", "Uninstall failed: {0}"),
     ("在新标签页打开", "Mở trong thẻ mới", "Open in new tab"),
     ("固定到快速访问", "Ghim vào Truy cập nhanh", "Pin to Quick access"),
     ("从快速访问取消固定", "Bỏ ghim khỏi Truy cập nhanh", "Unpin from Quick access"),
@@ -282,6 +291,10 @@ pub(super) const STRINGS: &[(&str, &str, &str)] = &[
     ("智慧文件夹", "Thư mục thông minh", "Smart folder"),
     ("电脑", "Máy tính", "Computer"),
     ("图库", "Thư viện ảnh", "Gallery"),
+    ("音乐", "Nhạc", "Music"),
+    ("始终使用此应用打开", "Luôn dùng ứng dụng đã chọn", "Always use the chosen app"),
+    ("没有可用的应用", "Không có ứng dụng phù hợp", "No suitable app"),
+    ("{0}年{1}月{2}日", "{2}/{1}/{0}", "{1}/{2}/{0}"),
     ("找不到文件夹：{0}", "Không tìm thấy thư mục: {0}", "Folder not found: {0}"),
     ("已交给默认应用打开 {0}", "Đã mở {0} bằng ứng dụng mặc định", "Opened {0} with the default app"),
     ("已刷新", "Đã làm mới", "Refreshed"),

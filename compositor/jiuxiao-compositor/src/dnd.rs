@@ -111,11 +111,10 @@ pub fn decide(kind: Kind, zone: &Zone, reply: Reply, ctrl: bool) -> Feedback {
             _ => {
                 let moves = reply.action == Some(DndAction::Move) && !ctrl;
                 let cursor = if moves { CursorIcon::Move } else { CursorIcon::Copy };
-                // A client's own drag image already says what it will do.
-                let hint = if kind == Kind::Icons {
-                    desktop_text("复制", "+ Sao chép", "+ Copy").into()
-                } else {
-                    String::new()
+                let hint = match (files, moves) {
+                    (false, _) => String::new(),
+                    (true, true) => desktop_text("移动", "→ Di chuyển", "→ Move").into(),
+                    (true, false) => desktop_text("复制", "+ Sao chép", "+ Copy").into(),
                 };
                 feedback(hint, cursor)
             }

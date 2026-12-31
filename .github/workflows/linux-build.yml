@@ -1,0 +1,92 @@
+name: linux-build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Linux x86_64 (Skia GPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config curl ca-certificates \
+            clang llvm libclang-dev ninja-build python3 \
+            libssl-dev libfontconfig1-dev libfreetype6-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev \
+            libinput-dev libudev-dev libseat-dev libpam0g-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxext-dev \
+            libgbm-dev libdrm-dev libdbus-1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo and Skia build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: skia-safe-0.159-gl
+          cache-targets: true
+
+      - name: Build JiuXiao binaries
+        run: |
+          set -o pipefail
+          cargo build --locked \
+            -p jiuxiao-compositor \
+            -p jiuxiao-file-manager \
+            -p jiuxiao-settings \
+            -p jiuxiao-viewer \
+            -p jiuxiao-terminal \
+            -p jiuxiao-file-portal \
+            -p jiuxiao-cli 2>&1 | tee build.log
+
+      - name: Workspace tests
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --no-fail-fast 2>&1 | tee test.log
+
+      - name: Collect binaries
+        if: always()
+        run: |
+          mkdir -p artifacts
+          for bin in jiuxiao-compositor jiuxiao-file-manager jiuxiao-settings \
+                     jiuxiao-viewer jiuxiao-gallery jiuxiao-music jiuxiao-terminal \
+                     jiuxiao-file-portal jiuxiao; do
+            if [ -f "target/debug/$bin" ]; then
+              cp "target/debug/$bin" "artifacts/$bin"
+            fi
+          done
+          ls -l artifacts
+
+      - name: Upload binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jiuxiao-linux-x86_64-skia-gpu
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jiuxiao-linux-build-logs
+          path: |
+            build.log
+            test.log
+          if-no-files-found: ignore
+          retention-days: 14

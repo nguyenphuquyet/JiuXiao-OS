@@ -1,4 +1,4 @@
-//! Window-chrome names for the shared official HarmonyOS Symbol catalog.
+﻿//! Window-chrome names for the shared official HarmonyOS Symbol catalog.
 //!
 //! The semantic names used by chrome are aliases of [`crate::symbols::Symbol`].
 //! Codepoints and official resource names live only in that central module.
@@ -9,12 +9,12 @@ pub use crate::symbols::Symbol as ChromeGlyph;
 
 /// Draw an official HM Symbol centred at `(cx, cy)`.
 pub fn draw_glyph(
-    pixmap: &mut tiny_skia::Pixmap,
+    pixmap: &mut jiuxiao_gfx::Pixmap,
     glyph: ChromeGlyph,
     cx: f32,
     cy: f32,
     size: f32,
-    color: tiny_skia::Color,
+    color: jiuxiao_gfx::Color,
     fonts: &Fonts,
 ) {
     crate::symbols::draw(pixmap, glyph, cx, cy, size, color, fonts);
@@ -78,14 +78,14 @@ mod tests {
         let fonts = Fonts::new();
         for glyph in [ChromeGlyph::Home, ChromeGlyph::Folder, ChromeGlyph::Close] {
             let name = glyph.name();
-            let mut pixmap = tiny_skia::Pixmap::new(32, 32).unwrap();
+            let mut pixmap = jiuxiao_gfx::Pixmap::new(32, 32).unwrap();
             draw_glyph(
                 &mut pixmap,
                 glyph,
                 16.0,
                 16.0,
                 24.0,
-                tiny_skia::Color::from_rgba8(30, 30, 30, 255),
+                jiuxiao_gfx::Color::from_rgba8(30, 30, 30, 255),
                 &fonts,
             );
             assert!(

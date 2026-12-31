@@ -9,7 +9,7 @@ license.workspace = true
 jiuxiao-core = { path = "../../crates/jiuxiao-core" }
 jiuxiao-ui = { path = "../../framework/jiuxiao-ui" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-tiny-skia.workspace = true
+jiuxiao-gfx = { path = "../../framework/jiuxiao-gfx" }
 tempfile.workspace = true
 libc = "0.2"
 wayland-client = "0.31"

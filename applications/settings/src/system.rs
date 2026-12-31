@@ -84,6 +84,45 @@ pub fn usage() -> [u64; 4] {
     totals
 }
 
+/// The biggest folders and files directly under the home directory and the
+/// system prefixes. Slow. Stays on one filesystem and never follows links.
+pub fn large_items() -> Vec<(String, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fn size(path: &Path, device: u64) -> u64 {
+        // `symlink_metadata` does not traverse links.
+        let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
+        if meta.dev() != device {
+            return 0;
+        }
+        let mut total = meta.blocks() * 512;
+        if meta.is_dir() {
+            for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+                total += size(&entry.path(), device);
+            }
+        }
+        total
+    }
+    let home = env::var("HOME").ok();
+    let mut list = Vec::new();
+    for root in home.iter().map(String::as_str).chain(["/usr", "/opt", "/var"]) {
+        let Ok(root_meta) = fs::metadata(root) else { continue };
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let bytes = size(&path, root_meta.dev());
+            if bytes > 0 {
+                let mut name = path.display().to_string();
+                if let Some(rest) = home.as_deref().filter(|h| !h.is_empty()).and_then(|h| name.strip_prefix(h)) {
+                    name = format!("~{rest}");
+                }
+                list.push((name, bytes));
+            }
+        }
+    }
+    list.sort_by(|a, b| b.1.cmp(&a.1));
+    list.truncate(40);
+    list
+}
+
 fn entries(dir: &str) -> Vec<(String, std::path::PathBuf)> {
     let mut list: Vec<_> = fs::read_dir(dir)
         .into_iter()

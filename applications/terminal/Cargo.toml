@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 jiuxiao-core = { path = "../../crates/jiuxiao-core" }
 jiuxiao-ui = { path = "../../framework/jiuxiao-ui" }
-tiny-skia.workspace = true
+jiuxiao-gfx = { path = "../../framework/jiuxiao-gfx" }
 fontdue.workspace = true
 tempfile.workspace = true
 libc = "0.2"

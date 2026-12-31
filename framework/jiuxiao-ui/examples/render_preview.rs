@@ -1,4 +1,4 @@
-//! Render shell scenes with explicit sample data for design review.
+﻿//! Render shell scenes with explicit sample data for design review.
 //!
 //! Usage: cargo run -p jiuxiao-ui --example render_preview -- [output-dir]
 //! These are software previews, not screenshots of a running compositor.
@@ -6,7 +6,7 @@
 use std::{fs, path::PathBuf};
 
 use jiuxiao_ui::{ShellSnapshot, ShellUi};
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use jiuxiao_gfx::{Pixmap, PixmapPaint, Transform};
 
 const WIDTH: i32 = 1440;
 const HEIGHT: i32 = 900;

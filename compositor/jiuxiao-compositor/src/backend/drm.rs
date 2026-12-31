@@ -38,6 +38,7 @@ use smithay::{
         },
         egl::{EGLContext, EGLDisplay},
         renderer::{
+            ImportDma,
             element::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 Kind,
@@ -302,6 +303,7 @@ impl DrmState {
         let mut renderer = unsafe { GlesRenderer::new(egl_context) }
             .map_err(|error| format!("could not create the GLES renderer: {error}"))?;
         let is_software_gl = render::detect_software_renderer(&mut renderer);
+        state.init_dmabuf(renderer.dmabuf_formats());
         let effects = RenderEffects::compile(&mut renderer)
             .map_err(|error| format!("could not compile window effects: {error}"))?;
 

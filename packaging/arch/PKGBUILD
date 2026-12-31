@@ -50,6 +50,7 @@ package() {
     install -Dm644 packaging/portal/jiuxiao.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/jiuxiao.portal"
     install -Dm644 packaging/portal/jiuxiao-portals.conf "$pkgdir/usr/share/xdg-desktop-portal/jiuxiao-portals.conf"
     install -Dm644 packaging/portal/org.freedesktop.impl.portal.desktop.jiuxiao.service "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.jiuxiao.service"
+    install -Dm644 packaging/portal/org.jiuxiao.FileManager1.service "$pkgdir/usr/share/dbus-1/services/org.jiuxiao.FileManager1.service"
     install -Dm644 applications/portal-test/Main.qml "$pkgdir/usr/share/jiuxiao/portal-test/Main.qml"
     install -Dm644 applications/portal-test/org.jiuxiao.portaltest.desktop "$pkgdir/usr/share/applications/org.jiuxiao.portaltest.desktop"
     install -Dm644 packaging/arch/jiuxiao-lock.pam "$pkgdir/etc/pam.d/jiuxiao-lock"

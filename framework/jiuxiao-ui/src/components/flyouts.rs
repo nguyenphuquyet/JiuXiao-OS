@@ -1,4 +1,4 @@
-//! Taskbar flyouts: context menus, tray tools, input layout picker, calendar
+﻿//! Taskbar flyouts: context menus, tray tools, input layout picker, calendar
 //! and the on-screen keyboard. All of them are solid panels anchored to the
 //! taskbar, so they need no GPU backdrop.
 
@@ -8,7 +8,7 @@ use jiuxiao_core::i18n::{tr, trf};
 
 use crate::controls::icons::IconCache;
 use jiuxiao_core::config::TaskbarPosition;
-use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
+use jiuxiao_gfx::{Color, Pixmap, PixmapPaint, Transform};
 
 use crate::{
     controls::paint,
@@ -421,7 +421,7 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
     };
     c.hit(0.0, 0.0, width as f32, height as f32, ShellAction::CloseOverlay);
     let w = 344.0;
-    let h = match s.cc_page { CcPage::Main => 388.0, CcPage::Sound => 250.0, CcPage::Wlan => 170.0 };
+    let h = match s.cc_page { CcPage::Main => 360.0, CcPage::Sound => 250.0, CcPage::Wlan => 170.0 };
     let (x, y) = ((width as f32 - w - 8.0).max(4.0), panel_top(s, height as f32, h));
     c.panel(x, y, w, h);
     c.hit(x, y, w, h, ShellAction::Consume);
@@ -435,8 +435,7 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
         c.icon(icon, cx, cy, 22.0, if on { white } else { c.ink });
     };
     // A capsule slider made of 20 click targets.
-    let slider = |c: &mut Canvas, top: f32, value: u8, icon: Symbol, action: fn(u8) -> ShellAction| {
-        let (left, len) = (x + 22.0, w - 44.0);
+    let slider = |c: &mut Canvas, left: f32, top: f32, len: f32, value: u8, icon: Symbol, action: fn(u8) -> ShellAction| {
         paint::fill_rounded_rect(&mut c.pixmap, left, top, len, 40.0, 20.0, rgba([150, 156, 168], 90));
         let fill = (len * f32::from(value.min(100)) / 100.0).max(40.0);
         paint::fill_rounded_rect(&mut c.pixmap, left, top, fill, 40.0, 20.0, white);
@@ -460,37 +459,36 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
         CcPage::Main => {
             c.button(x + w - 46.0, y + 17.0, 30.0, 30.0, false, ShellAction::OpenSettings);
             c.icon(Symbol::Settings, x + w - 31.0, y + 32.0, 20.0, c.ink);
+            // Two columns of equal tiles, then two sliders of equal length,
+            // all inside the same 16px margin with 12px gaps.
             let tiles = [
                 ("WLAN", Symbol::Wifi, state.wlan, ShellAction::ToggleWlan),
                 (tr("蓝牙"), Symbol::Bluetooth, state.bluetooth, ShellAction::ToggleBluetooth),
+                (tr("飞行模式"), Symbol::Airplane, state.airplane, ShellAction::ToggleAirplane),
+                (tr("锁屏"), Symbol::Lock, false, ShellAction::LockScreen),
             ];
+            let tile_w = (w - 32.0 - 12.0) * 0.5;
             for (i, (label, icon, on, action)) in tiles.into_iter().enumerate() {
-                let left = x + 22.0 + i as f32 * 154.0;
-                paint::fill_rounded_rect(&mut c.pixmap, left, y + 64.0, 146.0, 68.0, 18.0, card);
-                dot(&mut c, left + 34.0, y + 98.0, icon, on);
-                c.text(FontWeight::Medium, label, left + 66.0, y + 98.0, 14.0, c.ink, TextAlign::Left);
-                c.hit(left, y + 64.0, 146.0, 68.0, action);
+                let left = x + 16.0 + (i % 2) as f32 * (tile_w + 12.0);
+                let top = y + 56.0 + (i / 2) as f32 * 96.0;
+                paint::fill_rounded_rect(&mut c.pixmap, left, top, tile_w, 84.0, 18.0, card);
+                dot(&mut c, left + tile_w * 0.5, top + 32.0, icon, on);
+                let label = c.fonts.fit(FontWeight::Medium, label, 13.0, tile_w - 16.0);
+                c.text(FontWeight::Medium, &label, left + tile_w * 0.5, top + 68.0, 13.0, c.ink, TextAlign::Center);
+                c.hit(left, top, tile_w, 84.0, action);
             }
             // The corner of the WLAN tile opens its page.
-            c.icon(Symbol::ArrowRight, x + 156.0, y + 120.0, 11.0, c.muted);
-            c.hit(x + 140.0, y + 64.0, 28.0, 68.0, ShellAction::ControlPage(CcPage::Wlan));
-            slider(&mut c, y + 146.0, state.brightness, Symbol::Sun, ShellAction::SetBrightness);
-            slider(&mut c, y + 198.0, if state.muted { 0 } else { state.volume }, volume_symbol(state), ShellAction::SetVolume);
-            c.icon(Symbol::ArrowRight, x + w - 40.0, y + 252.0, 12.0, c.muted);
-            c.hit(x + w - 80.0, y + 240.0, 60.0, 24.0, ShellAction::ControlPage(CcPage::Sound));
-            let round = [
-                (tr("锁屏"), Symbol::Lock, false, ShellAction::LockScreen),
-                (tr("飞行模式"), Symbol::Airplane, state.airplane, ShellAction::ToggleAirplane),
-            ];
-            for (i, (label, icon, on, action)) in round.into_iter().enumerate() {
-                let cx = x + 66.0 + i as f32 * 106.0;
-                dot(&mut c, cx, y + 300.0, icon, on);
-                c.text(FontWeight::Medium, label, cx, y + 344.0, 13.0, c.ink, TextAlign::Center);
-                c.hit(cx - 40.0, y + 276.0, 80.0, 82.0, action);
-            }
+            c.icon(Symbol::ArrowRight, x + 16.0 + tile_w - 16.0, y + 72.0, 12.0, c.muted);
+            c.hit(x + 16.0 + tile_w - 32.0, y + 56.0, 32.0, 32.0, ShellAction::ControlPage(CcPage::Wlan));
+            let len = w - 32.0 - 48.0;
+            slider(&mut c, x + 16.0, y + 252.0, len, state.brightness, Symbol::Sun, ShellAction::SetBrightness);
+            slider(&mut c, x + 16.0, y + 304.0, len, if state.muted { 0 } else { state.volume }, volume_symbol(state), ShellAction::SetVolume);
+            paint::fill_circle(&mut c.pixmap, x + w - 36.0, y + 324.0, 20.0, card);
+            c.icon(Symbol::ArrowRight, x + w - 36.0, y + 324.0, 14.0, c.ink);
+            c.hit(x + w - 56.0, y + 304.0, 40.0, 40.0, ShellAction::ControlPage(CcPage::Sound));
         }
         CcPage::Sound => {
-            slider(&mut c, y + 62.0, if state.muted { 0 } else { state.volume }, volume_symbol(state), ShellAction::SetVolume);
+            slider(&mut c, x + 22.0, y + 62.0, w - 44.0, if state.muted { 0 } else { state.volume }, volume_symbol(state), ShellAction::SetVolume);
             c.hit(x + 22.0, y + 62.0, 44.0, 40.0, ShellAction::ToggleMute);
             c.text(FontWeight::Medium, tr("输出设备"), x + 24.0, y + 128.0, 13.0, c.muted, TextAlign::Left);
             c.icon(Symbol::Monitor, x + 34.0, y + 164.0, 20.0, c.ink);

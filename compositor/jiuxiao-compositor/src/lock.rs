@@ -1,4 +1,4 @@
-//! Built-in lock screen: the compositor hides every client, swallows input
+﻿//! Built-in lock screen: the compositor hides every client, swallows input
 //! and only unlocks after PAM accepts the password.
 use std::{ffi::{c_char, c_int, c_void, CString}, path::Path, sync::mpsc, thread};
 
@@ -7,7 +7,7 @@ use jiuxiao_core::{account, i18n::{tr, trf}};
 use jiuxiao_ui::{components::lock, typography::Fonts};
 use smithay::backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer};
 use smithay::utils::Transform;
-use tiny_skia::Pixmap;
+use jiuxiao_gfx::Pixmap;
 
 #[repr(C)]
 struct Message { style: c_int, text: *const c_char }
@@ -119,7 +119,7 @@ impl LockScreen {
         self.minute = now.minute();
         let weekday = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
             [now.weekday().num_days_from_monday() as usize];
-        let date = format!("{}  {}", trf("{0}月{1}日", &[&now.month(), &now.day()]), tr(weekday));
+        let date = format!("{}  {}", trf("{0}年{1}月{2}日", &[&now.year(), &now.month(), &now.day()]), tr(weekday));
         let hour = if self.clock_12h { (now.hour() + 11) % 12 + 1 } else { now.hour() };
         let view = lock::LockView {
             time: &format!("{:02}:{:02}", hour, now.minute()),
