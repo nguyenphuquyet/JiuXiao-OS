@@ -3,7 +3,7 @@
 This page records what was actually run, on which machine, and what remains
 unverified. Results below are from 2026-12-29 through 2026-12-31 on the Windows
 development host and the Arch Linux guest described in
-[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.2.3.
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.3.0.
 
 ## Host test results (last recorded run: 1.1.1)
 
@@ -25,6 +25,12 @@ fresh full-workspace run; see the 1.2.1 check below. The complete 1.2.2
 workspace was then built and tested in the guest: **172 passed, 0 failed**
 (see the 1.2.2 check below). The complete 1.2.3 workspace was then built and
 tested in the guest: **172 passed, 0 failed** (see the 1.2.3 check below).
+The complete 1.2.5 workspace was built there in 9m 17s; after the one-file
+1.2.6 view update the complete workspace passed **179 tests, 0 failed**; 1.2.7
+built in 4m 59s; and after the 1.2.8 File Manager update the complete workspace
+passed **185 tests, 0 failed** (see the 1.2.5-1.2.8 checks below). The complete
+1.3.0 workspace (including the File Manager/Settings `WouldBlock` fix) passed
+**187 tests, 0 failed** (see the 1.3.0 check below).
 
 Run the default workspace members with:
 
@@ -500,6 +506,135 @@ DRM session stopped during the rebuild.
   navigation, auto-width panels and shared taskbar right-click menus were
   compiled and covered only by the existing 172-test workspace run; they were
   not separately driven in the visible VM.
+
+### JiuXiao OS 1.2.5 and 1.2.6 check (2026-12-31)
+
+The 1.2.5 archive was extracted and compared with 1.2.3: 29 source files
+changed, adding the `applications/viewer` crate (`jiuxiao-viewer`, an image
+viewer/audio player with a **Mở bằng…** chooser) and
+`compositor/src/dnd.rs` (drag drop verdict, cursor shape, Trash drop zone,
+taskbar-app drop targets and the desktop-drop freeze fix). File Manager gains
+Open with, compositor-drawn remote menus and `file://` / `jiuxiao-files://`
+deep links; Settings accepts `jiuxiao-settings://<page>`; core/runtime gain
+`MimeType` parsing and `%f/%F/%u/%U` file-argument launch plans.
+
+The VM (restarted with VMware) had its DRM session stopped for the build. The
+first offline build stopped on the missing `gif v0.14.2` crate required by
+the viewer's image features; it was downloaded directly into the VM cargo
+cache from crates.io and its SHA-256 matched `Cargo.lock` before the build
+was restarted.
+
+- **Build.** `cargo build --locked --offline -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-viewer -p jiuxiao-cli`
+  finished in 9m 17s with 0 errors and the same two `jiuxiao-ui` dead-code
+  warnings (`BUILD_RC=0`). Log:
+  [`test-reports/2026-12-31-jiuxiao-1.2.5-vm-build.log`](test-reports/2026-12-31-jiuxiao-1.2.5-vm-build.log).
+- **1.2.6 delta.** Only `applications/file-manager/src/view.rs` changed:
+  `LIST_TOP_GAP = 6` below the list header and matching scroll metrics. The
+  File Manager alone was rebuilt in 50.70s, `BUILD_RC=0`. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.2.6-file-manager-build.log`](test-reports/2026-12-31-jiuxiao-1.2.6-file-manager-build.log).
+- **Workspace tests (1.2.6).** `cargo test --locked --offline --workspace`
+  finished with `TEST_RC=0`: **179 passed, 0 failed**. Breakdown: CLI 5,
+  compositor 23, core 47, File Manager 15, runtime 3, SDK 6, viewer 0,
+  Settings 0, UI 80. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.2.6-vm-tests.log`](test-reports/2026-12-31-jiuxiao-1.2.6-vm-tests.log).
+- **Visible DRM session.** `jiuxiao-drm-126.service` started on `tty2` with
+  the SVGA3D hardware GL renderer, `Virtual-1` at 1280 x 800 @ 60 Hz and
+  `JiuXiao compositor is ready` on `wayland-1`. The File Manager, Settings and
+  viewer binaries were copied into `/home/arch/.local/bin` and their desktop
+  entries into `~/.local/share/applications`. A synthetic taskbar click
+  launched File Manager (PID 18062) and `jiuxiao-viewer` opened the sample
+  `~/Desktop/Hình nền mẫu.png` (PID 18074); the session reported zero DRM
+  errors. Runtime log:
+  [`test-reports/2026-12-31-jiuxiao-1.2.6-drm-runtime.log`](test-reports/2026-12-31-jiuxiao-1.2.6-drm-runtime.log).
+- **Not exercised end to end.** The drag verdict labels/cursor, Trash zone,
+  dropping files on taskbar app buttons, File Manager's Open with chooser,
+  viewer audio playback and keyboard shortcuts, and the deep-link arguments
+  were compiled and unit-tested where applicable but not driven in the
+  visible VM in this run.
+
+### JiuXiao OS 1.2.7 and 1.2.8 check (2026-12-31)
+
+1.2.7 changed seven files (File Manager `app`/`dnd`/`main`/`view` and
+`jiuxiao-ui` window `header`/`mod`/`model`): real caret/selection editing in
+address and search fields (click, Shift selection, character/word movement,
+Home/End, Backspace/Delete, Ctrl+A/C/X/V, text clipboard publishing, clear
+search), clickable address breadcrumbs, and hiding the gallery sidebar entry
+unless a gallery application is installed. 1.2.8 added
+`applications/file-manager/src/providers.rs` and changed four File Manager
+source files for opt-in **Từ ứng dụng khác** sidebar providers
+(`X-JiuXiao-Sidebar=true`, `X-JiuXiao-SidebarPath=...`) and independent
+sidebar scrolling.
+
+- **Build.** With the DRM session stopped, the 1.2.7 build finished in 4m 59s
+  (`BUILD_RC=0`, the same two UI dead-code warnings); the 1.2.8 File Manager
+  rebuild alone finished in 1m 19s (`BUILD_RC=0`). Logs:
+  [`test-reports/2026-12-31-jiuxiao-1.2.7-vm-build.log`](test-reports/2026-12-31-jiuxiao-1.2.7-vm-build.log)
+  and
+  [`test-reports/2026-12-31-jiuxiao-1.2.8-file-manager-build.log`](test-reports/2026-12-31-jiuxiao-1.2.8-file-manager-build.log).
+- **Workspace tests (1.2.8).** `cargo test --locked --offline --workspace`
+  finished with `TEST_RC=0`: **185 passed, 0 failed**. Breakdown: CLI 5,
+  compositor 23, core 47, File Manager 21, runtime 3, SDK 6, viewer 0,
+  Settings 0, UI 80. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.2.8-vm-tests.log`](test-reports/2026-12-31-jiuxiao-1.2.8-vm-tests.log).
+- **Visible DRM session.** `jiuxiao-drm-128.service` started on `tty2` with
+  the SVGA3D renderer and `JiuXiao compositor is ready` on `wayland-1`. The
+  installed copies in `~/.local/bin` were refreshed and a synthetic taskbar
+  click launched File Manager (PID 21055), though repeated launches from the
+  compositor then reproduced the `WouldBlock` exit described under 1.3.0.
+  Runtime log:
+  [`test-reports/2026-12-31-jiuxiao-1.2.8-drm-runtime.log`](test-reports/2026-12-31-jiuxiao-1.2.8-drm-runtime.log).
+- **Not exercised end to end in 1.2.7/1.2.8.** Address/search editing keys,
+  breadcrumb clicks and the **Từ ứng dụng khác** rows (no opt-in provider app
+  is installed in the VM) were covered by the 185-test run but not driven
+  separately through the visible UI.
+
+### JiuXiao OS 1.3.0 file dialog and WouldBlock fix (2026-12-31)
+
+The 1.3.0 archive was compared with 1.2.8: eight files are new (the File
+Manager `src/picker.rs`, the new `applications/file-portal` crate using
+zbus/blocking, `applications/portal-test/` QML client and
+`packaging/portal/` registration files) and twelve changed (File Manager
+`app`/`main`/`view`, compositor `main`, core i18n, UI window
+`header`/`model`/`render`/`titlebar`, workspace manifests and PKGBUILD). The
+new zbus ecosystem crates were downloaded from crates.io in the guest during
+the build.
+
+- **File Manager crash fixed.** File Manager opened from the compositor was
+  intermittently exiting with `Error: Io(Os { code: 11, kind: WouldBlock })`
+  while a manual SSH launch stayed up. `wayland-backend`'s
+  `EventQueue::flush` reports a full outgoing socket buffer as
+  `WaylandError::Io(WouldBlock)`, and the File Manager used
+  `event_queue.flush()?`; Settings had the same `connection.flush()?` in its
+  background-result loop. Both now ignore `WouldBlock` and retry on the next
+  loop. This is a deliberate source difference from the 1.3.0 zip (the first
+  patch used the private `wayland_client::WaylandError` path and failed to
+  compile; it was corrected to `wayland_client::backend::WaylandError`).
+- **Build.** `cargo build --locked -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-viewer -p jiuxiao-cli -p jiuxiao-file-portal`
+  finished in 7m 07s with 0 errors and the same two `jiuxiao-ui` dead-code
+  warnings; `BUILD_RC=0`. The picker, the viewer and the new portal binary were
+  all linked. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.0-vm-build.log`](test-reports/2026-12-31-jiuxiao-1.3.0-vm-build.log).
+- **Workspace tests.** `cargo test --locked --offline --workspace` finished
+  with `TEST_RC=0`: **187 passed, 0 failed**. Breakdown: CLI 5, compositor 23,
+  core 47, File Manager 23, file-portal 0, runtime 3, SDK 6, viewer 0,
+  Settings 0, UI 80. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.0-vm-tests.log`](test-reports/2026-12-31-jiuxiao-1.3.0-vm-tests.log).
+- **Visible session and crash-fix check.** `jiuxiao-drm-130.service` started
+  on `tty2` with the SVGA3D renderer, `Virtual-1` at 1280 x 800 @ 60 Hz and
+  `JiuXiao compositor is ready` on `wayland-1`. The rebuilt File Manager,
+  Settings, viewer and portal were copied into `~/.local/bin`. File Manager
+  was launched from the compositor (log `launched application
+  id=org.jiuxiao.files.desktop pid=27817`) and also manually; the launches
+  remained alive and later File Manager openings/exits logged `exit status:
+  0`, with **no `Error: Io(...WouldBlock)`** in the 1.3.0 session. The session
+  reported zero DRM page-flip/vblank errors. Runtime log:
+  [`test-reports/2026-12-31-jiuxiao-1.3.0-drm-runtime.log`](test-reports/2026-12-31-jiuxiao-1.3.0-drm-runtime.log).
+- **Not exercised end to end in 1.3.0.** The File Manager `--pick open|save`
+  dialog was compiled and covered by picker unit tests but not driven through
+  the visible UI. The xdg-desktop-portal/DBus flow (installing
+  `packaging/portal/`, `xdg-desktop-portal` selecting the JiuXiao backend and
+  a client calling `org.freedesktop.impl.portal.FileChooser`) was not
+  exercised; `applications/portal-test/` was not built or run.
 
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher

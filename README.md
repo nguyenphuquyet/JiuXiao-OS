@@ -77,8 +77,39 @@ file and Refresh. The File Manager uses the compact list/menu layout from
 `view.rs`. JiuXiao OS 1.2.3 unifies context menus behind the reusable
 `ContextMenu<A>` component in `controls/menu.rs`: auto-fitted panel width,
 arrow-key navigation with Enter, and the same menu rendering for the desktop,
-File Manager and shell taskbar right-click menus. Browser, App Store, System
-Monitor and the other first-party applications do not exist yet.
+File Manager and shell taskbar right-click menus. JiuXiao OS 1.2.5 makes drag
+and drop report what will really happen: the label and pointer shape follow
+whether the app under the pointer accepts the drop; files can be dropped on a
+Trash zone that appears during a drag or on a taskbar button to open them with
+that app, and other apps' file drags get the same drag tile. It also fixes a
+compositor freeze when an app's drag was released on the desktop; drags that
+stay inside one app are still drawn by that app. The release adds
+`jiuxiao-viewer`, a native image viewer and audio player with an **Mở bằng…**
+(Open with) chooser. The File Manager gains Open with, compositor-drawn remote
+menus and `file://` / `jiuxiao-files://` deep links; Settings accepts
+`jiuxiao-settings://<page>` links, and the app catalogue/runtime expand
+`%f/%F/%u/%U` file field codes. JiuXiao OS 1.2.6 adds a 6px gap between the
+File Manager list header divider and the first row and includes it in scroll
+metrics. JiuXiao OS 1.2.7 gives the File Manager's address and search fields
+real text editing: clickable caret placement, character/word navigation with
+Shift selection, Home/End, Backspace/Delete, Ctrl+A/C/X/V with text published
+to the system clipboard, a clear-search button and clickable address
+breadcrumbs. The sidebar gallery entry only appears when a gallery application
+is installed. JiuXiao OS 1.2.8 adds a **Từ ứng dụng khác** (From other apps)
+section to the File Manager sidebar: applications opt in with
+`X-JiuXiao-Sidebar=true` and `X-JiuXiao-SidebarPath=~/...` in their desktop
+entry, their folders appear in the sidebar, and the sidebar scrolls
+independently of the file list. JiuXiao OS 1.3.0 adds a native file-dialog
+path: the File Manager can run as a picker
+(`jiuxiao-file-manager --pick open|save [--directory|--multiple|--name|--filter ...]`),
+printing NUL-terminated chosen paths and exiting 1 when cancelled, and the new
+`jiuxiao-file-portal` crate implements
+`org.freedesktop.impl.portal.FileChooser` for xdg-desktop-portal; registration
+files live in `packaging/portal/` and a Qt test client in
+`applications/portal-test/`. This tree also fixes the File Manager/Settings
+crash when a Wayland `flush()` transiently returns `WouldBlock`: both apps now
+retry on the next loop instead of exiting. Browser, App Store, System Monitor
+and the remaining first-party applications do not exist yet.
 
 ## Status at a glance
 
@@ -90,22 +121,28 @@ was tested in the Arch Linux guest: **162 passed, 0 failed**; the complete
 1.1.5 workspace was built and tested there: **164 passed, 0 failed**; and the
 1.1.9 workspace: **167 passed, 0 failed**; and the 1.2.0 workspace:
 **168 passed, 0 failed**; the 1.2.1 compositor and File Manager suites passed
-**32 tests, 0 failed**; and the complete 1.2.2 and 1.2.3 workspaces were built
-and tested in the guest: **172 passed, 0 failed** each (see
+**32 tests, 0 failed**; the complete 1.2.2 and 1.2.3 workspaces passed
+**172 tests, 0 failed** each; the complete 1.2.5 workspace was built in the
+guest (9m17s); the complete 1.2.6 workspace passed **179 tests, 0 failed**;
+1.2.7 built in 4m59s; and the complete 1.2.8 workspace passed **185 tests,
+0 failed**; and the complete 1.3.0 workspace (with the File Manager/Settings
+`WouldBlock` fix) passed **187 tests, 0 failed** (see
 [Testing](docs/TESTING.md)).
 
 | Area | State | Evidence |
 |---|---|---|
-| `jiuxiao-core` config, `.desktop` discovery (including user `Hidden=true` overrides), launch plans, motion/material tokens, icons, interface translations, shared IME configuration, local account data | Implemented | 46 host tests; 46 in the 1.1.2 guest workspace run |
-| `jiuxiao-ui` software shell scenes, tokens, themes, typography, controls, window chrome, flyouts | Implemented; not a complete application toolkit | 79 host tests; taskbar/window-chrome preview examples |
+| `jiuxiao-core` config, `.desktop` discovery (including user `Hidden=true` overrides), launch plans, motion/material tokens, icons, interface translations, shared IME configuration, local account data | Implemented; 1.2.5 adds `MimeType` parsing, `accepts_files` and per-file launch plans for `%f/%F/%u/%U` | 47 tests in the latest guest run; 46 in the 1.1.2 guest workspace run |
+| `jiuxiao-ui` software shell scenes, tokens, themes, typography, controls, window chrome, flyouts | Implemented; 1.2.7 adds caret/selection fields, clear-search and breadcrumb rendering in the window header | 79 host tests (1.1.1); 80 `jiuxiao-ui` tests in the latest guest run; taskbar/window-chrome preview examples |
 | `jiuxiao-sdk` public contract | Implemented, runtime services not connected | 6 host tests |
-| `jiuxiao-runtime` discovery and launch environment | Implemented | 3 host tests |
+| `jiuxiao-runtime` discovery and launch environment | Implemented; 1.2.5 launches applications with file arguments issued by the compositor (taskbar drops) | 3 host tests |
 | `jiuxiao` CLI and six project templates | Implemented | 5 host tests; generated projects built and ran end to end |
-| `jiuxiao-compositor` (winit + DRM/KMS backends) | Runs nested in an existing Wayland/X11 session, or directly on a single Linux DRM/KMS output | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); DRM/KMS verified on the Arch VM with `vmwgfx` on both Mesa `llvmpipe` and VMware SVGA3D hardware GL; the 1.1.2 PAM lock screen (`Super+L` and power menu) was exercised on the DRM backend; 1.1.6 adds the taskbar network indicator (wired, Wi-Fi 1-3 bars, offline) read from sysfs/procfs every 2 s, and 1.2.1 adds the Desktop icon layer (icons, rubber-band selection, context menu); 1.2.2 adds shared dark-aware menus, per-frame desktop repaint and desktop keyboard shortcuts. See [DRM/KMS backend](docs/DRM.md), [Lock screen and account](docs/LOCK_SCREEN.md) and [Performance](docs/PERFORMANCE.md). |
+| `jiuxiao-compositor` (winit + DRM/KMS backends) | Runs nested in an existing Wayland/X11 session, or directly on a single Linux DRM/KMS output | Taskbar, launcher blur, Task View, window previews (full surface trees clipped to the window), power menu, context menus, tray flyouts, on-screen keyboard, auto-hide and taskbar drag-to-reorder exercised on the nested backend; input-method switching confirmed with fcitx5/Unikey (candidate-popup support implemented, IBus untested); DRM/KMS verified on the Arch VM with `vmwgfx` on both Mesa `llvmpipe` and VMware SVGA3D hardware GL; the 1.1.2 PAM lock screen (`Super+L` and power menu) was exercised on the DRM backend; 1.1.6 adds the taskbar network indicator (wired, Wi-Fi 1-3 bars, offline) read from sysfs/procfs every 2 s, and 1.2.1 adds the Desktop icon layer (icons, rubber-band selection, context menu); 1.2.2 adds shared dark-aware menus, per-frame desktop repaint and desktop keyboard shortcuts; 1.2.3 unifies menus behind `ContextMenu<A>`; 1.2.5 makes drag-and-drop show the real drop verdict, cursor, Trash zone and taskbar-app targets and fixes a desktop-drop freeze. See [DRM/KMS backend](docs/DRM.md), [Lock screen and account](docs/LOCK_SCREEN.md) and [Performance](docs/PERFORMANCE.md). |
 | Shell taskbar, launcher, Control Center and window chrome | Implemented and covered by software-render tests; the 1.1.7 Control Center renders live host state; 1.2.3 taskbar right-click menus use the shared `ContextMenu` component; integrated with the nested compositor | 79 host tests (1.1.1) and 81 `jiuxiao-ui` tests in the 1.1.5 guest run; live shell verified in the VM |
-| Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; 1.1.9 adds persisted Quick access pins, a sidebar folder menu, menu icons and a drag ghost with allowed/forbidden badge; 1.2.0 routes Quick access tiles through the same menu and suppresses the background menu on blank chrome and toolbars; 1.2.1 adds rubber-band selection in the file area, accepts file drops from the desktop and publishes outgoing drag paths for desktop drops; 1.2.2 shares the compact menu component and uses the updated `view.rs` list/menu layout; 1.2.3 routes its menus through the shared stateful `ContextMenu<A>` with auto width; unit tests cover pins, drop rules, blank-chrome menus and Desktop positioning, no dedicated end-to-end tests yet |
-| Desktop icon layer (`~/Desktop`) | Implemented in the compositor (1.2.1-1.2.2) | Folder, file-type and `.desktop` launcher icons, PNG/JPEG thumbnails, Ctrl multi-select, rubber-band selection, double-click/Enter open, F5 refresh, Ctrl+A select all, inline rename, Cut/Copy/Paste, multi-icon drag repositioning persisted to `~/.config/jiuxiao/desktop-positions`, dark-aware localized shared menu with arrow-key navigation (1.2.3), and drag-and-drop with the File Manager; four desktop unit tests plus synthetic-input checks in the Arch VM (1.2.2 and 1.2.3 guest runs) |
-| Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark with a scaled screen preview), Language, **Tài khoản cục bộ** (local account: display name, avatar and password), **Quản lý ứng dụng** (installed apps with icons, package versions and detail pages), **Lưu trữ** (segmented disk-usage bar from a background scan and a manage-storage button), **Cài đặt chung > Bàn phím** (shared IME settings, macros and live fcitx5 test box), a volume slider, Wi-Fi/Bluetooth device rows with badges and nested preference pages; volume/mute uses `wpctl`, application versions come from `pacman -Qo`, and launching uses `gio launch` when available |
+| Native File Manager | Implemented and launched on a visible Wayland display | Browsing, search, tabs, lists/grid, rename, copy/cut/paste, drag-and-drop, trash and preview implemented; 1.1.9 adds persisted Quick access pins, a sidebar folder menu, menu icons and a drag ghost with allowed/forbidden badge; 1.2.0 routes Quick access tiles through the same menu and suppresses the background menu on blank chrome and toolbars; 1.2.1 adds rubber-band selection in the file area, accepts file drops from the desktop and publishes outgoing drag paths for desktop drops; 1.2.2 shares the compact menu component and uses the updated `view.rs` list/menu layout; 1.2.3 routes its menus through the shared stateful `ContextMenu<A>` with auto width; 1.2.5 adds **Mở bằng…** (launches `jiuxiao-viewer --open-with`), compositor-drawn remote menus and `file://` / `jiuxiao-files://` deep-link arguments; 1.2.6 adds a 6px gap below the list header; 1.2.7 adds full caret/selection editing in the address and search fields (click/Shift/Ctrl+A/C/X/V, clear button, breadcrumb navigation) and hides the gallery entry unless a gallery app is installed; 1.2.8 adds the opt-in **Từ ứng dụng khác** sidebar providers (`X-JiuXiao-Sidebar*` desktop keys) and independent sidebar scrolling; 1.3.0 adds the `--pick open|save` file-dialog mode with name/type filters, multiple/directory selection and replace confirmation; unit tests cover pins, drop rules, blank-chrome menus, caret/Unicode boundaries, gallery visibility, provider discovery, sidebar scrolling and picker filters, no dedicated end-to-end tests yet |
+| Desktop icon layer (`~/Desktop`) | Implemented in the compositor (1.2.1-1.2.6) | Folder, file-type and `.desktop` launcher icons, PNG/JPEG thumbnails, Ctrl multi-select, rubber-band selection, double-click/Enter open, F5 refresh, Ctrl+A select all, inline rename, Cut/Copy/Paste, multi-icon drag repositioning persisted to `~/.config/jiuxiao/desktop-positions`, dark-aware localized shared menu with arrow-key navigation (1.2.3), drag-and-drop with the File Manager, and the 1.2.5 drop verdict/Trash zone/taskbar-app targets; four desktop unit tests plus synthetic-input checks in the Arch VM (1.2.2, 1.2.3 and 1.2.6 guest runs) |
+| File dialog portal (`jiuxiao-file-portal`) | Implemented (1.3.0) | `org.freedesktop.impl.portal.FileChooser` DBus backend launches `jiuxiao-file-manager --pick ...` (open/save, folder, multiple, name, glob filters, replace confirmation); registration files live in `packaging/portal/` and a Qt client in `applications/portal-test/`; the portal/DBus integration was not exercised in the guest yet |
+| Native Settings app (`jiuxiao-settings`) | Implemented | Launches from the compositor launcher; About, Display (light/dark with a scaled screen preview), Language, **Tài khoản cục bộ** (local account: display name, avatar and password), **Quản lý ứng dụng** (installed apps with icons, package versions and detail pages), **Lưu trữ** (segmented disk-usage bar from a background scan and a manage-storage button), **Cài đặt chung > Bàn phím** (shared IME settings, macros and live fcitx5 test box), a volume slider, Wi-Fi/Bluetooth device rows with badges and nested preference pages; volume/mute uses `wpctl`, application versions come from `pacman -Qo`, and launching uses `gio launch` when available; 1.2.5 also accepts `jiuxiao-settings://<page>` deep links |
+| Native viewer (`jiuxiao-viewer`) | Implemented (1.2.5) | Image viewer for PNG/JPEG/GIF/WebP/BMP, audio playback via an installed `ffplay`/`mpv`/`pw-play`, and an **Mở bằng…** (Open with) chooser that lists installed applications taking the file; no dedicated tests yet |
 | Browser, App Store, System Monitor and other first-party apps | Not implemented | Scope notes only in [`applications/`](applications/) |
 | XWayland, window shadows, window animations, multi-output, StatusNotifier tray services | Not implemented | Blur is limited to the launcher and window previews; the tray chevron lists background applications found in `/proc`, not a real tray protocol; see [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
@@ -146,6 +183,23 @@ What has **not** been verified:
   172-test guest run; its new Up/Down/Enter menu navigation, auto-width
   placement and shared shell right-click menus were not separately driven in
   the visible VM.
+- The 1.2.5 drag verdict (label and cursor), Trash drop zone, dropping files
+  on taskbar app buttons and the desktop-drop freeze fix were built and
+  covered by the 179-test workspace run (compositor tests 23), and the viewer
+  opened a sample PNG in the guest. The drag flows and the viewer's
+  **Mở bằng…** chooser, audio playback and keyboard shortcuts (arrows,
+  plus/minus, Space) were not separately driven end to end.
+- The 1.2.7 address/search text editing and 1.2.8 **Từ ứng dụng khác** sidebar
+  providers are covered by File Manager unit tests (21 in the 1.2.8 guest run)
+  and the visible session, but the editing keys, breadcrumb clicks and the
+  provider rows (no opt-in app is installed in the shared VM) were not driven
+  separately end to end.
+- The 1.3.0 picker can be launched directly and is covered by unit tests, but
+  the full xdg-desktop-portal/DBus flow (installing `packaging/portal/`,
+  `xdg-desktop-portal` choosing the JiuXiao backend, and a client asking for a
+  file through `org.freedesktop.impl.portal.FileChooser`) was not exercised in
+  the guest; the included `applications/portal-test/` client was not built or
+  run.
 - The 1.2.1-1.2.2 desktop layer has four compositor unit tests (URI lists,
   unique names, copy/move and position collisions) and synthetic-input checks
   in the Arch VM for the localized New folder menu action, icon repositioning
