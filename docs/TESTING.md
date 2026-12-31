@@ -1,9 +1,9 @@
 # Testing
 
 This page records what was actually run, on which machine, and what remains
-unverified. Results below are from 2026-12-29 and 2026-12-30 on the Windows
+unverified. Results below are from 2026-12-29 through 2026-12-31 on the Windows
 development host and the Arch Linux guest described in
-[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.2.2.
+[`ENVIRONMENT.md`](ENVIRONMENT.md), through JiuXiao OS 1.2.3.
 
 ## Host test results (last recorded run: 1.1.1)
 
@@ -23,9 +23,8 @@ respectively; see the checks below). For 1.2.1 the guest ran the changed
 compositor and File Manager suites (17 and 15 tests, 32 passed) rather than a
 fresh full-workspace run; see the 1.2.1 check below. The complete 1.2.2
 workspace was then built and tested in the guest: **172 passed, 0 failed**
-(see the 1.2.2 check below). The 1.2.3 source update was merged afterwards,
-but it has not been built or tested in the guest because the VM became
-unreachable; see the 1.2.3 note below.
+(see the 1.2.2 check below). The complete 1.2.3 workspace was then built and
+tested in the guest: **172 passed, 0 failed** (see the 1.2.3 check below).
 
 Run the default workspace members with:
 
@@ -461,7 +460,7 @@ starving the compositor during the rebuild. The Rust sources, manifests and
   cross-window drag-and-drop, visual thumbnails and desktop Cut/Copy/Paste
   were not all driven in the visible VM in this run.
 
-### JiuXiao OS 1.2.3 update (merged, guest run pending)
+### JiuXiao OS 1.2.3 check (2026-12-31)
 
 The 1.2.3 archive was extracted and compared against 1.2.2. Only five source
 files differ: `applications/file-manager/src/view.rs`,
@@ -474,12 +473,33 @@ navigation) shared by the desktop, File Manager and shell taskbar right-click
 menus.
 
 The workspace Rust sources, manifests and `Cargo.lock` were hash-compared with
-the 1.2.3 zip and match. The source still declares 172 `#[test]` functions.
-The Arch guest at `192.168.144.50` stopped answering on port 22 during this
-update (the VMware processes were no longer present on the host), so **no
-1.2.3 build, test or visible-session run was performed**. The build logs and
-172-test evidence above remain those of 1.2.2. The 1.2.3 menu refactor is
-therefore unverified on the guest until the VM is started again.
+the 1.2.3 zip and match; the source declares 172 `#[test]` functions. The VM
+had gone offline overnight and was started again with VMware
+(`HarmonyArch.vmx`) before this run. The 1.2.3 tree was overlaid onto the
+`/home/arch/harmony-1.2.1` build directory to reuse its `target/`, with the
+DRM session stopped during the rebuild.
+
+- **Build.** `cargo build --locked --offline -p jiuxiao-compositor -p jiuxiao-file-manager -p jiuxiao-settings -p jiuxiao-cli`
+  finished in 8m 12s with **0 errors and the same two `jiuxiao-ui` dead-code
+  warnings** (`shrink_to_fit`, `label_lines`); `BUILD_RC=0`. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.2.3-vm-build.log`](test-reports/2026-12-31-jiuxiao-1.2.3-vm-build.log).
+- **Workspace tests.** `cargo test --locked --offline --workspace` finished
+  with `TEST_RC=0`: **172 passed, 0 failed**. Breakdown: CLI 5, compositor 17,
+  core 46, File Manager 15, runtime 3, SDK 6, Settings 0, UI 80. Log:
+  [`test-reports/2026-12-31-jiuxiao-1.2.3-vm-tests.log`](test-reports/2026-12-31-jiuxiao-1.2.3-vm-tests.log).
+- **Visible DRM session.** `tty2` was started as `jiuxiao-drm-123.service`
+  (binary built in the overlaid `harmony-1.2.1` tree;
+  `/home/arch/harmony-1.2.3` is a symlink to it). The log reported the SVGA3D
+  hardware GL renderer, `Virtual-1` at 1280 x 800 @ 60 Hz and `JiuXiao
+  compositor is ready` on `wayland-1`. The 1.2.3 binaries were copied into
+  `/home/arch/.local/bin`; a synthetic taskbar click launched File Manager
+  (PID 2851), which stayed running, and the session logged zero DRM page-flip
+  or vblank errors during the check. Runtime log:
+  [`test-reports/2026-12-31-jiuxiao-1.2.3-drm-runtime.log`](test-reports/2026-12-31-jiuxiao-1.2.3-drm-runtime.log).
+- **Not exercised end to end in 1.2.3.** The new Up/Down/Enter menu
+  navigation, auto-width panels and shared taskbar right-click menus were
+  compiled and covered only by the existing 172-test workspace run; they were
+  not separately driven in the visible VM.
 
 Earlier nested checks on the Harmony builds (same shell code) exercised Task
 View, live window previews and closing a window from the preview, launcher
