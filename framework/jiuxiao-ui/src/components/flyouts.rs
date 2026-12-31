@@ -2,6 +2,7 @@
 //! and the on-screen keyboard. All of them are solid panels anchored to the
 //! taskbar, so they need no GPU backdrop.
 
+use crate::{controls::menu as ui_menu, window::{ChromeTheme, RectF}};
 use super::shell::{CcPage, ControlState};
 use jiuxiao_core::i18n::{tr, trf};
 
@@ -239,6 +240,26 @@ fn panel_top(snapshot: &ShellSnapshot, height: f32, h: f32) -> f32 {
 
 fn draw_menu(canvas: &mut Canvas, icons: &mut IconCache, snapshot: &ShellSnapshot, flyout: &Flyout, width: f32, height: f32) {
     let (title, mut items) = menu_items(snapshot, flyout);
+    // Right-click menus use the system default look.
+    if let Flyout::AppMenu { anchor_x, .. } | Flyout::BarMenu { anchor_x } = flyout {
+        let rows: Vec<ui_menu::Row> = items
+            .iter()
+            .map(|e| ui_menu::Row { label: &e.label, icon: e.symbol, shortcut: None, enabled: true, checked: false })
+            .collect();
+        let w = ui_menu::width(&rows, canvas.fonts);
+        let h = ui_menu::height(rows.len());
+        let x = (*anchor_x as f32 - w * 0.5).clamp(8.0, (width - w - 8.0).max(8.0));
+        let panel = RectF::new(x, panel_top(snapshot, height, h), w, h);
+        let hover = items.iter().position(|e| canvas.hover == Some(&e.action));
+        let theme = ChromeTheme::for_mode(canvas.dark);
+        ui_menu::draw(&mut canvas.pixmap, panel, &rows, hover, &theme, canvas.fonts);
+        canvas.hit(panel.x, panel.y, w, h, ShellAction::Consume);
+        for (index, entry) in items.iter().enumerate() {
+            let r = ui_menu::row_rect(panel, index);
+            canvas.hit(r.x, r.y, r.width, r.height, entry.action.clone());
+        }
+        return;
+    }
     let header = 30.0;
     // A long list is cut to what fits beside the taskbar.
     let bar = snapshot.taskbar_height.clamp(40, 96) as f32;
@@ -255,7 +276,6 @@ fn draw_menu(canvas: &mut Canvas, icons: &mut IconCache, snapshot: &ShellSnapsho
         .min(360.0)
         .ceil();
     let x = match flyout {
-        Flyout::AppMenu { anchor_x, .. } | Flyout::BarMenu { anchor_x } => *anchor_x as f32 - menu_w * 0.5,
         _ => width - menu_w - 150.0,
     }
     .clamp(8.0, (width - menu_w - 8.0).max(8.0));

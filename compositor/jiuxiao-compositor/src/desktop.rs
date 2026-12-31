@@ -14,8 +14,7 @@ use std::{
 use jiuxiao_core::i18n::{current as current_language, tr, Language};
 use jiuxiao_ui::{
     controls::{icons::IconCache, menu as ui_menu, paint},
-    window::{ChromeTheme, RectF},
-    symbols::{self, Symbol},
+        symbols::{self, Symbol},
     typography::{FontWeight, Fonts, TextAlign},
 };
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
@@ -37,13 +36,6 @@ enum MenuAction {
     NewFolder,
     NewFile,
     Refresh,
-}
-
-#[derive(Debug, Clone)]
-struct MenuState {
-    panel: RectF,
-    target: Option<PathBuf>,
-    items: Vec<MenuAction>,
 }
 
 struct DragIcon {
@@ -77,8 +69,8 @@ pub struct Desktop {
     selected: BTreeSet<usize>,
     band: Option<Band>,
     drag: Option<DragIcon>,
-    menu: Option<MenuState>,
-    menu_hover: Option<usize>,
+    menu: ui_menu::ContextMenu<MenuAction>,
+    menu_target: Option<PathBuf>,
     rename: Option<RenameState>,
     last_click: Option<(usize, Instant)>,
     clipboard: Vec<PathBuf>,
@@ -118,8 +110,8 @@ impl Desktop {
             selected: BTreeSet::new(),
             band: None,
             drag: None,
-            menu: None,
-            menu_hover: None,
+            menu: Default::default(),
+            menu_target: None,
             rename: None,
             last_click: None,
             clipboard: Vec::new(),
@@ -155,13 +147,11 @@ impl Desktop {
     }
 
     pub fn close_menu(&mut self) -> bool {
-        if self.menu.take().is_some() {
-            self.menu_hover = None;
+        let closed = self.menu.close();
+        if closed {
             self.paint();
-            true
-        } else {
-            false
         }
+        closed
     }
 
     /// Rescan when the folder, the usable area or the interface language
@@ -203,8 +193,8 @@ impl Desktop {
         if self.rename.as_ref().is_some_and(|r| !r.path.exists()) {
             self.rename = None;
         }
-        if self.menu.as_ref().is_some_and(|m| m.target.as_ref().is_some_and(|t| !t.exists())) {
-            self.menu = None;
+        if self.menu_target.as_ref().is_some_and(|t| !t.exists()) {
+            self.menu.close();
         }
         self.layout();
         self.ensure_thumbs();
@@ -349,12 +339,21 @@ impl Desktop {
         dirty
     }
 
-    fn menu_row(&self, x: f32, y: f32) -> Option<usize> {
-        let menu = self.menu.as_ref()?;
-        (0..menu.items.len()).find(|&i| {
-            let r = ui_menu::row_rect(menu.panel, i);
-            x >= r.x && x < r.right() && y >= r.y && y < r.y + r.height
-        })
+    /// Arrow keys and Enter while the menu is open.
+    pub fn menu_key(&mut self, down: Option<bool>) -> bool {
+        if !self.menu.is_open() {
+            return false;
+        }
+        match down {
+            Some(down) => self.menu.step(down),
+            None => {
+                if let ui_menu::Outcome::Chosen(action) = self.menu.activate() {
+                    self.run_menu(action, self.menu_target.clone());
+                }
+            }
+        }
+        self.paint();
+        true
     }
 
     pub fn press(&mut self, x: f32, y: f32, right: bool, ctrl: bool) {
@@ -362,21 +361,14 @@ impl Desktop {
         if self.rename.is_some() {
             self.commit_rename();
         }
-        let row = self.menu_row(x, y);
-        if let Some(menu) = self.menu.take() {
-            self.menu_hover = None;
-            let p = menu.panel;
-            let inside = x >= p.x && x < p.right() && y >= p.y && y < p.y + p.height;
-            if let Some(action) = row.and_then(|i| menu.items.get(i).copied()) {
-                if action != MenuAction::Paste || !self.clipboard.is_empty() {
-                    self.run_menu(action, menu.target.clone());
-                }
-            }
-            // Outside clicks dismiss the menu and still reach the desktop.
-            if inside {
+        match self.menu.press(x, y) {
+            ui_menu::Outcome::Chosen(action) => {
+                self.run_menu(action, self.menu_target.clone());
                 self.paint();
                 return;
             }
+            ui_menu::Outcome::Consumed => return,
+            ui_menu::Outcome::Outside => {}
         }
         let hit = self.item_at(x, y);
         if right {
@@ -441,12 +433,8 @@ impl Desktop {
     }
 
     pub fn motion(&mut self, x: f32, y: f32) -> bool {
-        if self.menu.is_some() {
-            let hover = self.menu_row(x, y);
-            if hover != self.menu_hover {
-                self.menu_hover = hover;
-                self.dirty = true;
-            }
+        if self.menu.is_open() {
+            self.dirty |= self.menu.motion(x, y);
             return self.dirty;
         }
         if self.drag.is_none() && self.band.is_none() {
@@ -573,10 +561,19 @@ impl Desktop {
         } else {
             items.extend([A::NewFolder, A::NewFile, A::Paste, A::Refresh]);
         }
+        let items = items
+            .into_iter()
+            .map(|action| {
+                let (icon, shortcut) = menu_meta(action);
+                let mut item = ui_menu::Item::new(menu_label(action), icon, action);
+                item.shortcut = shortcut;
+                item.enabled = action != A::Paste || !self.clipboard.is_empty();
+                item
+            })
+            .collect();
         let screen = (self.size.0 as f32, self.size.1 as f32);
-        let panel = ui_menu::place(x, y, items.len(), screen);
-        self.menu = Some(MenuState { panel, target, items });
-        self.menu_hover = None;
+        self.menu.open(x, y, items, screen, &self.fonts);
+        self.menu_target = target;
     }
 
     fn run_menu(&mut self, action: MenuAction, target: Option<PathBuf>) {
@@ -731,8 +728,7 @@ impl Desktop {
             cursor,
             select_all: true,
         });
-        self.menu = None;
-        self.menu_hover = None;
+        self.menu.close();
         self.paint();
     }
 
@@ -967,24 +963,7 @@ impl Desktop {
                 }
             }
         }
-        if let Some(menu) = &self.menu {
-            let theme = ChromeTheme::for_mode(self.dark);
-            let rows: Vec<ui_menu::Row> = menu
-                .items
-                .iter()
-                .map(|&action| {
-                    let (icon, shortcut) = menu_meta(action);
-                    ui_menu::Row {
-                        label: menu_label(action),
-                        icon,
-                        shortcut,
-                        enabled: action != MenuAction::Paste || !self.clipboard.is_empty(),
-                        checked: false,
-                    }
-                })
-                .collect();
-            ui_menu::draw(&mut pix, menu.panel, &rows, self.menu_hover, &theme, &self.fonts);
-        }
+        self.menu.draw(&mut pix, self.dark, &self.fonts);
         self.buffer = crate::shell::buffer_from_pixmap(&pix);
     }
 }

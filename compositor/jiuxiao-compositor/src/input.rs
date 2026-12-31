@@ -755,8 +755,12 @@ impl JiuXiaoState {
                             true
                         }
                         xkb::KEY_Escape => state.desktop.close_menu(),
+                        xkb::KEY_Up => state.desktop.menu_key(Some(false)),
+                        xkb::KEY_Down => state.desktop.menu_key(Some(true)),
                         xkb::KEY_Return => {
-                            state.desktop.open_selection();
+                            if !state.desktop.menu_key(None) {
+                                state.desktop.open_selection();
+                            }
                             true
                         }
                         xkb::KEY_F5 => {

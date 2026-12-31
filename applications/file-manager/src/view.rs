@@ -2402,7 +2402,6 @@ fn draw_menu(
     use jiuxiao_ui::controls::menu as ui_menu;
     let _ = menu.kind;
     let screen = (pixmap.width() as f32, pixmap.height() as f32);
-    let panel = ui_menu::place(menu.x, menu.y, menu.items.len(), screen);
     let rows: Vec<ui_menu::Row> = menu
         .items
         .iter()
@@ -2414,6 +2413,7 @@ fn draw_menu(
             checked: item.checked,
         })
         .collect();
+    let panel = ui_menu::place(menu.x, menu.y, &rows, screen, fonts);
     let hover = (0..rows.len()).find(|&i| hover_is(app, &UiAction::MenuItem(i)));
     ui_menu::draw(pixmap, panel, &rows, hover, theme, fonts);
     for index in 0..rows.len() {
