@@ -1,0 +1,12 @@
+[package]
+name = "jiuxiao-file-portal"
+description = "xdg-desktop-portal FileChooser backend for JiuXiao OS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+zbus = "5"
+blocking = "1"
+libc = "0.2"

@@ -131,7 +131,7 @@ fn discover_catalog() -> ApplicationCatalog {
 }
 
 /// Give first-party apps names in the interface language.
-fn display_name(id: &str, name: &str) -> String {
+pub(crate) fn display_name(id: &str, name: &str) -> String {
     match id {
         "org.jiuxiao.files.desktop" => tr("文件管理").into(),
         "org.jiuxiao.settings.desktop" => tr("设置").into(),

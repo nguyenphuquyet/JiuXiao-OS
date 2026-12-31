@@ -77,7 +77,7 @@ impl WindowChrome {
             &mut pixmap,
             super::geometry::RectF::new(0.0, 0.0, layout.width, TAB_BAR_EXTEND),
             radius,
-            theme.tab_bar,
+            if state.dialog_title.is_some() { theme.header } else { theme.tab_bar },
         );
         paint::fill_rounded_rect(
             &mut pixmap,

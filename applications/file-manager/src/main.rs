@@ -8,6 +8,8 @@
 mod app;
 mod dnd;
 mod fs;
+mod picker;
+mod providers;
 mod view;
 
 use jiuxiao_core::i18n::{set_language, tr};
@@ -20,7 +22,7 @@ use std::{
 
 use app::{FileManagerApp, Modifiers, UiHit, WindowCommand};
 use fs::home_dir;
-use jiuxiao_ui::window::{paint_frame_border, ChromeFrame, WindowChrome};
+use jiuxiao_ui::window::{field_index_at, paint_frame_border, ChromeAction, ChromeFrame, WindowChrome};
 use view::ViewCache;
 use wayland_client::{
     delegate_noop,
@@ -68,6 +70,8 @@ struct State {
     /// Serial of the last key or button press; `set_selection` requires it.
     input_serial: u32,
     outgoing: Option<dnd::OutgoingDrag>,
+    /// Serial of the latest drag enter, needed to accept or refuse it.
+    dnd_serial: u32,
     /// Serial of the last left press; `start_drag` requires it.
     press_serial: u32,
     /// Window size to return to after leaving the maximized state.
@@ -81,6 +85,7 @@ struct State {
     maximized: bool,
     running: bool,
     needs_redraw: bool,
+    remote_menu: Option<std::os::unix::net::UnixStream>,
     started: Instant,
     title: String,
     app: FileManagerApp,
@@ -126,6 +131,7 @@ impl State {
             incoming: Vec::new(),
             input_serial: 0,
             outgoing: None,
+            dnd_serial: 0,
             press_serial: 0,
             floating_size: None,
             configured: false,
@@ -137,6 +143,7 @@ impl State {
             maximized: false,
             running: false,
             needs_redraw: false,
+            remote_menu: None,
             started: Instant::now(),
             title,
             app,
@@ -393,6 +400,10 @@ impl State {
             }
             return;
         }
+        if self.app.picker_key(sym) {
+            self.needs_redraw = true;
+            return;
+        }
         if sym == xkb::keysyms::KEY_Escape && self.app.transfer.is_some() {
             self.app.cancel_transfer();
             return;
@@ -401,6 +412,9 @@ impl State {
             if self.app.chrome.tab_menu_open {
                 self.app.chrome.tab_menu_open = false;
             } else if self.app.chrome.focus != jiuxiao_ui::window::ChromeFocus::None {
+                if self.app.chrome.focus == jiuxiao_ui::window::ChromeFocus::Search {
+                    self.app.search_query.clear();
+                }
                 self.app.blur_fields();
             } else {
                 self.app.clear_selection();
@@ -412,19 +426,46 @@ impl State {
             if sym == xkb::keysyms::KEY_Return || sym == xkb::keysyms::KEY_KP_Enter {
                 if self.app.chrome.focus == jiuxiao_ui::window::ChromeFocus::Address {
                     self.app.commit_address();
+                } else if self.app.chrome.focus == jiuxiao_ui::window::ChromeFocus::Name {
+                    self.app.accept_pick(None);
                 } else {
                     self.app.blur_fields();
                 }
                 self.needs_redraw = true;
                 return;
             }
-            if sym == xkb::keysyms::KEY_BackSpace {
-                self.app.handle_backspace();
-                self.needs_redraw = true;
-                return;
-            }
-            if mods.ctrl && sym == xkb::keysyms::KEY_A {
-                self.app.select_all_in_field();
+            let handled = match sym {
+                xkb::keysyms::KEY_BackSpace => {
+                    self.app.delete_in_field(false, mods.ctrl);
+                    true
+                }
+                xkb::keysyms::KEY_Delete => {
+                    self.app.delete_in_field(true, mods.ctrl);
+                    true
+                }
+                xkb::keysyms::KEY_Left | xkb::keysyms::KEY_Right => {
+                    self.app.move_caret(sym == xkb::keysyms::KEY_Right, mods.ctrl, mods.shift);
+                    true
+                }
+                xkb::keysyms::KEY_Home | xkb::keysyms::KEY_End => {
+                    self.app.caret_to_edge(sym == xkb::keysyms::KEY_End, mods.shift);
+                    true
+                }
+                xkb::keysyms::KEY_A if mods.ctrl => {
+                    self.app.select_all_in_field();
+                    true
+                }
+                xkb::keysyms::KEY_C | xkb::keysyms::KEY_X if mods.ctrl => {
+                    self.app.copy_field(sym == xkb::keysyms::KEY_X);
+                    true
+                }
+                xkb::keysyms::KEY_V if mods.ctrl => {
+                    self.app.paste_field();
+                    true
+                }
+                _ => false,
+            };
+            if handled {
                 self.needs_redraw = true;
                 return;
             }
@@ -735,6 +776,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
             } => {
                 state.pointer_pos = (surface_x as f32, surface_y as f32);
                 state.update_hover();
+                if state.app.field_dragging {
+                    if let Some(frame) = state.frame.as_ref() {
+                        let x = surface_x as f32;
+                        if let Some(index) = field_index_at(&state.app.chrome, &frame.layout, state.chrome.fonts(), x) {
+                            state.app.field_drag(index);
+                            state.needs_redraw = true;
+                        }
+                    }
+                }
                 if state.app.band_motion(surface_x as f32, surface_y as f32, &state.ui_hits) {
                     state.needs_redraw = true;
                 }
@@ -752,6 +802,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if button_state == wl_pointer::ButtonState::Released && button == 0x110 {
                     let (x, y) = state.pointer_pos;
                     let mods = state.modifiers();
+                    state.app.field_dragging = false;
                     state.app.release(x, y, &state.ui_hits, mods);
                     // A release reaching us means the compositor refused the drag.
                     state.end_file_drag();
@@ -781,6 +832,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         state.press_serial = serial;
                     }
                     if let Some(frame) = state.frame.as_ref() {
+                        let focus_before = state.app.chrome.focus;
                         let command = state.app.click(
                             x,
                             y,
@@ -790,6 +842,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             &frame.hits,
                             &state.ui_hits,
                         );
+                        let focus = state.app.chrome.focus;
+                        if button == 0x110 && focus == focus_before {
+                            let on_field = matches!(
+                                jiuxiao_ui::window::hit_test(&frame.hits, x, y),
+                                Some(ChromeAction::FocusAddress | ChromeAction::FocusSearch)
+                            );
+                            let index = field_index_at(&state.app.chrome, &frame.layout, state.chrome.fonts(), x);
+                            if let (true, Some(index)) = (on_field, index) {
+                                let now = state.now_ms();
+                                state.app.field_press(index, now, mods.shift);
+                            }
+                        }
                         state.handle_command(command);
                     }
                     state.needs_redraw = true;
@@ -915,7 +979,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     state.repeat = None;
                 }
             }
-            wl_keyboard::Event::Leave { .. } => state.repeat = None,
+            wl_keyboard::Event::Leave { .. } => {
+                state.repeat = None;
+                if state.remote_menu.is_none() {
+                    state.app.close_menu();
+                }
+                state.needs_redraw = true;
+            }
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 state.repeat_rate = rate.max(0) as u64;
                 state.repeat_delay = delay.max(0) as u64;
@@ -1018,6 +1088,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Before the window chrome and its labels are built.
     set_language(load_config().appearance.language);
     let mut state = State::new();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(picker) = picker::Picker::parse(&args) {
+        state.app.start_picker(picker);
+        // A dialog opens smaller than a File Manager window.
+        (state.width, state.height) = (940, 600);
+    } else if let Some(argument) = args.first() {
+        state.app.open_argument(argument);
+    }
     event_queue.roundtrip(&mut state)?;
     state.create_window(&qh).map_err(|error| {
         format!("cannot create the File Manager toplevel: {error}")
@@ -1029,18 +1107,47 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.running = true;
 
     while state.running {
+        if state.app.picker.as_ref().is_some_and(|p| p.result.is_some()) {
+            break;
+        }
         state.refresh_system_theme();
         state.expire_toast();
         state.repeat_key();
         if state.app.poll_transfer() {
             state.needs_redraw = true;
         }
+        state.publish_text(&qh);
         state.publish_clipboard(&qh);
         state.poll_incoming();
+        if let Some(stream) = view::send_context_menu(&mut state.app) {
+            state.remote_menu = Some(stream);
+            state.needs_redraw = true;
+        }
+        if let Some(stream) = state.remote_menu.as_mut() {
+            let mut reply = [0u8; 16];
+            match std::io::Read::read(stream, &mut reply) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                result => {
+                    let length = result.unwrap_or(0);
+                    let choice = std::str::from_utf8(&reply[..length]).ok().and_then(|s| s.trim().parse().ok());
+                    state.remote_menu = None;
+                    state.app.finish_remote_menu(choice);
+                    state.needs_redraw = true;
+                }
+            }
+        }
         if state.needs_redraw && state.configured {
             state.draw(&qh)?;
         }
-        event_queue.flush()?;
+        // A full outgoing buffer is transient backpressure, not a reason to
+        // exit: wayland-client reports it as WouldBlock and expects the caller
+        // to retry. Treating it as fatal made the window vanish whenever the
+        // compositor was busy.
+        match event_queue.flush() {
+            Err(wayland_client::backend::WaylandError::Io(error))
+                if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            result => result?,
+        }
         if event_queue.dispatch_pending(&mut state)? > 0 {
             continue;
         }
@@ -1066,6 +1173,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         if !state.incoming.is_empty() {
             wait = wait.min(50);
         }
+        if state.remote_menu.is_some() {
+            wait = wait.min(16);
+        }
         if let Some((_, next)) = state.repeat {
             wait = wait.min(next.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
         }
@@ -1078,6 +1188,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     state.app.stop_transfer();
+    if let Some(picker) = &state.app.picker {
+        let Some(paths) = picker.result.as_ref().filter(|p| !p.is_empty()) else {
+            std::process::exit(1);
+        };
+        use std::{io::Write, os::unix::ffi::OsStrExt};
+        let mut out = std::io::stdout().lock();
+        write!(out, "{}\0", picker.filter)?;
+        for path in paths {
+            out.write_all(path.as_os_str().as_bytes())?;
+            out.write_all(b"\0")?;
+        }
+    }
     Ok(())
 }
 

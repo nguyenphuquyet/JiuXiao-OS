@@ -446,10 +446,11 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
         }
     };
     let state = s.control;
+    let page = if s.cc_page == CcPage::Sound { "sound" } else { "wlan" };
     let settings_row = |c: &mut Canvas, label: &str| {
         c.text(FontWeight::Medium, label, x + 24.0, y + h - 28.0, 14.0, c.ink, TextAlign::Left);
         c.icon(Symbol::Settings, x + w - 34.0, y + h - 28.0, 18.0, c.ink);
-        c.hit(x + 12.0, y + h - 46.0, w - 24.0, 36.0, ShellAction::OpenSettings);
+        c.hit(x + 12.0, y + h - 46.0, w - 24.0, 36.0, ShellAction::OpenSettingsPage(page));
     };
     if s.cc_page != CcPage::Main {
         c.button(x + w - 46.0, y + 17.0, 30.0, 30.0, false, ShellAction::ControlPage(CcPage::Main));
@@ -504,7 +505,7 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
             c.hit(left, y + 18.0, 40.0, 30.0, ShellAction::ToggleWlan);
             c.text(FontWeight::Medium, tr("其他网络"), x + 24.0, y + 86.0, 14.0, c.muted, TextAlign::Left);
             c.icon(Symbol::ArrowRight, x + w - 34.0, y + 86.0, 14.0, c.muted);
-            c.hit(x + 12.0, y + 68.0, w - 24.0, 36.0, ShellAction::OpenSettings);
+            c.hit(x + 12.0, y + 68.0, w - 24.0, 36.0, ShellAction::OpenSettingsPage("wlan"));
             settings_row(&mut c, tr("WLAN设置"));
         }
     }
@@ -512,7 +513,7 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
     let hovered = s.flyout_hover.as_ref().filter(|a| {
         !matches!(a, ShellAction::CloseOverlay | ShellAction::Consume | ShellAction::OpenSettings
             | ShellAction::SetVolume(_) | ShellAction::SetBrightness(_))
-            || (s.cc_page != CcPage::Main && **a == ShellAction::OpenSettings)
+            || (s.cc_page != CcPage::Main && matches!(a, ShellAction::OpenSettingsPage(_)))
     });
     if let Some(hit) = hovered.and_then(|a| c.hits.iter().rev().find(|h| h.action == *a)) {
         let (hx, hy, hw, hh) = (hit.x as f32, hit.y as f32, hit.width as f32, hit.height as f32);

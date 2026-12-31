@@ -772,6 +772,9 @@ fn cursor_key(icon: ::winit::window::CursorIcon) -> u8 {
         Cursor::NwseResize => 3,
         Cursor::NeswResize => 4,
         Cursor::Grabbing => 5,
+        Cursor::Copy => 6,
+        Cursor::Move => 7,
+        Cursor::NotAllowed => 8,
         _ => 0,
     }
 }

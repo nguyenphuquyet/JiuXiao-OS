@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=File Dialog Test
+Name[vi]=Thử chọn tệp
+Exec=env QT_QPA_PLATFORMTHEME=xdgdesktopportal qml6 /usr/share/jiuxiao/portal-test/Main.qml
+Terminal=false
+Categories=Utility;

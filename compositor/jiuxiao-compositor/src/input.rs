@@ -218,6 +218,26 @@ impl JiuXiaoState {
                     return;
                 }
 
+                if button_state == ButtonState::Released
+                    && std::mem::take(&mut self.desktop.swallow_release)
+                {
+                    return;
+                }
+                if button_state == ButtonState::Pressed {
+                    if self.desktop.menu_contains(pos.x as f32, pos.y as f32) {
+                        self.desktop.swallow_release = true;
+                        if button == BTN_LEFT || button == BTN_RIGHT {
+                            self.desktop.press(pos.x as f32, pos.y as f32, button == BTN_RIGHT, false);
+                            self.shell.invalidate();
+                        }
+                        return;
+                    }
+                    // A press anywhere else dismisses it.
+                    if self.desktop.close_menu() {
+                        self.shell.invalidate();
+                    }
+                }
+
                 if button_state == ButtonState::Pressed
                     && !pointer.is_grabbed()
                     && self.taskbar_drag.is_none()
@@ -342,6 +362,8 @@ impl JiuXiaoState {
                         && self.surface_under(pos).is_none()
                     {
                         let ctrl = self.seat.get_keyboard().is_some_and(|k| k.modifier_state().ctrl);
+                        self.focus_window(None, serial, false);
+                        self.shell.close_overlays();
                         self.sync_desktop();
                         self.desktop.press(pos.x as f32, pos.y as f32, true, ctrl);
                         self.shell.invalidate();
@@ -349,7 +371,14 @@ impl JiuXiaoState {
                 }
 
                 if button_state == ButtonState::Released {
-                    let external = self.surface_under(pos).is_some();
+                    if self.desktop.dragging().is_some() {
+                        let files = self.desktop.dragged_paths();
+                        if self.drop_on_shell(pos, &files) {
+                            self.desktop.cancel_drag();
+                            self.shell.invalidate();
+                        }
+                    }
+                    let external = self.over_window(pos) || self.shell.covers(pos.x, pos.y);
                     if self.desktop.release(external) {
                         self.shell.invalidate();
                     }
@@ -498,6 +527,7 @@ impl JiuXiaoState {
     }
 
     fn pointer_motion_to(&mut self, pos: Point<f64, Logical>, time: u32) {
+        self.pointer_pos = pos;
         if self.lock.is_none() {
             self.sync_desktop();
             if self.desktop.motion(pos.x as f32, pos.y as f32) {
@@ -509,7 +539,7 @@ impl JiuXiaoState {
                 }
             }
         }
-        if self.lock.is_some() {
+        if self.lock.is_some() || self.desktop.menu_contains(pos.x as f32, pos.y as f32) {
             // Move the cursor without giving any client pointer focus.
             if let Some(pointer) = self.seat.get_pointer() {
                 let serial = SERIAL_COUNTER.next_serial();
@@ -522,11 +552,14 @@ impl JiuXiaoState {
         let pointer = self.seat.get_pointer().unwrap();
         let under = if self.task_view_open
             || (self.fullscreen.is_none() && self.shell.covers(pos.x, pos.y))
+            || self.in_trash_zone(pos)
         {
             None
         } else {
             self.surface_under(pos)
         };
+        // Before the motion, so the new client's answer is not thrown away.
+        self.drag_focus_changed(under.as_ref().map(|(surface, _)| surface));
         pointer.motion(
             self,
             under,
@@ -624,6 +657,21 @@ impl JiuXiaoState {
                     state.super_chord_used = true;
                     state.lock_session();
                     return FilterResult::Intercept(());
+                }
+
+                // An open context menu takes its keys, whichever window has focus.
+                if pressed && state.desktop.menu_open() {
+                    let handled = match keysym.raw() {
+                        xkb::KEY_Escape => state.desktop.close_menu(),
+                        xkb::KEY_Up => state.desktop.menu_key(Some(false)),
+                        xkb::KEY_Down => state.desktop.menu_key(Some(true)),
+                        xkb::KEY_Return => state.desktop.menu_key(None),
+                        _ => false,
+                    };
+                    if handled {
+                        state.shell.invalidate();
+                        return FilterResult::Intercept(());
+                    }
                 }
 
                 if state.task_view_open {

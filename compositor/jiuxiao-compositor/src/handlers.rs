@@ -1,5 +1,6 @@
 //! Smithay protocol handlers for JiuXiao OS.
 
+use smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction;
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     delegate_compositor, delegate_data_device, delegate_fractional_scale, delegate_layer_shell,
@@ -43,7 +44,7 @@ use smithay::{
         output::OutputHandler,
         selection::{
             data_device::{
-                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
+                default_action_chooser, set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
                 ServerDndGrabHandler,
             },
             SelectionHandler,
@@ -198,27 +199,52 @@ impl DataDeviceHandler for JiuXiaoState {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device_state
     }
+
+    fn action_choice(&mut self, available: DndAction, preferred: DndAction) -> DndAction {
+        let action = default_action_chooser(available, preferred);
+        self.drag_reply.action = Some(action);
+        action
+    }
 }
 
 impl ClientDndGrabHandler for JiuXiaoState {
-    fn started(&mut self, _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
+    fn started(&mut self, source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
         self.dnd_icon = icon;
+        self.drag_focus = None;
+        self.drag_reply = Default::default();
+        let mimes = source.as_ref().map(|source| {
+            smithay::wayland::selection::data_device::with_source_metadata(source, |meta| {
+                meta.mime_types.clone()
+            })
+            .unwrap_or_default()
+        });
+        let offers = |mime: &str| mimes.as_ref().is_some_and(|m| m.iter().any(|m| m == mime));
+        let files = match &source {
+            Some(source) if offers("text/uri-list") => crate::dnd::read_files(source),
+            _ => Default::default(),
+        };
+        self.client_drag = Some(crate::dnd::ClientDrag {
+            has_source: source.is_some(),
+            own: offers(crate::dnd::OWN_DRAG),
+            files,
+        });
     }
 
     fn dropped(&mut self, target: Option<WlSurface>, _validated: bool, seat: Seat<Self>) {
         self.dnd_icon = None;
-        if target.is_some() {
+        let files = self.drag_files();
+        let pos = self.pointer_pos;
+        // Trash and taskbar buttons work for any app that names local files.
+        let on_shell = target.is_none() && !files.is_empty() && self.drop_on_shell(pos, &files);
+        self.client_drag = None;
+        if target.is_some() || on_shell {
             return;
         }
-        let Some(pointer) = seat.get_pointer() else {
-            return;
-        };
-        let pos = pointer.current_location();
         if self.lock.is_some()
             || self.fullscreen.is_some()
             || self.task_view_open
             || self.shell.covers(pos.x, pos.y)
-            || self.surface_under(pos).is_some()
+            || self.over_window(pos)
         {
             return;
         }
@@ -229,7 +255,7 @@ impl ClientDndGrabHandler for JiuXiaoState {
         if paths.is_empty() {
             return;
         }
-        let dir = self.desktop.dir().to_path_buf();
+        let dir = self.desktop.drop_target(pos.x as f32, pos.y as f32).0;
         let copy = seat.get_keyboard().is_some_and(|keyboard| keyboard.modifier_state().ctrl);
         let (sender, receiver) = std::sync::mpsc::channel();
         self.desktop_drops.push(receiver);
@@ -240,6 +266,10 @@ impl ClientDndGrabHandler for JiuXiaoState {
     }
 }
 impl ServerDndGrabHandler for JiuXiaoState {
+    fn accept(&mut self, mime_type: Option<String>, _seat: Seat<Self>) {
+        self.drag_reply.accepted = Some(mime_type.is_some());
+    }
+
     fn send(&mut self, mime_type: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>) {
         if mime_type != "text/uri-list" {
             return;

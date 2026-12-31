@@ -91,3 +91,18 @@ Files dropped in from another application are always copied. Copy and cut use
 the system clipboard (`x-special/gnome-copied-files` and `text/uri-list`).
 
 None of this has been compiled or run yet.
+
+## "From other apps" sidebar
+
+An application appears here when its desktop entry allows it:
+
+```ini
+X-JiuXiao-Sidebar=true
+X-JiuXiao-SidebarPath=~/Nextcloud
+```
+
+The path is `~/...`, `$HOME/...` or absolute. The row is shown only while the
+folder exists, opens it, and accepts dropped files. `Name[vi]` / `Name[zh_CN]`
+are used when present. To enable an app that does not ship these keys, copy its
+`.desktop` file to `~/.local/share/applications/` and add them. The list is read
+when the File Manager starts.

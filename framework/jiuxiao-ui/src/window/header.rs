@@ -92,6 +92,116 @@ fn render_navigation(
     }
 }
 
+const CLEAR_WIDTH: f32 = 24.0;
+
+fn boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn measure(fonts: &Fonts, text: &str) -> f32 {
+    fonts.measure(FontWeight::Medium, text, FIELD_LABEL_PX)
+}
+
+/// The slice of a long value to draw so that the caret stays inside the field.
+fn visible_range(text: &str, caret: usize, width: f32, fonts: &Fonts) -> (usize, usize) {
+    let mut start = 0;
+    while start < caret && measure(fonts, &text[start..caret]) > width {
+        start += text[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    let mut end = text.len();
+    while end > caret && measure(fonts, &text[start..end]) > width {
+        end = boundary(text, end - 1);
+    }
+    (start, end)
+}
+
+/// Byte offset in the focused field's value that is closest to window `x`.
+pub fn field_index_at(
+    state: &WindowChromeState,
+    layout: &ChromeLayout,
+    fonts: &Fonts,
+    x: f32,
+) -> Option<usize> {
+    let (rect, value, trailing) = match state.focus {
+        ChromeFocus::Address => (layout.address, &state.address, FIELD_REFRESH_WIDTH + 6.0),
+        ChromeFocus::Search if state.search.is_empty() => (layout.search, &state.search, 12.0),
+        ChromeFocus::Search => (layout.search, &state.search, 12.0 + CLEAR_WIDTH),
+        ChromeFocus::None | ChromeFocus::Name => return None,
+    };
+    let width = (rect.width - FIELD_TEXT_INSET - trailing).max(0.0);
+    let (start, _) = visible_range(value, boundary(value, state.caret), width, fonts);
+    let local = x - rect.x - FIELD_TEXT_INSET;
+    let ends = value[start..].char_indices().map(|(i, c)| start + i + c.len_utf8());
+    let mut best = (local.abs(), start);
+    for end in ends {
+        let distance = (measure(fonts, &value[start..end]) - local).abs();
+        if distance < best.0 {
+            best = (distance, end);
+        }
+    }
+    Some(best.1)
+}
+
+/// `/ > home > user`; leading folders give way to `…` when space runs out.
+#[allow(clippy::too_many_arguments)]
+fn draw_breadcrumbs(
+    pixmap: &mut Pixmap,
+    path: &str,
+    rect: RectF,
+    left: f32,
+    width: f32,
+    state: &WindowChromeState,
+    fonts: &Fonts,
+    theme: &ChromeTheme,
+) -> Vec<ChromeHit> {
+    const PAD: f32 = 6.0;
+    const SEPARATOR: f32 = 12.0;
+    let mut parts = vec![("/", 1)];
+    let mut offset = 0;
+    for name in path.split('/') {
+        if !name.is_empty() {
+            parts.push((name, offset + name.len()));
+        }
+        offset += name.len() + 1;
+    }
+    let widths: Vec<f32> = parts.iter().map(|(name, _)| measure(fonts, name) + PAD * 2.0).collect();
+    let mut first = parts.len() - 1;
+    let mut used = widths[first];
+    while first > 0 && used + widths[first - 1] + SEPARATOR <= width - 20.0 {
+        first -= 1;
+        used += widths[first] + SEPARATOR;
+    }
+    let center_y = rect.y + rect.height * 0.5;
+    let mut x = left - PAD;
+    let mut hits = Vec::new();
+    if first > 0 {
+        fonts.draw_centered(pixmap, FontWeight::Medium, "…", x + PAD, center_y, FIELD_LABEL_PX, theme.text_secondary, TextAlign::Left);
+        x += 20.0;
+    }
+    for (index, (name, end)) in parts.iter().enumerate().skip(first) {
+        let room = (left + width - x).max(0.0);
+        let cell = RectF::new(x, rect.y + 5.0, widths[index].min(room), rect.height - 10.0);
+        let action = ChromeAction::Breadcrumb(*end);
+        if state.hover.as_ref() == Some(&action) {
+            paint::fill_rounded_rect(pixmap, cell.x, cell.y, cell.width, cell.height, 6.0, theme.hover);
+        }
+        let name = fonts.fit(FontWeight::Medium, name, FIELD_LABEL_PX, (cell.width - PAD * 2.0).max(0.0));
+        fonts.draw_centered(pixmap, FontWeight::Medium, &name, x + PAD, center_y, FIELD_LABEL_PX, theme.text, TextAlign::Left);
+        hits.push(ChromeHit { rect: cell, action });
+        x += cell.width;
+        if index + 1 < parts.len() {
+            paint::draw_line(pixmap, x + 4.0, center_y - 3.5, x + 7.5, center_y, theme.text_secondary, 1.2);
+            paint::draw_line(pixmap, x + 7.5, center_y, x + 4.0, center_y + 3.5, theme.text_secondary, 1.2);
+            x += SEPARATOR;
+        }
+    }
+    hits
+}
+
 fn render_fields(
     pixmap: &mut Pixmap,
     state: &WindowChromeState,
@@ -189,19 +299,30 @@ fn render_fields(
         } else {
             (state.address.as_str(), theme.text)
         };
-        let fitted = fonts.fit(FontWeight::Medium, text, FIELD_LABEL_PX, max_width);
-        let advance = fonts.draw_centered(
-            pixmap,
-            FontWeight::Medium,
-            &fitted,
-            text_x,
-            center_y,
-            FIELD_LABEL_PX,
-            color,
-            TextAlign::Left,
-        );
+        let value = if focus == ChromeFocus::Search { &state.search } else { &state.address };
+        let clearable = focus == ChromeFocus::Search && !state.search.is_empty();
+        let max_width = if clearable { (max_width - CLEAR_WIDTH).max(0.0) } else { max_width };
+        let mut crumbs = Vec::new();
         if focused {
-            let caret_x = (text_x + advance + 2.0).min(rect.right() - 10.0);
+            let caret = boundary(value, state.caret);
+            let anchor = boundary(value, state.selection_anchor);
+            let (start, end) = visible_range(value, caret, max_width, fonts);
+            let x_of = |index: usize| {
+                text_x + measure(fonts, &value[start..index.clamp(start, end)])
+            };
+            if caret != anchor {
+                let (from, to) = (x_of(caret.min(anchor)), x_of(caret.max(anchor)));
+                if to > from {
+                    let mut highlight = theme.accent;
+                    highlight.set_alpha(0.3);
+                    paint::fill_rounded_rect(pixmap, from, rect.y + 9.0, to - from, rect.height - 18.0, 2.0, highlight);
+                }
+            }
+            // An empty search field keeps its hint until something is typed.
+            let shown = if value.is_empty() { text } else { &value[start..end] };
+            let shown = fonts.fit(FontWeight::Medium, shown, FIELD_LABEL_PX, max_width);
+            fonts.draw_centered(pixmap, FontWeight::Medium, &shown, text_x, center_y, FIELD_LABEL_PX, color, TextAlign::Left);
+            let caret_x = x_of(caret) + 1.0;
             paint::draw_line(
                 pixmap,
                 caret_x,
@@ -211,11 +332,25 @@ fn render_fields(
                 theme.accent,
                 1.5,
             );
+        } else if focus == ChromeFocus::Address && value.starts_with('/') {
+            crumbs = draw_breadcrumbs(pixmap, value, rect, text_x, max_width, state, fonts, theme);
+        } else {
+            let fitted = fonts.fit(FontWeight::Medium, text, FIELD_LABEL_PX, max_width);
+            fonts.draw_centered(pixmap, FontWeight::Medium, &fitted, text_x, center_y, FIELD_LABEL_PX, color, TextAlign::Left);
         }
         hits.push(ChromeHit {
             rect,
             action,
         });
+        hits.append(&mut crumbs);
+        if clearable {
+            let clear = RectF::new(rect.right() - CLEAR_WIDTH - 4.0, rect.y, CLEAR_WIDTH, rect.height);
+            let (cx, cy) = clear.center();
+            let color = if state.hover == Some(ChromeAction::ClearSearch) { theme.text } else { theme.text_secondary };
+            paint::draw_line(pixmap, cx - 4.0, cy - 4.0, cx + 4.0, cy + 4.0, color, 1.4);
+            paint::draw_line(pixmap, cx - 4.0, cy + 4.0, cx + 4.0, cy - 4.0, color, 1.4);
+            hits.push(ChromeHit { rect: clear, action: ChromeAction::ClearSearch });
+        }
         if matches!(focus, ChromeFocus::Address) {
             let refresh = layout.address_refresh;
             let hovered = state.hover == Some(ChromeAction::Refresh);

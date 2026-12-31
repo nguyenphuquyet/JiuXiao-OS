@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Ảnh và Nhạc
+Exec=jiuxiao-viewer %f
+Icon=image-viewer
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;audio/mpeg;audio/flac;audio/x-wav;audio/ogg;audio/mp4;

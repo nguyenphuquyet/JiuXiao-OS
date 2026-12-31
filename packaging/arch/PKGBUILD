@@ -19,9 +19,9 @@ arch=('x86_64')
 url=""
 license=('MIT')
 groups=()
-depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libegl' 'libgles' 'mesa' 'libglvnd' 'pam' 'shadow')
+depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libegl' 'libgles' 'mesa' 'libglvnd' 'pam' 'shadow' 'dbus' 'xdg-desktop-portal')
 makedepends=('rust' 'cargo' 'pkgconf' 'wayland-protocols' 'libx11' 'libxcursor' 'libxi' 'libxrandr')
-optdepends=('accountsservice: share name and avatar with other desktops')
+optdepends=('qt6-declarative: run the file dialog test app' 'xdg-desktop-portal-gtk: other portal dialogs' 'accountsservice: share name and avatar with other desktops')
 provides=()
 conflicts=()
 replaces=()
@@ -36,7 +36,7 @@ validpgpkeys=()
 
 build() {
     cd "$srcdir/jiuxiao-os-$pkgver"
-    cargo build --release --locked -p jiuxiao-compositor -p jiuxiao-cli -p jiuxiao-settings
+    cargo build --release --locked -p jiuxiao-compositor -p jiuxiao-cli -p jiuxiao-settings -p jiuxiao-file-manager -p jiuxiao-file-portal
 }
 
 package() {
@@ -44,6 +44,14 @@ package() {
     install -Dm755 target/release/jiuxiao-compositor "$pkgdir/usr/bin/jiuxiao-compositor"
     install -Dm755 target/release/jiuxiao "$pkgdir/usr/bin/jiuxiao"
     install -Dm755 target/release/jiuxiao-settings "$pkgdir/usr/bin/jiuxiao-settings"
+    install -Dm755 target/release/jiuxiao-file-manager "$pkgdir/usr/bin/jiuxiao-file-manager"
+    install -Dm755 target/release/jiuxiao-file-portal "$pkgdir/usr/bin/jiuxiao-file-portal"
+    install -Dm644 applications/file-manager/org.jiuxiao.files.desktop "$pkgdir/usr/share/applications/org.jiuxiao.files.desktop"
+    install -Dm644 packaging/portal/jiuxiao.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/jiuxiao.portal"
+    install -Dm644 packaging/portal/jiuxiao-portals.conf "$pkgdir/usr/share/xdg-desktop-portal/jiuxiao-portals.conf"
+    install -Dm644 packaging/portal/org.freedesktop.impl.portal.desktop.jiuxiao.service "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.jiuxiao.service"
+    install -Dm644 applications/portal-test/Main.qml "$pkgdir/usr/share/jiuxiao/portal-test/Main.qml"
+    install -Dm644 applications/portal-test/org.jiuxiao.portaltest.desktop "$pkgdir/usr/share/applications/org.jiuxiao.portaltest.desktop"
     install -Dm644 packaging/arch/jiuxiao-lock.pam "$pkgdir/etc/pam.d/jiuxiao-lock"
     install -Dm644 applications/settings/org.jiuxiao.settings.desktop \
       "$pkgdir/usr/share/applications/org.jiuxiao.settings.desktop"

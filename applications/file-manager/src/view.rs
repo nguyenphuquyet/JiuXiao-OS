@@ -33,6 +33,8 @@ const SIDEBAR_ROW_HEIGHT: f32 = 36.0;
 const SIDEBAR_QUICK_STEP: f32 = 40.0;
 const LIST_ROW_HEIGHT: f32 = 38.0;
 const LIST_HEADER_HEIGHT: f32 = 38.0;
+/// Breathing room between the header divider and the first row.
+const LIST_TOP_GAP: f32 = 6.0;
 const LIST_COLUMN_GAP: f32 = 14.0;
 const LIST_MODIFIED_WIDTH: f32 = 156.0;
 const LIST_TYPE_WIDTH: f32 = 82.0;
@@ -193,7 +195,7 @@ pub fn render_content(
         theme.divider,
         1.0,
     );
-    draw_sidebar(&mut frame.pixmap, app, &sidebar, &theme, fonts, &mut hits);
+    draw_scrolling_sidebar(&mut frame.pixmap, app, sidebar, &theme, fonts, &mut hits);
 
     let base_main = frame.layout.content_main;
     let preview_rect = (app.preview_open && content.width >= 640.0).then(|| {
@@ -213,6 +215,13 @@ pub fn render_content(
         ),
         None => base_main,
     };
+
+    // A dialog keeps its bottom rows for the filter, name and buttons.
+    let footer = app.picker.as_ref().map(|p| {
+        let rows = 1 + usize::from(p.save) + usize::from(!p.filters.is_empty() || (!p.save && !p.directory));
+        RectF::new(main.x, main.bottom() - rows as f32 * 56.0, main.width, rows as f32 * 56.0)
+    });
+    let main = RectF::new(main.x, main.y, main.width, (main.height - footer.map_or(0.0, |f| f.height)).max(0.0));
 
     // Breathing room above the listing. It spans the full width so the header
     // line and the scrollbar reach the window edge.
@@ -320,6 +329,10 @@ pub fn render_content(
         );
     }
 
+    if let Some(footer) = footer {
+        draw_picker_footer(&mut frame.pixmap, app, footer, &theme, fonts, &mut hits);
+    }
+
     if let Some((a, b, _)) = &app.band {
         let (x, y) = (a.0.min(b.0).max(main.x), a.1.min(b.1).max(main.y));
         let w = a.0.max(b.0).min(main.right()) - x;
@@ -360,7 +373,6 @@ struct SidebarRow<'a> {
     hovered: bool,
     muted: bool,
     pin: bool,
-    chevron: bool,
     icon_size: f32,
 }
 
@@ -375,7 +387,6 @@ impl<'a> SidebarRow<'a> {
             hovered: false,
             muted: false,
             pin: false,
-            chevron: false,
             icon_size: 20.0,
         }
     }
@@ -399,11 +410,6 @@ impl<'a> SidebarRow<'a> {
         self.pin = pin;
         self
     }
-
-    fn chevron(mut self, chevron: bool) -> Self {
-        self.chevron = chevron;
-        self
-    }
 }
 
 fn sidebar_row(
@@ -424,18 +430,7 @@ fn sidebar_row(
         );
     }
     let center_y = row.rect.y + row.rect.height * 0.5;
-    if row.chevron {
-        symbols::draw(
-            pixmap,
-            Symbol::ArrowRight,
-            row.rect.x + 10.0,
-            center_y,
-            11.0,
-            theme.icon_muted,
-            fonts,
-        );
-    }
-    let icon_x = row.rect.x + if row.chevron { 29.0 } else { 18.0 };
+    let icon_x = row.rect.x + 18.0;
     symbols::draw(
         pixmap,
         row.icon,
@@ -445,7 +440,7 @@ fn sidebar_row(
         row.tint,
         fonts,
     );
-    let label_x = row.rect.x + if row.chevron { 50.0 } else { 38.0 };
+    let label_x = row.rect.x + 38.0;
     let reserve = if row.pin { 30.0 } else { 10.0 };
     let fitted = fonts.fit(
         FontWeight::Medium,
@@ -527,6 +522,154 @@ fn sidebar_heading(
         fonts,
     );
     hits.push(UiHit { rect: toggle, action });
+}
+
+/// File format (and name when saving) above the Cancel and confirm buttons.
+fn draw_picker_footer(
+    pixmap: &mut Pixmap,
+    app: &FileManagerApp,
+    area: RectF,
+    theme: &ChromeTheme,
+    fonts: &Fonts,
+    hits: &mut Vec<UiHit>,
+) {
+    let Some(picker) = &app.picker else {
+        return;
+    };
+    let fill = |pixmap: &mut Pixmap, r: RectF, color| {
+        paint::fill_rounded_rect(pixmap, r.x, r.y, r.width, r.height, 8.0, color)
+    };
+    let text = |pixmap: &mut Pixmap, value: &str, x: f32, y: f32, width: f32, color| {
+        let fitted = fonts.fit(FontWeight::Medium, value, 13.0, width.max(24.0));
+        fonts.draw_centered(pixmap, FontWeight::Medium, &fitted, x, y, 13.0, color, TextAlign::Left);
+    };
+    paint::draw_line(pixmap, area.x, area.y, area.right(), area.y, theme.divider, 1.0);
+    let left = area.x + 20.0;
+    let field = |y: f32| RectF::new(left + 80.0, y + 12.0, (area.width - 120.0).max(60.0), 32.0);
+    let mut y = area.y;
+    if picker.save {
+        let name = field(y);
+        fill(pixmap, name, theme.hover);
+        text(pixmap, tr("文件名"), left, y + 28.0, 76.0, theme.text_secondary);
+        let x = name.x + 10.0;
+        let width = |end: usize| fonts.measure(FontWeight::Medium, &picker.name[..end], 13.0);
+        if let Some((from, to)) = app.name_selection() {
+            let limit = name.right() - 10.0;
+            let (start, end) = ((x + width(from)).min(limit), (x + width(to)).min(limit));
+            let mark = if from == to {
+                RectF::new(start, y + 19.0, 1.0, 18.0)
+            } else {
+                RectF::new(start, y + 18.0, end - start, 20.0)
+            };
+            let tint = Color::from_rgba8(10, 110, 255, if from == to { 255 } else { 70 });
+            paint::fill_rounded_rect(pixmap, mark.x, mark.y, mark.width, mark.height, 1.0, tint);
+        }
+        text(pixmap, &picker.name, x, y + 28.0, name.width - 20.0, theme.text);
+        hits.push(UiHit { rect: name, action: UiAction::PickName });
+        y += 56.0;
+    }
+    let mut format_field = None;
+    if !picker.filters.is_empty() || (!picker.save && !picker.directory) {
+        let select = field(y);
+        fill(pixmap, select, theme.hover);
+        text(pixmap, tr("文件格式"), left, y + 28.0, 76.0, theme.text_secondary);
+        let label = picker.filters.get(picker.filter).map_or_else(|| format!("{}(*.*)", tr("所有文件")), |f| f.label.clone());
+        text(pixmap, &label, select.x + 10.0, y + 28.0, select.width - 40.0, theme.text);
+        symbols::draw(pixmap, Symbol::ChevronDown, select.right() - 16.0, y + 28.0, 12.0, theme.icon_muted, fonts);
+        if picker.filters.len() > 1 {
+            hits.push(UiHit { rect: select, action: UiAction::PickFilterMenu });
+            format_field = Some(select);
+        }
+        y += 56.0;
+    }
+    let ready = !app.pick_candidates().is_empty();
+    let replacing = app.pick_candidates().first() == picker.replace.as_ref() && picker.replace.is_some();
+    let accept_label = if replacing {
+        tr("替换")
+    } else if !picker.accept_label.is_empty() {
+        &picker.accept_label
+    } else if picker.save {
+        tr("保存")
+    } else {
+        tr("打开")
+    };
+    let accept = RectF::new(area.right() - 130.0, y + 10.0, 110.0, 36.0);
+    let cancel = RectF::new(accept.x - 126.0, accept.y, 110.0, 36.0);
+    let blue = if ready { Color::from_rgba8(10, 110, 255, 255) } else { Color::from_rgba8(10, 110, 255, 100) };
+    for (rect, label, back, color, action) in [
+        (cancel, tr("取消"), theme.hover, theme.text, UiAction::PickCancel),
+        (accept, accept_label, blue, Color::WHITE, UiAction::PickAccept),
+    ] {
+        fill(pixmap, rect, back);
+        let width = fonts.measure(FontWeight::Medium, label, 13.0).min(rect.width - 8.0);
+        text(pixmap, label, rect.x + (rect.width - width) * 0.5, rect.y + 18.0, width + 1.0, color);
+        hits.push(UiHit { rect, action });
+    }
+    // Drawn last, upward, so it lies over the list and the buttons.
+    if let Some(select) = format_field.filter(|_| picker.filter_open) {
+        let height = picker.filters.len() as f32 * 32.0;
+        let list = RectF::new(select.x, select.y - height - 4.0, select.width, height);
+        fill(pixmap, list, theme.sidebar);
+        for (index, filter) in picker.filters.iter().enumerate() {
+            let row = RectF::new(list.x, list.y + index as f32 * 32.0, list.width, 32.0);
+            if index == picker.filter {
+                fill(pixmap, row, theme.selected);
+            }
+            text(pixmap, &filter.label, row.x + 10.0, row.y + 16.0, row.width - 20.0, theme.text);
+            hits.push(UiHit { rect: row, action: UiAction::PickFilter(index) });
+        }
+    }
+}
+
+/// Draw the sidebar at its scroll offset, clipped to its own viewport.
+fn draw_scrolling_sidebar(
+    pixmap: &mut Pixmap,
+    app: &mut FileManagerApp,
+    area: RectF,
+    theme: &ChromeTheme,
+    fonts: &Fonts,
+    hits: &mut Vec<UiHit>,
+) {
+    let clean = pixmap.clone();
+    // Lay out on an unbounded height so that no row is dropped.
+    let draw = |scroll: f32, app: &FileManagerApp| {
+        let mut layer = clean.clone();
+        let mut rows = Vec::new();
+        let tall = RectF::new(area.x, area.y - scroll, area.width, area.height + 100_000.0);
+        draw_sidebar(&mut layer, app, &tall, theme, fonts, &mut rows);
+        let content = rows.iter().map(|hit| hit.rect.bottom()).fold(tall.y, f32::max) - tall.y + 12.0;
+        (layer, rows, (content - area.height).max(0.0).ceil())
+    };
+    let mut scroll = app.sidebar_scroll.round();
+    let (mut layer, mut rows, max_scroll) = draw(scroll, app);
+    // A collapsed section or a taller window can leave the offset too large.
+    if scroll > max_scroll {
+        scroll = max_scroll;
+        (layer, rows, _) = draw(scroll, app);
+    }
+    app.sidebar_scroll = scroll;
+    app.sidebar_max_scroll = max_scroll;
+    app.sidebar_area = area;
+
+    copy_region(pixmap, &layer, area);
+    draw_scrollbar(pixmap, area, scroll, max_scroll, theme);
+    hits.extend(rows.into_iter().filter_map(|hit| {
+        let rect = clipped(hit.rect, area);
+        (rect.height > 0.0).then_some(UiHit { rect, action: hit.action })
+    }));
+}
+
+/// Copy the pixels inside `area` from `source`, which has the same size.
+fn copy_region(target: &mut Pixmap, source: &Pixmap, area: RectF) {
+    let (width, height) = (target.width() as usize, target.height() as usize);
+    let left = (area.x.max(0.0).ceil() as usize).min(width);
+    let right = (area.right().max(0.0) as usize).clamp(left, width);
+    let top = (area.y.max(0.0).ceil() as usize).min(height);
+    let bottom = (area.bottom().max(0.0) as usize).clamp(top, height);
+    for row in top..bottom {
+        let span = (row * width + left) * 4..(row * width + right) * 4;
+        target.data_mut()[span.clone()].copy_from_slice(&source.data()[span]);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -663,8 +806,7 @@ fn draw_sidebar(
                     tr("电脑"),
                 )
                 .selected(matches!(location, Location::Computer))
-                .hovered(hover_is(app, &UiAction::Storage(Location::Computer)))
-                .chevron(true),
+                .hovered(hover_is(app, &UiAction::Storage(Location::Computer))),
                 theme,
                 fonts,
             );
@@ -677,7 +819,9 @@ fn draw_sidebar(
     }
 
     let apps_heading_y = storage_bottom + 28.0;
-    if apps_heading_y + 12.0 > sidebar.bottom() {
+    // Only folders that exist: an app that is not set up yet adds no dead row.
+    let providers: Vec<_> = app.providers.iter().filter(|p| p.path.is_dir()).collect();
+    if (!app.has_gallery_app && providers.is_empty()) || apps_heading_y + 12.0 > sidebar.bottom() {
         return;
     }
     sidebar_heading(
@@ -692,32 +836,51 @@ fn draw_sidebar(
         fonts,
         hits,
     );
-    if app.sidebar_apps_open {
-        let gallery = RectF::new(
-            row_x,
-            apps_heading_y + 28.0,
-            row_width,
-            SIDEBAR_ROW_HEIGHT,
+    if !app.sidebar_apps_open {
+        return;
+    }
+    let mut row = RectF::new(row_x, apps_heading_y + 28.0, row_width, SIDEBAR_ROW_HEIGHT);
+    if app.has_gallery_app && row.bottom() <= sidebar.bottom() - 4.0 {
+        sidebar_row(
+            pixmap,
+            SidebarRow::new(
+                row,
+                Symbol::Gallery,
+                item_tint([101, 91, 224], theme),
+                tr("图库"),
+            )
+            .selected(matches!(location, Location::Gallery))
+            .hovered(hover_is(app, &UiAction::Sidebar(Location::Gallery))),
+            theme,
+            fonts,
         );
-        if gallery.bottom() <= sidebar.bottom() - 4.0 {
-            sidebar_row(
-                pixmap,
-                SidebarRow::new(
-                    gallery,
-                    Symbol::Gallery,
-                    item_tint([101, 91, 224], theme),
-                    tr("图库"),
-                )
-                .selected(matches!(location, Location::Gallery))
-                .hovered(hover_is(app, &UiAction::Sidebar(Location::Gallery))),
-                theme,
-                fonts,
-            );
-            hits.push(UiHit {
-                rect: gallery,
-                action: UiAction::Sidebar(Location::Gallery),
-            });
+        hits.push(UiHit {
+            rect: row,
+            action: UiAction::Sidebar(Location::Gallery),
+        });
+        row.y += SIDEBAR_QUICK_STEP;
+    }
+    for provider in providers {
+        if row.bottom() > sidebar.bottom() - 4.0 {
+            break;
         }
+        // `Drive` opens the folder and also accepts dropped files.
+        let action = UiAction::Drive(provider.path.clone());
+        sidebar_row(
+            pixmap,
+            SidebarRow::new(
+                row,
+                Symbol::Folder,
+                item_tint([54, 131, 229], theme),
+                &provider.name,
+            )
+            .selected(matches!(location, Location::Directory(active) if *active == provider.path))
+            .hovered(hover_is(app, &action)),
+            theme,
+            fonts,
+        );
+        hits.push(UiHit { rect: row, action });
+        row.y += SIDEBAR_QUICK_STEP;
     }
 }
 
@@ -1697,13 +1860,14 @@ fn draw_entry_rows(
                 area.width,
                 (area.height - LIST_HEADER_HEIGHT).max(0.0),
             );
-            let total = entries.len() as f32 * LIST_ROW_HEIGHT;
+            let total = LIST_TOP_GAP + entries.len() as f32 * LIST_ROW_HEIGHT;
             let max_scroll = (total - rows_area.height).max(0.0);
             let scroll = scroll.min(max_scroll);
 
-            app.metrics.set((1, LIST_ROW_HEIGHT, rows_area.height));
+            // The gap is excluded so keyboard scrolling keeps the selected row fully visible.
+            app.metrics.set((1, LIST_ROW_HEIGHT, rows_area.height - LIST_TOP_GAP));
             for (index, entry) in entries.iter().enumerate() {
-                let row_y = rows_area.y + index as f32 * LIST_ROW_HEIGHT - scroll;
+                let row_y = rows_area.y + LIST_TOP_GAP + index as f32 * LIST_ROW_HEIGHT - scroll;
                 let row = RectF::new(
                     rows_area.x + LIST_ROW_INSET,
                     row_y + 2.0,
@@ -2361,6 +2525,7 @@ fn menu_icon(action: crate::app::MenuAction) -> Symbol {
         A::ToggleHidden => Symbol::Eye,
         A::EmptyTrash | A::Delete => Symbol::Delete,
         A::Open => Symbol::FolderFill,
+        A::OpenWith => Symbol::Grid,
         A::Rename => Symbol::Rename,
         A::Cut => Symbol::Scissors,
         A::Copy => Symbol::Copy,
@@ -2400,7 +2565,9 @@ fn draw_menu(
     hits: &mut Vec<UiHit>,
 ) {
     use jiuxiao_ui::controls::menu as ui_menu;
-    let _ = menu.kind;
+    if menu.remote {
+        return;
+    }
     let screen = (pixmap.width() as f32, pixmap.height() as f32);
     let rows: Vec<ui_menu::Row> = menu
         .items
@@ -2671,4 +2838,29 @@ fn draw_toast(pixmap: &mut Pixmap, text: &str, theme: &ChromeTheme, fonts: &Font
         theme.text,
         TextAlign::Center,
     );
+}
+
+/// Hand a freshly opened right-click menu to the compositor. Toolbar
+/// drop-downs stay in the window, as does everything on other compositors.
+pub fn send_context_menu(app: &mut FileManagerApp) -> Option<std::os::unix::net::UnixStream> {
+    use crate::app::MenuKind as K;
+    use jiuxiao_ui::controls::menu as ui_menu;
+    let menu = app.menu.as_mut()?;
+    if menu.remote || matches!(menu.kind, K::New | K::Sort | K::View | K::More) {
+        return None;
+    }
+    let rows: Vec<ui_menu::Row> = menu
+        .items
+        .iter()
+        .map(|item| ui_menu::Row {
+            label: &item.label,
+            icon: menu_icon(item.action.clone()),
+            shortcut: item.shortcut,
+            enabled: item.enabled,
+            checked: item.checked,
+        })
+        .collect();
+    let stream = ui_menu::remote::request(&rows)?;
+    menu.remote = true;
+    Some(stream)
 }

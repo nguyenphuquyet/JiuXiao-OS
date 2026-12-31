@@ -26,7 +26,9 @@ const DRAG_DISTANCE: f32 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
+    Remote(usize),
     Open,
+    OpenWith,
     CreateShortcut,
     Cut,
     Copy,
@@ -79,6 +81,11 @@ pub struct Desktop {
     thumbs: HashMap<PathBuf, (Option<SystemTime>, Option<Pixmap>)>,
     active: bool,
     dirty: bool,
+    /// Last rendering, the source of the faded drag image.
+    canvas: Option<Pixmap>,
+    ghost: Option<(usize, MemoryRenderBuffer)>,
+    label: Option<(String, MemoryRenderBuffer, (f64, f64))>,
+    trash_tile: Option<(bool, Language, MemoryRenderBuffer)>,
     dark: bool,
     hover: Option<usize>,
     pending_dnd: bool,
@@ -86,6 +93,12 @@ pub struct Desktop {
     fonts: Fonts,
     icons: IconCache,
     pub buffer: Option<MemoryRenderBuffer>,
+    /// The context menu has its own layer, composited above everything.
+    pub menu_buffer: Option<MemoryRenderBuffer>,
+    /// The matching release of a press taken by the menu must be dropped.
+    pub swallow_release: bool,
+    /// The app waiting for the outcome of the menu it asked for.
+    menu_reply: Option<std::os::unix::net::UnixStream>,
 }
 
 impl Desktop {
@@ -120,6 +133,10 @@ impl Desktop {
             thumbs: HashMap::new(),
             active: false,
             dirty: false,
+            canvas: None,
+            ghost: None,
+            label: None,
+            trash_tile: None,
             dark: false,
             hover: None,
             pending_dnd: false,
@@ -127,6 +144,9 @@ impl Desktop {
             fonts: Fonts::new(),
             icons: IconCache::new(data),
             buffer: None,
+            menu_buffer: None,
+            swallow_release: false,
+            menu_reply: None,
         }
     }
 
@@ -144,6 +164,148 @@ impl Desktop {
 
     pub fn is_renaming(&self) -> bool {
         self.rename.is_some()
+    }
+
+    /// A folder that would receive a drop at this point.
+    fn folder_under(&self, x: f32, y: f32) -> Option<usize> {
+        self.item_at(x, y).filter(|i| !self.selected.contains(i) && self.items[*i].is_dir())
+    }
+
+    /// Where files dropped at this point go, and its display name.
+    pub fn drop_target(&self, x: f32, y: f32) -> (PathBuf, String) {
+        match self.folder_under(x, y) {
+            Some(i) => (self.items[i].clone(), self.items[i].file_name().unwrap_or_default().to_string_lossy().into_owned()),
+            None => (self.dir().to_path_buf(), "Màn hình nền".into()),
+        }
+    }
+
+    /// Whether an icon is being dragged, and if so how many.
+    pub fn dragging(&self) -> Option<usize> {
+        self.drag.as_ref().filter(|d| d.moved).map(|_| self.selected.len().max(1))
+    }
+
+    /// Files under the icon drag in progress.
+    pub fn dragged_paths(&self) -> Vec<PathBuf> {
+        let Some(drag) = self.drag.as_ref().filter(|d| d.moved) else { return Vec::new() };
+        if self.selected.contains(&drag.index) {
+            self.selected_paths().into_iter().collect()
+        } else {
+            self.items.get(drag.index).cloned().into_iter().collect()
+        }
+    }
+
+    /// End an icon drag that something else has consumed.
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+        self.pending_dnd = false;
+        self.hover = None;
+        self.paint();
+    }
+
+    /// The Trash drop zone; `hot` while the pointer is on it.
+    pub fn trash_tile(&mut self, hot: bool) -> Option<&MemoryRenderBuffer> {
+        let language = current_language();
+        if !self.trash_tile.as_ref().is_some_and(|t| t.0 == hot && t.1 == language) {
+            let (w, h) = crate::dnd::TRASH_SIZE;
+            let mut pix = Pixmap::new(w as u32, h as u32)?;
+            let fill = if hot {
+                Color::from_rgba8(200, 50, 55, 240)
+            } else {
+                Color::from_rgba8(30, 32, 40, 215)
+            };
+            paint::fill_rounded_rect(&mut pix, 0.0, 0.0, w as f32, h as f32, 16.0, fill);
+            symbols::draw(&mut pix, Symbol::Delete, 56.0, 38.0, 36.0, Color::WHITE, &self.fonts);
+            let label = desktop_text("回收站", "Thùng rác", "Trash");
+            self.fonts.draw_centered(&mut pix, FontWeight::Medium, label, 56.0, 74.0, 12.5, Color::WHITE, TextAlign::Center);
+            self.trash_tile = crate::shell::buffer_from_pixmap(&pix).map(|b| (hot, language, b));
+        }
+        self.trash_tile.as_ref().map(|t| &t.2)
+    }
+
+    /// The image following the pointer: the faded icon (for our own drags),
+    /// or a plain file tile for another app's files (`foreign` of them).
+    pub fn drag_ghost(&mut self, foreign: usize) -> Option<&MemoryRenderBuffer> {
+        let count = self.dragging();
+        let kind = if count.is_some() { usize::MAX } else { foreign };
+        if !self.ghost.as_ref().is_some_and(|g| g.0 == kind) {
+            let mut pix = Pixmap::new(300, 140)?;
+            if let (Some(count), Some(drag), Some(canvas)) = (count, self.drag.as_ref(), self.canvas.as_ref()) {
+                let (x, y) = self.cell_xy(drag.index);
+                if let Some(rect) = tiny_skia::IntRect::from_xywh(x.max(0.0) as i32, y.max(0.0) as i32, CELL.0 as u32, CELL.1 as u32) {
+                    if let Some(cell) = canvas.clone_rect(rect) {
+                        let faded = PixmapPaint { opacity: 0.6, ..Default::default() };
+                        pix.draw_pixmap(0, 0, cell.as_ref(), &faded, Transform::identity(), None);
+                    }
+                }
+                if count > 1 {
+                    paint::fill_circle(&mut pix, 76.0, 14.0, 11.0, Color::from_rgba8(45, 110, 240, 235));
+                    self.fonts.draw_centered(&mut pix, FontWeight::SemiBold, &count.to_string(), 76.0, 14.0, 12.0, Color::WHITE, TextAlign::Center);
+                }
+            } else if foreign > 0 {
+                paint::fill_rounded_rect(&mut pix, 52.0, 44.0, 48.0, 48.0, 10.0, Color::from_rgba8(248, 249, 252, 235));
+                let symbol = if foreign > 1 { Symbol::Copy } else { Symbol::Document };
+                symbols::draw(&mut pix, symbol, 76.0, 68.0, 28.0, Color::from_rgba8(10, 110, 255, 255), &self.fonts);
+                if foreign > 1 {
+                    paint::fill_circle(&mut pix, 100.0, 46.0, 11.0, Color::from_rgba8(45, 110, 240, 235));
+                    self.fonts.draw_centered(&mut pix, FontWeight::SemiBold, &foreign.to_string(), 100.0, 46.0, 12.0, Color::WHITE, TextAlign::Center);
+                }
+            }
+            self.ghost = crate::shell::buffer_from_pixmap(&pix).map(|b| (kind, b));
+        }
+        self.ghost.as_ref().map(|g| &g.1)
+    }
+
+    /// The pill saying what releasing will do, and its size.
+    pub fn drag_label(&mut self, hint: &str) -> Option<(&MemoryRenderBuffer, (f64, f64))> {
+        if hint.is_empty() {
+            return None;
+        }
+        if !self.label.as_ref().is_some_and(|l| l.0 == hint) {
+            let width = (self.fonts.measure(FontWeight::Medium, hint, 12.0) + 20.0).min(296.0);
+            let mut pix = Pixmap::new(width.ceil() as u32, 26)?;
+            paint::fill_rounded_rect(&mut pix, 0.0, 0.0, width, 26.0, 8.0, Color::from_rgba8(30, 32, 40, 225));
+            self.fonts.draw_centered(&mut pix, FontWeight::Medium, hint, 10.0, 13.0, 12.0, Color::WHITE, TextAlign::Left);
+            let size = (f64::from(pix.width()), f64::from(pix.height()));
+            self.label = crate::shell::buffer_from_pixmap(&pix).map(|b| (hint.to_string(), b, size));
+        }
+        self.label.as_ref().map(|l| (&l.1, l.2))
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_open()
+    }
+
+    /// Show an app's menu at the pointer.
+    pub fn open_remote(&mut self, x: f32, y: f32, entries: Vec<ui_menu::remote::Entry>, reply: std::os::unix::net::UnixStream) {
+        self.menu.close();
+        self.answer("-");
+        let items = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, e)| {
+                let mut item = ui_menu::Item::new(e.label, e.icon, MenuAction::Remote(index));
+                item.enabled = e.enabled;
+                item.checked = e.checked;
+                item.shortcut = (!e.shortcut.is_empty()).then(|| e.shortcut.into());
+                item
+            })
+            .collect();
+        let screen = (self.size.0 as f32, self.size.1 as f32);
+        self.menu.open(x, y, items, screen, &self.fonts);
+        self.menu_target = None;
+        self.menu_reply = Some(reply);
+        self.paint();
+    }
+
+    fn answer(&mut self, text: &str) {
+        if let Some(mut stream) = self.menu_reply.take() {
+            use std::io::Write;
+            let _ = writeln!(stream, "{text}");
+        }
+    }
+
+    pub fn menu_contains(&self, x: f32, y: f32) -> bool {
+        self.menu.contains(x, y)
     }
 
     pub fn close_menu(&mut self) -> bool {
@@ -458,7 +620,11 @@ impl Desktop {
             }
         }
         if drag_changed {
-            self.dirty = true;
+            let target = self.folder_under(x, y);
+            if self.hover != target {
+                self.hover = target;
+                self.dirty = true;
+            }
             return true;
         }
         let band = self.band.as_mut().map(|band| {
@@ -500,7 +666,14 @@ impl Desktop {
         if let Some(drag) = drag {
             changed = true;
             if drag.moved {
-                if !external {
+                let pointer = (drag.pos.0 + drag.offset.0, drag.pos.1 + drag.offset.1);
+                let folder = self.folder_under(pointer.0, pointer.1).map(|i| self.items[i].clone());
+                self.hover = None;
+                if let (false, Some(folder)) = (external, folder) {
+                    let paths: Vec<PathBuf> = self.selected_paths().into_iter().collect();
+                    self.selected.clear();
+                    std::thread::spawn(move || copy_into_dir(&folder, &paths, true));
+                } else if !external {
                     let (cx, cy) = self.cell_xy(drag.index);
                     let delta = (drag.pos.0 - cx, drag.pos.1 - cy);
                     let moving: Vec<(usize, (f32, f32))> = self
@@ -557,7 +730,11 @@ impl Desktop {
         use MenuAction as A;
         let mut items = Vec::new();
         if target.is_some() {
-            items.extend([A::Open, A::Cut, A::Copy, A::Rename, A::Trash, A::CreateShortcut]);
+            items.push(A::Open);
+            if target.as_ref().is_some_and(|p| p.is_file()) {
+                items.push(A::OpenWith);
+            }
+            items.extend([A::Cut, A::Copy, A::Rename, A::Trash, A::CreateShortcut]);
         } else {
             items.extend([A::NewFolder, A::NewFile, A::Paste, A::Refresh]);
         }
@@ -566,7 +743,7 @@ impl Desktop {
             .map(|action| {
                 let (icon, shortcut) = menu_meta(action);
                 let mut item = ui_menu::Item::new(menu_label(action), icon, action);
-                item.shortcut = shortcut;
+                item.shortcut = shortcut.map(Into::into);
                 item.enabled = action != A::Paste || !self.clipboard.is_empty();
                 item
             })
@@ -577,6 +754,10 @@ impl Desktop {
     }
 
     fn run_menu(&mut self, action: MenuAction, target: Option<PathBuf>) {
+        if let MenuAction::Remote(index) = action {
+            self.answer(&index.to_string());
+            return;
+        }
         use MenuAction as A;
         let picked: Vec<PathBuf> = match target {
             Some(target) => {
@@ -593,6 +774,16 @@ impl Desktop {
             None => Vec::new(),
         };
         match action {
+            MenuAction::Remote(_) => {}
+            A::OpenWith => {
+                if let Some(path) = picked.first().cloned() {
+                    if let Ok(mut child) = std::process::Command::new("jiuxiao-viewer").arg("--open-with").arg(&path).spawn() {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                }
+            }
             A::Open => {
                 for path in &picked {
                     self.open_path(path);
@@ -644,6 +835,14 @@ impl Desktop {
 
     fn open_path(&self, path: &Path) {
         let desktop_entry = path.extension().is_some_and(|e| e == "desktop");
+        if path.is_dir() {
+            if let Ok(mut child) = Command::new("jiuxiao-file-manager").arg(path).spawn() {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return;
+            }
+        }
         let mut command = if desktop_entry {
             let mut command = Command::new("gio");
             command.arg("launch");
@@ -845,6 +1044,9 @@ impl Desktop {
     }
 
     fn paint(&mut self) {
+        if !self.menu.is_open() {
+            self.answer("-");
+        }
         let Some(mut pix) = Pixmap::new(self.size.0.max(1) as u32, self.size.1.max(1) as u32) else {
             return;
         };
@@ -853,16 +1055,7 @@ impl Desktop {
         for i in 0..self.items.len() {
             let path = &self.items[i];
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let drag_pos = self
-                .drag
-                .as_ref()
-                .filter(|drag| drag.moved && self.selected.contains(&i))
-                .map(|drag| {
-                    let (ax, ay) = self.cell_xy(drag.index);
-                    let (ix, iy) = self.cell_xy(i);
-                    (ix + drag.pos.0 - ax, iy + drag.pos.1 - ay)
-                });
-            let (x, y) = drag_pos.unwrap_or_else(|| self.cell_xy(i));
+            let (x, y) = self.cell_xy(i);
             if !self.selected.contains(&i) && self.hover == Some(i) {
                 paint::fill_rounded_rect(&mut pix, x + 2.0, y + 2.0, CELL.0 - 4.0, CELL.1 - 4.0, 8.0, Color::from_rgba8(255, 255, 255, 40));
             }
@@ -901,8 +1094,8 @@ impl Desktop {
                 } else {
                     match ext.to_str().unwrap_or("") {
                         "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif" | "bmp" => Symbol::Picture,
-                        "mp4" | "mkv" | "webm" => Symbol::Video,
-                        "mp3" | "flac" | "wav" | "ogg" => Symbol::Music,
+                        "mp4" | "mkv" | "webm" | "mov" | "avi" => Symbol::Video,
+                        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" => Symbol::Music,
                         _ => Symbol::Document,
                     }
                 };
@@ -963,15 +1156,24 @@ impl Desktop {
                 }
             }
         }
-        self.menu.draw(&mut pix, self.dark, &self.fonts);
+        self.menu_buffer = None;
+        if self.menu.is_open() {
+            if let Some(mut top) = Pixmap::new(pix.width(), pix.height()) {
+                self.menu.draw(&mut top, self.dark, &self.fonts);
+                self.menu_buffer = crate::shell::buffer_from_pixmap(&top);
+            }
+        }
         self.buffer = crate::shell::buffer_from_pixmap(&pix);
+        self.canvas = Some(pix);
     }
 }
 
 fn menu_meta(action: MenuAction) -> (Symbol, Option<&'static str>) {
     use MenuAction as A;
     match action {
+        MenuAction::Remote(_) => (Symbol::Document, None),
         A::Open => (Symbol::FolderFill, Some("Enter")),
+        A::OpenWith => (Symbol::Grid, None),
         A::CreateShortcut => (Symbol::Pin, None),
         A::Cut => (Symbol::Scissors, Some("Ctrl+X")),
         A::Copy => (Symbol::Copy, Some("Ctrl+C")),
@@ -986,7 +1188,9 @@ fn menu_meta(action: MenuAction) -> (Symbol, Option<&'static str>) {
 
 fn menu_label(action: MenuAction) -> &'static str {
     match action {
+        MenuAction::Remote(_) => "",
         MenuAction::Open => tr("打开"),
+        MenuAction::OpenWith => tr("打开方式"),
         MenuAction::CreateShortcut => desktop_text("创建快捷方式", "Tạo lối tắt", "Create shortcut"),
         MenuAction::Cut => tr("剪切"),
         MenuAction::Copy => tr("复制"),
@@ -1000,7 +1204,7 @@ fn menu_label(action: MenuAction) -> &'static str {
 }
 
 /// Desktop-only strings that are not part of the shared core table.
-fn desktop_text(zh: &'static str, vi: &'static str, en: &'static str) -> &'static str {
+pub(crate) fn desktop_text(zh: &'static str, vi: &'static str, en: &'static str) -> &'static str {
     match current_language() {
         Language::Vietnamese => vi,
         Language::English => en,

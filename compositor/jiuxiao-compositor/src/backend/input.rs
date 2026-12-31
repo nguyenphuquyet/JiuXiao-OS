@@ -109,26 +109,82 @@ pub fn cursor_pixmap(icon: ::winit::window::CursorIcon) -> (Pixmap, (i32, i32)) 
             paint_diagonal_arrow(&mut pixmap, -45.0);
             (pixmap, (12, 12))
         }
-        // The winit backend paints the host pointer, which stays an arrow while
-        // a taskbar drag is active as well. Unknown/future shapes fall back to
-        // the same arrow instead of leaving the desktop without a pointer.
+        Cursor::Copy => {
+            paint_arrow(&mut pixmap);
+            paint_badge(&mut pixmap, [30, 150, 80], Badge::Plus);
+            (pixmap, (2, 2))
+        }
+        Cursor::Move => {
+            paint_arrow(&mut pixmap);
+            paint_badge(&mut pixmap, [10, 100, 230], Badge::Arrow);
+            (pixmap, (2, 2))
+        }
+        Cursor::NotAllowed => {
+            paint_arrow(&mut pixmap);
+            paint_badge(&mut pixmap, [210, 45, 45], Badge::Slash);
+            (pixmap, (2, 2))
+        }
+        // Unknown/future shapes fall back to the arrow instead of leaving the
+        // desktop without a pointer.
         _ => {
-            paint_polygon(
-                &mut pixmap,
-                &[
-                    (2.0, 2.0),
-                    (2.0, 19.5),
-                    (7.0, 15.0),
-                    (10.8, 21.5),
-                    (13.8, 20.0),
-                    (10.0, 13.8),
-                    (16.5, 13.8),
-                ],
-                SkTransform::identity(),
-            );
+            paint_arrow(&mut pixmap);
             (pixmap, (2, 2))
         }
     }
+}
+
+enum Badge {
+    Plus,
+    Arrow,
+    Slash,
+}
+
+/// A small round mark at the arrow's lower right.
+fn paint_badge(pixmap: &mut Pixmap, [r, g, b]: [u8; 3], badge: Badge) {
+    let mut fill = Paint::default();
+    fill.anti_alias = true;
+    for (radius, color) in [(6.5, Color::WHITE), (5.5, Color::from_rgba8(r, g, b, 255))] {
+        let Some(circle) = PathBuilder::from_circle(17.0, 17.0, radius) else { return };
+        fill.set_color(color);
+        pixmap.fill_path(&circle, &fill, FillRule::Winding, SkTransform::identity(), None);
+    }
+    let lines: &[[(f32, f32); 2]] = match badge {
+        Badge::Plus => &[[(14.0, 17.0), (20.0, 17.0)], [(17.0, 14.0), (17.0, 20.0)]],
+        Badge::Arrow => &[
+            [(13.8, 17.0), (20.0, 17.0)],
+            [(17.6, 14.4), (20.2, 17.0)],
+            [(17.6, 19.6), (20.2, 17.0)],
+        ],
+        Badge::Slash => &[[(14.2, 14.2), (19.8, 19.8)]],
+    };
+    let mut white = Paint::default();
+    white.anti_alias = true;
+    white.set_color(Color::WHITE);
+    let stroke = Stroke { width: 1.8, ..Stroke::default() };
+    for [from, to] in lines {
+        let mut path = PathBuilder::new();
+        path.move_to(from.0, from.1);
+        path.line_to(to.0, to.1);
+        if let Some(path) = path.finish() {
+            pixmap.stroke_path(&path, &white, &stroke, SkTransform::identity(), None);
+        }
+    }
+}
+
+fn paint_arrow(pixmap: &mut Pixmap) {
+    paint_polygon(
+        pixmap,
+        &[
+            (2.0, 2.0),
+            (2.0, 19.5),
+            (7.0, 15.0),
+            (10.8, 21.5),
+            (13.8, 20.0),
+            (10.0, 13.8),
+            (16.5, 13.8),
+        ],
+        SkTransform::identity(),
+    );
 }
 
 fn paint_diagonal_arrow(pixmap: &mut Pixmap, degrees: f32) {
@@ -194,6 +250,9 @@ mod tests {
             Cursor::NwseResize,
             Cursor::NeswResize,
             Cursor::Grabbing,
+            Cursor::Copy,
+            Cursor::Move,
+            Cursor::NotAllowed,
         ] {
             let (pixmap, hotspot) = cursor_pixmap(icon);
             assert_eq!((pixmap.width(), pixmap.height()), (24, 24));

@@ -1,0 +1,15 @@
+[package]
+name = "jiuxiao-viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jiuxiao-ui = { path = "../../framework/jiuxiao-ui" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+tiny-skia.workspace = true
+tempfile.workspace = true
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }

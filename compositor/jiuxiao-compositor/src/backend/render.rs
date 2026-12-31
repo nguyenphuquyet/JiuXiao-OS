@@ -65,6 +65,10 @@ pub fn prepare_frame(state: &mut JiuXiaoState, size: Size<i32, Physical>) {
     state.sync_system_decorations();
     state.shell.ensure_buffers(size.w, size.h);
     state.sync_task_view(size.w, size.h);
+    // The pointer shape follows the drag, including when only Ctrl changes.
+    if let Some(feedback) = state.drag_feedback() {
+        state.cursor_icon = feedback.cursor;
+    }
 }
 
 /// Query `GL_RENDERER` and detect Mesa's software rasterizers. On those
@@ -407,8 +411,24 @@ pub fn build_scene(
         elements = task_view_elements(state, view, buffers, effects, renderer)?;
     }
 
+    // Trash zone, then the drag icon, then the label, each above the last.
+    if let (Some((x, y)), Some(pointer)) = (state.trash_zone(), state.seat.get_pointer()) {
+        let hot = state.in_trash_zone(pointer.current_location());
+        if let Some(buffer) = state.desktop.trash_tile(hot) {
+            elements.insert(0, JiuXiaoRenderElement::Memory(
+                MemoryRenderBufferRenderElement::from_buffer(renderer, (x, y), buffer, None, None, None, Kind::Unspecified)?,
+            ));
+        }
+    }
+
+    // Other apps' file drags get the same tile as ours instead of their image.
+    let foreign = match &state.client_drag {
+        Some(drag) if !drag.own => state.drag_files().len(),
+        _ => 0,
+    };
+
     // Drag icon of any client, faded, above the whole scene.
-    if let (Some(icon), Some(pointer)) = (&state.dnd_icon, state.seat.get_pointer()) {
+    if let (Some(icon), Some(pointer), 0) = (&state.dnd_icon, state.seat.get_pointer(), foreign) {
         let origin = state.space.output_geometry(render_output).map(|g| g.loc.to_f64()).unwrap_or_default();
         let location = (pointer.current_location() - origin).to_physical(layer_scale).to_i32_round();
         let ghost: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
@@ -417,6 +437,31 @@ pub fn build_scene(
                 smithay::backend::renderer::element::Kind::Unspecified,
             );
         elements.splice(0..0, ghost.into_iter().map(JiuXiaoRenderElement::Layer));
+    }
+
+    // Drag feedback for desktop icons and files dragged out of apps.
+    if let (Some(feedback), Some(pointer)) = (state.drag_feedback(), state.seat.get_pointer()) {
+        let pos = pointer.current_location();
+        let at = (pos.x - 48.0, pos.y - 40.0);
+        if let Some(buffer) = state.desktop.drag_ghost(foreign) {
+            elements.insert(0, JiuXiaoRenderElement::Memory(
+                MemoryRenderBufferRenderElement::from_buffer(renderer, at, buffer, None, None, None, Kind::Unspecified)?,
+            ));
+        }
+        if let Some((buffer, label)) = state.desktop.drag_label(&feedback.hint) {
+            let screen = (f64::from(size.w), f64::from(size.h));
+            let at = crate::dnd::label_position((pos.x, pos.y), label, screen);
+            elements.insert(0, JiuXiaoRenderElement::Memory(
+                MemoryRenderBufferRenderElement::from_buffer(renderer, at, buffer, None, None, None, Kind::Unspecified)?,
+            ));
+        }
+    }
+
+    // The context menu is always the topmost layer.
+    if let Some(buffer) = &state.desktop.menu_buffer {
+        elements.insert(0, JiuXiaoRenderElement::Memory(
+            MemoryRenderBufferRenderElement::from_buffer(renderer, (0.0, 0.0), buffer, None, None, None, Kind::Unspecified)?,
+        ));
     }
 
     Ok(elements)

@@ -111,6 +111,8 @@ pub enum ChromeFocus {
     None,
     Address,
     Search,
+    /// A field the application draws itself, such as a dialog's file name.
+    Name,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -130,6 +132,9 @@ pub enum ChromeAction {
     Refresh,
     FocusAddress,
     FocusSearch,
+    /// A folder in the address breadcrumbs: byte length of its path prefix.
+    Breadcrumb(usize),
+    ClearSearch,
     Toolbar(ToolbarAction),
 }
 
@@ -144,6 +149,9 @@ pub struct WindowChromeState {
     pub address_icon: ChromeGlyph,
     pub search: String,
     pub search_placeholder: String,
+    /// Byte offsets into the focused field. They differ while text is selected.
+    pub caret: usize,
+    pub selection_anchor: usize,
     pub focus: ChromeFocus,
     pub hover: Option<ChromeAction>,
     pub pressed: Option<ChromeAction>,
@@ -157,6 +165,8 @@ pub struct WindowChromeState {
     /// fills the work area, so the client-side chrome must paint square
     /// corners instead of rounding the top of the window.
     pub square_corners: bool,
+    /// Set for dialogs: a title and close button replace the tab strip.
+    pub dialog_title: Option<String>,
 }
 
 impl Default for WindowChromeState {
@@ -168,6 +178,8 @@ impl Default for WindowChromeState {
             address: tr("主页").into(),
             address_icon: ChromeGlyph::Home,
             search: String::new(),
+            caret: 0,
+            selection_anchor: 0,
             search_placeholder: trf("在 {0} 中搜索", &[&tr("主页")]),
             focus: ChromeFocus::None,
             hover: None,
@@ -179,6 +191,7 @@ impl Default for WindowChromeState {
             show_toolbar: true,
             tab_menu_open: false,
             square_corners: false,
+            dialog_title: None,
         }
     }
 }

@@ -75,7 +75,7 @@ pub fn draw(pixmap: &mut Pixmap, panel: RectF, rows: &[Row], hover: Option<usize
 pub struct Item<A> {
     pub label: String,
     pub icon: Symbol,
-    pub shortcut: Option<&'static str>,
+    pub shortcut: Option<std::borrow::Cow<'static, str>>,
     pub enabled: bool,
     pub checked: bool,
     pub action: A,
@@ -87,7 +87,7 @@ impl<A> Item<A> {
     }
 
     fn row(&self) -> Row<'_> {
-        Row { label: &self.label, icon: self.icon, shortcut: self.shortcut, enabled: self.enabled, checked: self.checked }
+        Row { label: &self.label, icon: self.icon, shortcut: self.shortcut.as_deref(), enabled: self.enabled, checked: self.checked }
     }
 }
 
@@ -118,6 +118,11 @@ impl<A> Default for ContextMenu<A> {
 impl<A: Clone> ContextMenu<A> {
     pub fn is_open(&self) -> bool {
         !self.items.is_empty()
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        let p = self.panel;
+        self.is_open() && x >= p.x && x < p.right() && y >= p.y && y < p.y + p.height
     }
 
     pub fn open(&mut self, x: f32, y: f32, items: Vec<Item<A>>, screen: (f32, f32), fonts: &Fonts) {
@@ -198,5 +203,72 @@ impl<A: Clone> ContextMenu<A> {
             let rows: Vec<Row> = self.items.iter().map(Item::row).collect();
             draw(pixmap, self.panel, &rows, self.hover, &ChromeTheme::for_mode(dark), fonts);
         }
+    }
+}
+
+/// Protocol that lets an app ask the compositor to show the default menu, so
+/// it is the only one on screen, above every window and the taskbar.
+///
+/// Request: one `icon \t enabled \t checked \t shortcut \t label` line per
+/// entry, then an empty line. Reply: the chosen index, or `-` when dismissed.
+pub mod remote {
+    use super::{Row, Symbol};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixStream,
+        path::PathBuf,
+    };
+
+    const ICONS: &[Symbol] = &[
+        Symbol::Document, Symbol::ArrowUp, Symbol::Copy, Symbol::Delete, Symbol::Eye, Symbol::Folder,
+        Symbol::FolderFill, Symbol::Grid, Symbol::Info, Symbol::List, Symbol::Paste, Symbol::Pin,
+        Symbol::PinFill, Symbol::Plus, Symbol::Preview, Symbol::Refresh, Symbol::Rename,
+        Symbol::Scissors, Symbol::Sort,
+    ];
+
+    pub struct Entry {
+        pub icon: Symbol,
+        pub enabled: bool,
+        pub checked: bool,
+        pub shortcut: String,
+        pub label: String,
+    }
+
+    pub fn socket_path(display: &str) -> Option<PathBuf> {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+        Some(PathBuf::from(dir).join(format!("jiuxiao-menu-{display}.sock")))
+    }
+
+    /// Returns `None` when the compositor has no menu service.
+    pub fn request(rows: &[Row]) -> Option<UnixStream> {
+        let path = socket_path(&std::env::var("WAYLAND_DISPLAY").ok()?)?;
+        let mut stream = UnixStream::connect(path).ok()?;
+        let mut text = String::new();
+        for row in rows {
+            let icon = ICONS.iter().position(|s| *s == row.icon).unwrap_or(0);
+            let label = row.label.replace(['\t', '\n'], " ");
+            text += &format!("{icon}\t{}\t{}\t{}\t{label}\n", u8::from(row.enabled), u8::from(row.checked), row.shortcut.unwrap_or(""));
+        }
+        text.push('\n');
+        stream.write_all(text.as_bytes()).ok()?;
+        stream.set_nonblocking(true).ok()?;
+        Some(stream)
+    }
+
+    pub fn read_request(stream: &UnixStream) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for line in BufReader::new(stream).lines().take(40) {
+            let Ok(line) = line else { return Vec::new() };
+            let parts: Vec<&str> = line.splitn(5, '\t').collect();
+            let [icon, enabled, checked, shortcut, label] = parts[..] else { break };
+            entries.push(Entry {
+                icon: icon.parse().ok().and_then(|i: usize| ICONS.get(i).copied()).unwrap_or(Symbol::Document),
+                enabled: enabled == "1",
+                checked: checked == "1",
+                shortcut: shortcut.into(),
+                label: label.into(),
+            });
+        }
+        entries
     }
 }

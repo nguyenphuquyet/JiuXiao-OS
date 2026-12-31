@@ -114,3 +114,5 @@ mod tests {
         assert!(tokens.focus_ring_width >= 1.0);
     }
 }
+
+pub use header::field_index_at;

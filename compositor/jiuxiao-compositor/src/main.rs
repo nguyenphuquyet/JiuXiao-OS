@@ -8,6 +8,7 @@ mod backend;
 mod background;
 mod decorations;
 mod desktop;
+mod dnd;
 mod effects;
 mod grabs;
 mod handlers;
@@ -96,7 +97,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         backend: None,
     };
 
+    // A real session, not nested inside another desktop.
+    let own_session = std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none();
     backend::init(&mut event_loop, &mut data, choice)?;
+    // D-Bus activated services, such as the file chooser portal, need to know
+    // which display to open their windows on.
+    if own_session {
+        let status = std::process::Command::new("dbus-update-activation-environment")
+            .args(["--systemd", "XDG_CURRENT_DESKTOP=JiuXiao"])
+            .arg(format!("WAYLAND_DISPLAY={}", data.state.socket_name.to_string_lossy()))
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            warn!("could not share the display with D-Bus services");
+        }
+    }
     data.state.start_input_method();
 
     if let Some(position) = args.iter().position(|arg| arg == "--command") {

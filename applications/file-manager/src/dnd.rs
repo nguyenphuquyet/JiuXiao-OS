@@ -39,6 +39,8 @@ fn drag_manifest_path() -> std::path::PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("jiuxiao-file-drag")
 }
+/// Tells the compositor this drag is ours, so it keeps our drag icon.
+const OWN_DRAG: &str = "application/x-jiuxiao-file-drag";
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const PLAIN_TEXT: &str = "text/plain;charset=utf-8";
 /// Marks a clipboard offer as our own, so it is not read back.
@@ -52,6 +54,8 @@ type Mimes = Mutex<Vec<String>>;
 pub struct SourceData {
     paths: Vec<PathBuf>,
     cut: bool,
+    /// Set when the clipboard holds typed text rather than files.
+    text: Option<String>,
 }
 
 /// The drag started by this window, if one is in flight.
@@ -64,6 +68,7 @@ pub struct OutgoingDrag {
 
 enum Purpose {
     Clipboard,
+    Text,
     Drop(PathBuf),
 }
 
@@ -126,9 +131,10 @@ impl State {
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::write(drag_manifest_path(), payload);
-        let source = manager.create_data_source(qh, SourceData { paths, cut: false });
+        let source = manager.create_data_source(qh, SourceData { paths, cut: false, text: None });
         source.offer(URI_LIST.into());
         source.offer(PLAIN_TEXT.into());
+        source.offer(OWN_DRAG.into());
         if source.version() >= 3 {
             use wl_data_device_manager::DndAction;
             source.set_actions(DndAction::Copy | DndAction::Move);
@@ -150,6 +156,29 @@ impl State {
         }
     }
 
+    /// Put text copied from the address or search field on the system clipboard.
+    pub(crate) fn publish_text(&mut self, qh: &QueueHandle<Self>) {
+        if !std::mem::take(&mut self.app.text_clipboard_dirty) {
+            return;
+        }
+        let (Some(manager), Some(device)) = (&self.data_manager, &self.data_device) else {
+            return;
+        };
+        let data = SourceData {
+            paths: Vec::new(),
+            cut: false,
+            text: Some(self.app.text_clipboard.clone()),
+        };
+        let source = manager.create_data_source(qh, data);
+        for mime in [PLAIN_TEXT, OWN_MARKER] {
+            source.offer(mime.into());
+        }
+        device.set_selection(Some(&source), self.input_serial);
+        if let Some(old) = self.selection_source.replace(source) {
+            old.destroy();
+        }
+    }
+
     /// Put the internal file clipboard on the system clipboard.
     pub(crate) fn publish_clipboard(&mut self, qh: &QueueHandle<Self>) {
         if !std::mem::take(&mut self.app.clipboard_dirty) {
@@ -161,6 +190,7 @@ impl State {
         let data = SourceData {
             paths: self.app.clipboard.clone(),
             cut: self.app.clipboard_cut,
+            text: None,
         };
         let source = manager.create_data_source(qh, data);
         for mime in [GNOME_FILES, URI_LIST, PLAIN_TEXT, OWN_MARKER] {
@@ -186,6 +216,9 @@ impl State {
                 let (paths, cut) = parse_uri_list(&String::from_utf8_lossy(&bytes));
                 match item.purpose {
                     Purpose::Clipboard => self.app.set_external_clipboard(paths, cut),
+                    Purpose::Text => {
+                        self.app.text_clipboard = String::from_utf8_lossy(&bytes).into_owned();
+                    }
                     Purpose::Drop(directory) => {
                         if item.offer.version() >= 3 {
                             item.offer.finish();
@@ -261,6 +294,21 @@ impl State {
         }
     }
 
+    /// Tell the compositor whether the folder under the pointer can take our
+    /// files, so the pointer shape agrees with the drag icon.
+    fn answer_own_offer(&self, allowed: bool) {
+        let Some(offer) = &self.offer else { return };
+        offer.accept(self.dnd_serial, allowed.then(|| URI_LIST.to_string()));
+        if offer.version() >= 3 {
+            use wl_data_device_manager::DndAction;
+            if allowed {
+                offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Move);
+            } else {
+                offer.set_actions(DndAction::empty(), DndAction::empty());
+            }
+        }
+    }
+
     fn read_clipboard_offer(&mut self, offer: wl_data_offer::WlDataOffer) {
         if offers(&offer, OWN_MARKER) {
             offer.destroy();
@@ -268,7 +316,7 @@ impl State {
         }
         // Only the newest clipboard matters.
         self.incoming.retain(|item| {
-            let stale = matches!(item.purpose, Purpose::Clipboard);
+            let stale = matches!(item.purpose, Purpose::Clipboard | Purpose::Text);
             if stale {
                 item.offer.destroy();
             }
@@ -281,7 +329,10 @@ impl State {
                 // Something that is not a file replaced the clipboard.
                 self.app.set_external_clipboard(Vec::new(), false);
                 self.needs_redraw = true;
-                offer.destroy();
+                match offers(&offer, PLAIN_TEXT).then(|| receive(&offer, PLAIN_TEXT)).flatten() {
+                    Some(data) => self.incoming.push(Incoming { data, offer, purpose: Purpose::Text }),
+                    None => offer.destroy(),
+                }
             }
         }
     }
@@ -299,6 +350,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
         match event {
             wl_data_device::Event::Enter { serial, surface, x, y, id } => {
                 state.destroy_offer();
+                state.dnd_serial = serial;
                 let own_surface = state.surface.as_ref() == Some(&surface);
                 let own_drag = state.outgoing.is_some();
                 if let Some(drag) = &mut state.outgoing {
@@ -331,6 +383,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
                     state.update_hover();
                     if state.outgoing.as_ref().is_some_and(|d| d.over_self) {
                         let allowed = state.own_drop_allowed();
+                        state.answer_own_offer(allowed);
                         state.paint_drag_icon(qh, allowed);
                     }
                 }
@@ -412,6 +465,7 @@ impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
             wl_data_source::Event::Send { mime_type, fd } => {
                 let uris = || data.paths.iter().map(|path| file_uri(path)).collect::<Vec<_>>();
                 let payload = match mime_type.as_str() {
+                    _ if data.text.is_some() => data.text.clone().unwrap_or_default(),
                     URI_LIST => uris().iter().map(|uri| format!("{uri}\r\n")).collect::<String>(),
                     GNOME_FILES => format!(
                         "{}\n{}",

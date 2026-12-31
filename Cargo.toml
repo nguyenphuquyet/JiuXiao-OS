@@ -8,7 +8,9 @@ members = [
     "tools/jiuxiao-cli",
     "compositor/jiuxiao-compositor",
     "applications/file-manager",
+    "applications/file-portal",
     "applications/settings",
+    "applications/viewer",
 ]
 default-members = [
     "crates/jiuxiao-core",

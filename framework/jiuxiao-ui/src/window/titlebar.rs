@@ -29,6 +29,15 @@ pub(crate) fn render(
         action: ChromeAction::BeginWindowDrag,
     }];
 
+    if let Some(title) = &state.dialog_title {
+        let y = layout.close.y + layout.close.height * 0.5;
+        let fitted = fonts.fit(FontWeight::SemiBold, title, 14.0, layout.close.x - 30.0);
+        fonts.draw_centered(pixmap, FontWeight::SemiBold, &fitted, 22.0, y, 14.0, theme.text, TextAlign::Left);
+        let close = (layout.close, ChromeGlyph::Close, ChromeAction::CloseWindow);
+        draw_control(pixmap, close.0, close.1, close.2, state, theme, y, fonts, &mut hits);
+        return hits;
+    }
+
     for placement in &layout.tabs {
         let index = placement.index;
         let tab = &state.tabs[index];

@@ -58,6 +58,8 @@ pub enum ShellAction {
     LockScreen,
     OpenTaskManager,
     OpenSettings,
+    /// Settings opened directly on one page (deep link).
+    OpenSettingsPage(&'static str),
     OpenProfile,
     /// Click on a taskbar window-preview card; the payload is the card index.
     PreviewCard(usize),

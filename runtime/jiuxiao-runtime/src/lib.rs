@@ -133,6 +133,30 @@ impl ApplicationRuntime {
         self.command_for(entry, &plan)
     }
 
+    /// Open `files` with an application, following its Exec field codes.
+    /// Paths that are not valid UTF-8 are rejected.
+    pub fn launch_with_files(&self, id: &str, files: &[PathBuf]) -> Result<Vec<Child>, RuntimeError> {
+        let entry = self
+            .catalog
+            .get(id)
+            .ok_or_else(|| RuntimeError::ApplicationNotFound(id.into()))?;
+        let files: Vec<String> = files.iter().filter_map(|f| f.to_str().map(str::to_string)).collect();
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let plans = entry
+            .launch_plans_for(&files)
+            .map_err(|source| RuntimeError::InvalidEntry { id: id.into(), source })?;
+        plans
+            .iter()
+            .map(|plan| {
+                let mut command = self.command_for(entry, plan)?;
+                let program = command.get_program().to_string_lossy().into_owned();
+                command.spawn().map_err(|source| RuntimeError::Spawn { program, source })
+            })
+            .collect()
+    }
+
     fn command_for(&self, entry: &DesktopEntry, plan: &LaunchPlan) -> Result<Command, RuntimeError> {
         let mut command = if plan.terminal {
             let terminal = self

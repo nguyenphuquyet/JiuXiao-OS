@@ -50,6 +50,7 @@ pub struct DesktopEntry {
     pub hidden: bool,
     pub only_show_in: Vec<String>,
     pub not_show_in: Vec<String>,
+    pub mime_types: Vec<String>,
 }
 
 impl DesktopEntry {
@@ -130,6 +131,7 @@ impl DesktopEntry {
             hidden: flag("Hidden"),
             only_show_in: list("OnlyShowIn"),
             not_show_in: list("NotShowIn"),
+            mime_types: fields.get("MimeType").map(|v| v.split(';').filter(|m| !m.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         })
     }
 
@@ -190,6 +192,59 @@ impl DesktopEntry {
         })
     }
 
+    /// True when the entry takes files: it has a `%f %F %u %U` field code and
+    /// does not only register URL schemes.
+    pub fn accepts_files(&self) -> bool {
+        let takes_argument = split_exec(&self.exec)
+            .is_ok_and(|tokens| tokens.iter().any(|t| has_file_code(t)));
+        let only_schemes = !self.mime_types.is_empty()
+            && self.mime_types.iter().all(|m| m.starts_with("x-scheme-handler/"));
+        takes_argument && !only_schemes
+    }
+
+    /// Launch plans that open `files`: one process for `%F`/`%U`, one per file
+    /// for `%f`/`%u`.
+    pub fn launch_plans_for(&self, files: &[String]) -> Result<Vec<LaunchPlan>, DesktopEntryError> {
+        let tokens = split_exec(&self.exec)?;
+        let single = tokens.iter().any(|t| matches!(t.as_str(), "%f" | "%u"));
+        let groups: Vec<&[String]> = if single {
+            files.chunks(1).collect()
+        } else {
+            vec![files]
+        };
+        groups
+            .into_iter()
+            .map(|group| {
+                let mut expanded = Vec::new();
+                for token in &tokens {
+                    if matches!(token.as_str(), "%f" | "%F" | "%u" | "%U") {
+                        expanded.extend_from_slice(group);
+                    } else if has_file_code(token) {
+                        // Embedded, as in `--file=%f`.
+                        for file in group {
+                            let mut one = token.clone();
+                            for code in ["%f", "%F", "%u", "%U"] {
+                                one = one.replace(code, &file.replace('%', "%%"));
+                            }
+                            expand_token(&one, self, &mut expanded)?;
+                        }
+                    } else {
+                        expand_token(token, self, &mut expanded)?;
+                    }
+                }
+                let mut expanded = expanded.into_iter();
+                match expanded.next() {
+                    Some(program) if !program.is_empty() => Ok(LaunchPlan {
+                        program,
+                        args: expanded.collect(),
+                        terminal: self.terminal,
+                    }),
+                    _ => Err(DesktopEntryError::EmptyProgram),
+                }
+            })
+            .collect()
+    }
+
     /// True when this desktop entry represents a Wayland `app_id`.
     pub fn matches_app_id(&self, app_id: &str) -> bool {
         let app_id = app_id.trim();
@@ -222,6 +277,16 @@ impl DesktopEntry {
         }
         text.to_lowercase()
     }
+}
+
+fn has_file_code(token: &str) -> bool {
+    let mut chars = token.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '%' && matches!(chars.next(), Some('f' | 'F' | 'u' | 'U')) {
+            return true;
+        }
+    }
+    false
 }
 
 fn unescape_value(value: &str) -> String {
@@ -846,5 +911,28 @@ mod tests {
             found.file_stem().and_then(OsStr::to_str),
             Some("tool")
         );
+    }
+
+    #[test]
+    fn dropped_files_follow_field_codes() {
+        let parse = |exec: &str, mime: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName=A\nExec={exec}\nMimeType={mime}\n");
+            DesktopEntry::parse("a.desktop", "/a.desktop", &text).unwrap()
+        };
+        let files = ["/x y".to_string(), "/z".to_string()];
+        assert!(!parse("app", "").accepts_files());
+        assert!(!parse("app %u", "x-scheme-handler/a;").accepts_files());
+        assert!(parse("app %F", "image/png;").accepts_files());
+
+        let together = parse("app --new %F", "").launch_plans_for(&files).unwrap();
+        assert_eq!(together.len(), 1);
+        assert_eq!(together[0].args, ["--new", "/x y", "/z"]);
+
+        let each = parse("app %f", "").launch_plans_for(&files).unwrap();
+        assert_eq!(each.len(), 2);
+        assert_eq!(each[1].args, ["/z"]);
+
+        let embedded = parse("app --file=%f", "").launch_plans_for(&files[..1]).unwrap();
+        assert_eq!(embedded[0].args, ["--file=/x y"]);
     }
 }

@@ -4,7 +4,10 @@
 //! operation. Actions with no backend (the reference's Share button) stay
 //! disabled rather than being drawn as decorative controls.
 
-use jiuxiao_core::i18n::{tr, trf};
+use jiuxiao_core::{
+    apps::ApplicationCatalog,
+    i18n::{tr, trf},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
@@ -18,6 +21,9 @@ use jiuxiao_ui::window::{
     WindowChromeState,
 };
 
+use crate::providers::{self, Provider};
+use crate::picker::Picker;
+use xkbcommon::xkb;
 use crate::fs::{
     load_pins, save_pins,
     address_label, create_folder, create_text_file, display_label, empty_trash, gallery_entries,
@@ -103,6 +109,11 @@ pub enum UiAction {
     ToggleStorage,
     ToggleQuickAccess,
     ToggleOtherApps,
+    PickAccept,
+    PickCancel,
+    PickName,
+    PickFilterMenu,
+    PickFilter(usize),
     PreviewClose,
     OpenExternal,
 }
@@ -147,6 +158,7 @@ pub enum MenuAction {
     ToggleHidden,
     EmptyTrash,
     Open,
+    OpenWith,
     Rename,
     Cut,
     Copy,
@@ -175,6 +187,8 @@ pub struct Menu {
     pub x: f32,
     pub y: f32,
     pub items: Vec<MenuItem>,
+    /// Shown by the compositor instead of inside this window.
+    pub remote: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -243,12 +257,29 @@ pub struct FileManagerApp {
     pub sidebar_storage_open: bool,
     pub sidebar_quick_open: bool,
     pub sidebar_apps_open: bool,
+    /// A gallery application is installed, so its sidebar entry has a purpose.
+    pub has_gallery_app: bool,
+    /// Apps that allow their folder in "From other apps".
+    pub providers: Vec<Provider>,
     pub address_edit: String,
-    pub address_select_all: bool,
+    /// Caret and selection start, as byte offsets into the focused field.
+    pub field_caret: usize,
+    pub field_anchor: usize,
+    pub field_dragging: bool,
+    last_field_click: Option<u64>,
+    pub text_clipboard: String,
+    pub text_clipboard_dirty: bool,
     pub search_query: String,
-    pub search_select_all: bool,
     pub dark: bool,
     pub max_scroll: f32,
+    /// The sidebar scrolls on its own, whatever tab is open.
+    pub sidebar_scroll: f32,
+    pub sidebar_max_scroll: f32,
+    pub sidebar_area: RectF,
+    /// Set when another application asked for a file or folder.
+    pub picker: Option<Picker>,
+    /// Last pointer position, to route the wheel.
+    pointer: (f32, f32),
     last_entry_click: Option<(u64, PathBuf)>,
     anchor: Option<PathBuf>,
     search_cache: RefCell<Option<(String, Vec<Entry>)>>,
@@ -257,10 +288,63 @@ pub struct FileManagerApp {
     last_title_click: Option<u64>,
 }
 
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%').then(|| text.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+        out.push(hex.unwrap_or(bytes[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn floor_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+/// One character, or with `word` one path segment or word, from `from`.
+fn step(text: &str, from: usize, forward: bool, word: bool) -> usize {
+    let mut chars: Box<dyn Iterator<Item = char> + '_> = if forward {
+        Box::new(text[from..].chars())
+    } else {
+        Box::new(text[..from].chars().rev())
+    };
+    let mut length = 0;
+    if word {
+        let mut inside = false;
+        for c in chars {
+            if c.is_alphanumeric() {
+                inside = true;
+            } else if inside {
+                break;
+            }
+            length += c.len_utf8();
+        }
+    } else {
+        length = chars.next().map_or(0, char::len_utf8);
+    }
+    if forward { from + length } else { from - length }
+}
+
+/// A photo library, as opposed to a plain image viewer or editor.
+fn gallery_installed(catalog: &ApplicationCatalog) -> bool {
+    catalog.entries().iter().any(|app| {
+        app.id.to_lowercase().contains("gallery")
+            || app.categories.iter().any(|category| category == "Photography")
+    })
+}
+
 impl FileManagerApp {
     pub fn new(dark: bool) -> Self {
         let home = home_dir();
         let recent = load_recent();
+        let catalog = ApplicationCatalog::discover();
+        let providers = providers::discover(&catalog, &home, jiuxiao_core::i18n::current());
         let mut app = Self {
             transfer: None,
             drag: None,
@@ -289,12 +373,23 @@ impl FileManagerApp {
             sidebar_storage_open: true,
             sidebar_quick_open: true,
             sidebar_apps_open: true,
+            has_gallery_app: gallery_installed(&catalog),
+            providers,
             address_edit: String::new(),
-            address_select_all: false,
+            field_caret: 0,
+            field_anchor: 0,
+            field_dragging: false,
+            last_field_click: None,
+            text_clipboard: String::new(),
+            text_clipboard_dirty: false,
             search_query: String::new(),
-            search_select_all: false,
             dark,
             max_scroll: 0.0,
+            sidebar_scroll: 0.0,
+            sidebar_max_scroll: 0.0,
+            sidebar_area: RectF::new(0.0, 0.0, 0.0, 0.0),
+            picker: None,
+            pointer: (-1.0, -1.0),
             last_entry_click: None,
             anchor: None,
             search_cache: RefCell::new(None),
@@ -414,6 +509,9 @@ impl FileManagerApp {
         if !self.show_hidden {
             entries.retain(|entry| !entry.name.starts_with('.'));
         }
+        if let Some(picker) = &self.picker {
+            entries.retain(|entry| entry.is_dir || picker.shows_file(&entry.name));
+        }
         if query.is_empty()
             && matches!(tab.location, Location::Home | Location::Smart)
             && self.recent_filter != FileCategory::All
@@ -524,6 +622,12 @@ impl FileManagerApp {
         self.chrome.address = address;
         self.chrome.address_icon = Self::location_icon(&tab.location);
         self.chrome.search = self.search_query.clone();
+        let (caret, anchor) = (self.field_caret, self.field_anchor);
+        let (caret, anchor) = self
+            .field_text()
+            .map_or((0, 0), |text| (floor_boundary(text, caret), floor_boundary(text, anchor)));
+        self.chrome.caret = caret;
+        self.chrome.selection_anchor = anchor;
         self.chrome.search_placeholder = placeholder;
         self.chrome.can_go_back = tab.history_index > 0;
         self.chrome.can_go_forward = tab.history_index + 1 < tab.history.len();
@@ -575,7 +679,6 @@ impl FileManagerApp {
         tab.scroll = 0.0;
         tab.load_error = None;
         self.search_query.clear();
-        self.search_select_all = false;
         self.chrome.focus = ChromeFocus::None;
         self.address_edit.clear();
         self.recent_filter = FileCategory::All;
@@ -639,6 +742,10 @@ impl FileManagerApp {
     }
 
     pub fn new_tab(&mut self) {
+        // A dialog has no tab strip.
+        if self.picker.is_some() {
+            return;
+        }
         self.tabs.push(Tab::new(Location::Home));
         self.active = self.tabs.len() - 1;
         self.search_query.clear();
@@ -694,6 +801,13 @@ impl FileManagerApp {
     fn open_entry(&mut self, entry: Entry) {
         if entry.is_dir {
             self.navigate(Location::Directory(entry.path));
+            return;
+        }
+        if let Some(picker) = &mut self.picker {
+            if picker.save {
+                picker.name = entry.name.clone();
+            }
+            self.accept_pick(Some(entry.path));
             return;
         }
         record_recent(&mut self.recent, &entry.path);
@@ -758,7 +872,7 @@ impl FileManagerApp {
         })
         .collect();
         self.pin_target = Some(path);
-        self.menu = Some(Menu { kind: MenuKind::Pinned, x, y, items });
+        self.menu = Some(Menu { kind: MenuKind::Pinned, x, y, items, remote: false });
     }
 
     fn set_pins(&mut self) {
@@ -940,6 +1054,13 @@ impl FileManagerApp {
                     enabled: selected.len() == 1,
                 },
                 MenuItem {
+                    label: tr("打开方式").into(),
+                    shortcut: None,
+                    action: MenuAction::OpenWith,
+                    checked: false,
+                    enabled: true,
+                },
+                MenuItem {
                     label: tr("预览").into(),
                     shortcut: None,
                     action: MenuAction::Preview,
@@ -1030,6 +1151,7 @@ impl FileManagerApp {
             });
         }
         self.menu = Some(Menu {
+            remote: false,
             kind,
             x,
             y,
@@ -1092,6 +1214,16 @@ impl FileManagerApp {
                 self.refresh_chrome();
             }
             MenuAction::EmptyTrash => self.open_empty_trash_prompt(),
+            MenuAction::OpenWith => {
+                let selected = self.active_tab().selected.iter().next().cloned();
+                if let Some(path) = selected.filter(|p| p.is_file()) {
+                    if let Ok(mut child) = std::process::Command::new("jiuxiao-viewer").arg("--open-with").arg(&path).spawn() {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                }
+            }
             MenuAction::Open => {
                 if let Some(entry) = self.single_selected_entry() {
                     self.open_entry(entry);
@@ -1222,6 +1354,30 @@ impl FileManagerApp {
             select_all: false,
         });
         self.menu = None;
+    }
+
+    /// Outcome of a compositor-drawn menu; `None` means dismissed.
+    pub fn finish_remote_menu(&mut self, choice: Option<usize>) {
+        let Some(menu) = self.menu.take_if(|menu| menu.remote) else {
+            return;
+        };
+        if let Some(item) = choice.and_then(|i| menu.items.get(i)).filter(|item| item.enabled) {
+            self.apply_menu_action(item.action.clone());
+        }
+    }
+
+    /// Command-line / deep-link target: a path, `file://` URI or `jiuxiao-files:///path`.
+    pub fn open_argument(&mut self, argument: &str) {
+        let raw = argument.strip_prefix("file://").or_else(|| argument.strip_prefix("jiuxiao-files://"));
+        let path = match raw {
+            Some(encoded) => std::path::PathBuf::from(percent_decode(encoded)),
+            None => std::path::PathBuf::from(argument),
+        };
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let folder = if path.is_dir() { Some(path.as_path()) } else { path.parent().filter(|p| p.is_dir()) };
+        if let Some(folder) = folder {
+            self.open_location(Location::Directory(folder.to_path_buf()));
+        }
     }
 
     pub fn close_menu(&mut self) {
@@ -1613,22 +1769,17 @@ impl FileManagerApp {
             display_label(&tab.location, &self.home)
         };
         self.chrome.focus = ChromeFocus::Address;
-        self.address_select_all = true;
-        self.search_select_all = false;
-        self.refresh_chrome();
+        self.select_all_in_field();
     }
 
     pub fn focus_search(&mut self) {
         self.chrome.focus = ChromeFocus::Search;
-        self.address_select_all = false;
-        self.search_select_all = true;
-        self.refresh_chrome();
+        self.select_all_in_field();
     }
 
     pub fn blur_fields(&mut self) {
         self.chrome.focus = ChromeFocus::None;
-        self.address_select_all = false;
-        self.search_select_all = false;
+        self.field_dragging = false;
         self.refresh_chrome();
     }
 
@@ -1664,72 +1815,159 @@ impl FileManagerApp {
         }
     }
 
+    fn field_text(&self) -> Option<&String> {
+        match self.chrome.focus {
+            ChromeFocus::Address => Some(&self.address_edit),
+            ChromeFocus::Search => Some(&self.search_query),
+            ChromeFocus::Name => self.picker.as_ref().map(|p| &p.name),
+            ChromeFocus::None => None,
+        }
+    }
+
+    /// Focus the file name with the part before the extension selected, so
+    /// typing renames the file and keeps its type.
+    pub fn focus_name(&mut self) {
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        let name = &picker.name;
+        let stem = name.rfind('.').filter(|dot| *dot > 0).unwrap_or(name.len());
+        self.chrome.focus = ChromeFocus::Name;
+        self.field_anchor = 0;
+        self.field_caret = stem;
+    }
+
+    /// Selected bytes of the file name, while it has focus.
+    pub fn name_selection(&self) -> Option<(usize, usize)> {
+        (self.chrome.focus == ChromeFocus::Name).then(|| self.selection())
+    }
+
+    fn selection(&self) -> (usize, usize) {
+        let text = self.field_text().map_or("", String::as_str);
+        let caret = floor_boundary(text, self.field_caret);
+        let anchor = floor_boundary(text, self.field_anchor);
+        (caret.min(anchor), caret.max(anchor))
+    }
+
+    /// Put `insert` in place of `from..to` and leave the caret after it.
+    fn replace_range(&mut self, from: usize, to: usize, insert: &str) {
+        let field = match self.chrome.focus {
+            ChromeFocus::Address => &mut self.address_edit,
+            ChromeFocus::Search => &mut self.search_query,
+            ChromeFocus::Name => match &mut self.picker {
+                Some(picker) => &mut picker.name,
+                None => return,
+            },
+            ChromeFocus::None => return,
+        };
+        field.replace_range(from..to, insert);
+        self.field_caret = from + insert.len();
+        self.field_anchor = self.field_caret;
+        if self.chrome.focus == ChromeFocus::Search {
+            self.active_tab_mut().scroll = 0.0;
+        }
+        self.refresh_chrome();
+    }
+
     pub fn handle_text(&mut self, text: &str) {
         let clean: String = text.chars().filter(|ch| !ch.is_control()).collect();
-        if clean.is_empty() {
+        if !clean.is_empty() {
+            let (from, to) = self.selection();
+            self.replace_range(from, to, &clean);
+        }
+    }
+
+    /// Backspace, or Delete when `forward`; `word` is the Ctrl variant.
+    pub fn delete_in_field(&mut self, forward: bool, word: bool) {
+        let (mut from, mut to) = self.selection();
+        if from == to {
+            let text = self.field_text().map_or("", String::as_str);
+            if forward {
+                to = step(text, to, true, word);
+            } else {
+                from = step(text, from, false, word);
+            }
+        }
+        self.replace_range(from, to, "");
+    }
+
+    pub fn move_caret(&mut self, forward: bool, word: bool, extend: bool) {
+        let (from, to) = self.selection();
+        let text = self.field_text().map_or("", String::as_str);
+        // Without Shift an arrow first collapses the selection to that side.
+        let caret = if !extend && !word && from != to {
+            if forward { to } else { from }
+        } else {
+            step(text, floor_boundary(text, self.field_caret), forward, word)
+        };
+        self.place_caret(caret, extend);
+    }
+
+    pub fn caret_to_edge(&mut self, end: bool, extend: bool) {
+        let caret = if end { self.field_text().map_or(0, String::len) } else { 0 };
+        self.place_caret(caret, extend);
+    }
+
+    fn place_caret(&mut self, caret: usize, extend: bool) {
+        self.field_caret = caret;
+        if !extend {
+            self.field_anchor = caret;
+        }
+        self.refresh_chrome();
+    }
+
+    pub fn select_all_in_field(&mut self) {
+        self.field_anchor = 0;
+        self.field_caret = self.field_text().map_or(0, String::len);
+        self.refresh_chrome();
+    }
+
+    /// Mouse button down inside the field that already has the focus.
+    pub fn field_press(&mut self, index: usize, now_ms: u64, shift: bool) {
+        let double = self
+            .last_field_click
+            .is_some_and(|time| now_ms.saturating_sub(time) < 450);
+        self.last_field_click = Some(now_ms);
+        if double {
+            let text = self.field_text().map_or("", String::as_str);
+            let index = floor_boundary(text, index);
+            let from = text[..index]
+                .rfind(|c: char| !c.is_alphanumeric())
+                .map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+            let to = text[index..]
+                .find(|c: char| !c.is_alphanumeric())
+                .map_or(text.len(), |i| index + i);
+            self.field_anchor = from;
+            self.place_caret(to, true);
+        } else {
+            self.field_dragging = true;
+            self.place_caret(index, shift);
+        }
+    }
+
+    pub fn field_drag(&mut self, index: usize) {
+        self.place_caret(index, true);
+    }
+
+    /// Ctrl+C and Ctrl+X: copy the selected text to the clipboard.
+    pub fn copy_field(&mut self, cut: bool) {
+        let (from, to) = self.selection();
+        if from == to {
             return;
         }
-        match self.chrome.focus {
-            ChromeFocus::Address => {
-                if self.address_select_all {
-                    self.address_edit.clear();
-                    self.address_select_all = false;
-                }
-                self.address_edit.push_str(&clean);
-                self.refresh_chrome();
-            }
-            ChromeFocus::Search => {
-                if self.search_select_all {
-                    self.search_query.clear();
-                    self.search_select_all = false;
-                }
-                self.search_query.push_str(&clean);
-                self.active_tab_mut().scroll = 0.0;
-                self.refresh_chrome();
-            }
-            ChromeFocus::None => {}
+        let Some(text) = self.field_text() else { return };
+        self.text_clipboard = text[from..to].to_string();
+        self.text_clipboard_dirty = true;
+        // Text replaces whatever files were on the clipboard.
+        self.clipboard.clear();
+        if cut {
+            self.replace_range(from, to, "");
         }
     }
 
-    pub fn handle_backspace(&mut self) {
-        match self.chrome.focus {
-            ChromeFocus::Address => {
-                if self.address_select_all {
-                    self.address_edit.clear();
-                    self.address_select_all = false;
-                } else {
-                    self.address_edit.pop();
-                }
-                self.refresh_chrome();
-            }
-            ChromeFocus::Search => {
-                if self.search_select_all {
-                    self.search_query.clear();
-                    self.search_select_all = false;
-                } else {
-                    self.search_query.pop();
-                }
-                self.active_tab_mut().scroll = 0.0;
-                self.refresh_chrome();
-            }
-            ChromeFocus::None => {}
-        }
-    }
-
-    pub fn select_all_in_field(&mut self) -> bool {
-        match self.chrome.focus {
-            ChromeFocus::Address => {
-                self.address_select_all = true;
-                self.refresh_chrome();
-                true
-            }
-            ChromeFocus::Search => {
-                self.search_select_all = true;
-                self.refresh_chrome();
-                true
-            }
-            ChromeFocus::None => false,
-        }
+    pub fn paste_field(&mut self) {
+        let text = self.text_clipboard.lines().next().unwrap_or("").to_string();
+        self.handle_text(&text);
     }
 
     pub fn move_selection(&mut self, delta: i32) {
@@ -1778,13 +2016,122 @@ impl FileManagerApp {
         }
     }
 
+    pub fn start_picker(&mut self, mut picker: Picker) {
+        if picker.title.is_empty() {
+            picker.title = tr(if picker.save {
+                "保存文件"
+            } else if picker.directory {
+                "选择文件夹"
+            } else {
+                "选择文件"
+            })
+            .into();
+        }
+        let folder = picker.folder.clone().filter(|p| p.is_dir()).unwrap_or_else(|| self.home.clone());
+        self.chrome.dialog_title = Some(picker.title.clone());
+        self.picker = Some(picker);
+        self.navigate(Location::Directory(folder));
+        if self.picker.as_ref().is_some_and(|p| p.save) {
+            self.focus_name();
+        }
+    }
+
+    fn selected_paths(&self) -> Vec<PathBuf> {
+        let tab = self.active_tab();
+        self.visible_entries()
+            .iter()
+            .filter(|entry| tab.selected.contains(&entry.path))
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    /// What confirming would return now; empty means the button is disabled.
+    pub fn pick_candidates(&self) -> Vec<PathBuf> {
+        let Some(picker) = &self.picker else {
+            return Vec::new();
+        };
+        let current = match &self.active_tab().location {
+            Location::Directory(path) => Some(path.clone()),
+            _ => None,
+        };
+        let selected = self.selected_paths();
+        if picker.save {
+            let name = picker.name.trim();
+            let valid = !name.is_empty() && name != "." && name != ".." && !name.contains('/');
+            return current.filter(|_| valid).map(|dir| dir.join(name)).into_iter().collect();
+        }
+        if selected.is_empty() {
+            return current.filter(|_| picker.directory).into_iter().collect();
+        }
+        let fits = (picker.multiple || selected.len() == 1)
+            && selected.iter().all(|path| path.is_dir() == picker.directory || selected.len() == 1);
+        if fits { selected } else { Vec::new() }
+    }
+
+    /// Confirm the dialog with `file` (double click) or the current choice.
+    pub fn accept_pick(&mut self, file: Option<PathBuf>) {
+        let paths = file.map_or_else(|| self.pick_candidates(), |path| vec![path]);
+        let Some(first) = paths.first().cloned() else {
+            return;
+        };
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        // In open mode a selected folder is entered, not returned.
+        if !picker.save && !picker.directory && first.is_dir() {
+            self.navigate(Location::Directory(first));
+            return;
+        }
+        if picker.save && first.is_dir() {
+            self.navigate(Location::Directory(first));
+            return;
+        }
+        if picker.save && first.exists() && picker.replace.as_ref() != Some(&first) {
+            picker.replace = Some(first);
+            return;
+        }
+        picker.result = Some(paths);
+    }
+
+    /// Keys that belong to the dialog when no text field has focus.
+    pub fn picker_key(&mut self, sym: u32) -> bool {
+        let idle = self.chrome.focus == ChromeFocus::None;
+        let nothing_selected = self.active_tab().selected.is_empty();
+        let Some(picker) = &mut self.picker else {
+            return false;
+        };
+        if !idle {
+            return false;
+        }
+        match sym {
+            xkb::keysyms::KEY_Escape if picker.filter_open => picker.filter_open = false,
+            xkb::keysyms::KEY_Escape if nothing_selected => self.picker_cancel(),
+            xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter if picker.save => self.accept_pick(None),
+            _ => return false,
+        }
+        true
+    }
+
+    /// An empty answer is reported as cancelled.
+    fn picker_cancel(&mut self) {
+        if let Some(picker) = &mut self.picker {
+            picker.result = Some(Vec::new());
+        }
+    }
+
     pub fn scroll_by(&mut self, delta: f32) {
+        let (x, y) = self.pointer;
+        if self.sidebar_area.contains(x, y) {
+            self.sidebar_scroll = (self.sidebar_scroll + delta).clamp(0.0, self.sidebar_max_scroll);
+            return;
+        }
         let max_scroll = self.max_scroll;
         let tab = self.active_tab_mut();
         tab.scroll = (tab.scroll + delta).clamp(0.0, max_scroll);
     }
 
     pub fn update_hover(&mut self, x: f32, y: f32, chrome_hits: &[ChromeHit], ui_hits: &[UiHit]) {
+        self.pointer = (x, y);
         let menu_open = self.prompt.is_none() && self.menu.is_some();
         if self.prompt.is_some() || self.menu.is_some() {
             self.chrome.hover = None;
@@ -1838,6 +2185,7 @@ impl FileManagerApp {
             return WindowCommand::None;
         }
 
+        self.menu.take_if(|menu| menu.remote);
         if let Some(menu) = self.menu.clone() {
             let hit = ui_hits
                 .iter()
@@ -1866,8 +2214,18 @@ impl FileManagerApp {
 
         if button == 272 {
             if let Some(action) = hit_test(chrome_hits, x, y) {
+                // Dropdowns hang from their button, not from wherever it was clicked.
+                let (x, y) = chrome_hits
+                    .iter()
+                    .rev()
+                    .find(|hit| hit.rect.contains(x, y))
+                    .filter(|_| matches!(action, ChromeAction::Toolbar(_)))
+                    .map_or((x, y), |hit| (hit.rect.x, hit.rect.bottom() + 4.0));
                 return self.handle_chrome_action(action, x, y, now_ms);
             }
+        }
+        if self.chrome.focus != ChromeFocus::None {
+            self.blur_fields();
         }
 
         let hit = ui_hits
@@ -1895,6 +2253,23 @@ impl FileManagerApp {
             return WindowCommand::None;
         }
         match hit {
+            Some(UiAction::PickAccept) => self.accept_pick(None),
+            Some(UiAction::PickName) => self.focus_name(),
+            Some(UiAction::PickCancel) => return WindowCommand::Close,
+            Some(UiAction::PickFilterMenu) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.filter_open = !picker.filter_open;
+                }
+            }
+            Some(UiAction::PickFilter(index)) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.filter = index;
+                    picker.filter_open = false;
+                }
+                // Hidden rows must not stay selected.
+                self.clear_selection();
+                self.refresh_chrome();
+            }
             Some(UiAction::Background) => {
                 if !modifiers.ctrl {
                     self.clear_selection();
@@ -1933,6 +2308,12 @@ impl FileManagerApp {
                     && entries_path.as_ref().is_some_and(|path| self.active_tab().selected.contains(path));
                 if !kept {
                     self.select_entry(index, &name, modifiers);
+                }
+                // Clicking a file while saving offers its name.
+                if let Some(picker) = self.picker.as_mut().filter(|p| p.save) {
+                    if entries_path.as_ref().is_some_and(|path| path.is_file()) {
+                        picker.name = name.clone();
+                    }
                 }
                 let location = self.active_tab().location.clone();
                 if location != Location::Trash && !modifiers.shift {
@@ -1997,6 +2378,14 @@ impl FileManagerApp {
         {
             self.chrome.tab_menu_open = false;
         }
+        // Like Explorer, clicking anything else ends the editing of a field.
+        if !matches!(
+            action,
+            ChromeAction::FocusAddress | ChromeAction::FocusSearch | ChromeAction::ClearSearch
+        ) && self.chrome.focus != ChromeFocus::None
+        {
+            self.blur_fields();
+        }
         match action {
             ChromeAction::BeginWindowDrag => {
                 self.chrome.hover = None;
@@ -2051,10 +2440,31 @@ impl FileManagerApp {
                 WindowCommand::None
             }
             ChromeAction::FocusAddress => {
-                self.focus_address();
+                // Clicking inside a field being edited only moves the caret.
+                if self.chrome.focus != ChromeFocus::Address {
+                    self.focus_address();
+                }
                 WindowCommand::None
             }
             ChromeAction::FocusSearch => {
+                if self.chrome.focus != ChromeFocus::Search {
+                    self.focus_search();
+                }
+                WindowCommand::None
+            }
+            ChromeAction::Breadcrumb(end) => {
+                if let Location::Directory(path) = &self.active_tab().location {
+                    let text = path.display().to_string();
+                    if let Some(prefix) = text.get(..end) {
+                        let target = PathBuf::from(prefix);
+                        self.navigate(Location::Directory(target));
+                    }
+                }
+                WindowCommand::None
+            }
+            ChromeAction::ClearSearch => {
+                self.search_query.clear();
+                self.active_tab_mut().scroll = 0.0;
                 self.focus_search();
                 WindowCommand::None
             }
@@ -2107,6 +2517,171 @@ mod pin_tests {
         app.apply_menu_action(MenuAction::Unpin);
         assert_eq!(app.pins.len(), count - 1);
         assert!(!load_pins().contains(&target));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sidebar_scrolls_to_rows_that_do_not_fit() {
+        let mut app = FileManagerApp::new(false);
+        app.has_gallery_app = false;
+        app.providers = (0..12)
+            .map(|i| {
+                let path = std::env::temp_dir().join(format!("jx-cloud-{}-{i}", std::process::id()));
+                std::fs::create_dir_all(&path).unwrap();
+                Provider { name: format!("Đám mây {}", i + 1), path }
+            })
+            .collect();
+        let last = UiAction::Drive(app.providers[11].path.clone());
+        let mut chrome = jiuxiao_ui::window::WindowChrome::new(Vec::new());
+        let mut cache = crate::view::ViewCache::new();
+        let mut draw = |app: &mut FileManagerApp| {
+            let mut frame = chrome.render(&app.chrome, 900, 520).unwrap();
+            let hits = crate::view::render_content(&mut frame, app, chrome.fonts(), &mut cache);
+            if let Ok(out) = std::env::var("JX_SHOT") {
+                frame.pixmap.save_png(format!("{out}-{}.png", app.sidebar_scroll)).unwrap();
+            }
+            hits
+        };
+
+        assert!(!draw(&mut app).iter().any(|hit| hit.action == last));
+        assert!(app.sidebar_max_scroll > 0.0);
+        let area = app.sidebar_area;
+        app.update_hover(area.x + 20.0, area.y + 20.0, &[], &[]);
+        app.scroll_by(10_000.0);
+        assert_eq!(app.sidebar_scroll, app.sidebar_max_scroll);
+        assert_eq!(app.active_tab().scroll, 0.0);
+        let hits = draw(&mut app);
+        let row = hits.iter().find(|hit| hit.action == last).expect("last row reachable");
+        assert!(row.rect.y >= area.y && row.rect.bottom() <= area.bottom());
+        // Rows scrolled past the top cannot be clicked through the toolbar.
+        assert!(!hits.iter().any(|hit| hit.action == UiAction::Sidebar(Location::Home)));
+
+        app.sidebar_apps_open = false;
+        app.sidebar_quick_open = false;
+        draw(&mut app);
+        assert_eq!(app.sidebar_scroll, app.sidebar_max_scroll);
+        for provider in &app.providers {
+            let _ = std::fs::remove_dir(&provider.path);
+        }
+    }
+
+    #[test]
+    fn picker_returns_files_folders_and_guards_overwrite() {
+        let dir = std::env::temp_dir().join(format!("jx-pick-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Ảnh")).unwrap();
+        std::fs::write(dir.join("a.png"), b"x").unwrap();
+        std::fs::write(dir.join("b.txt"), b"x").unwrap();
+        let start = |args: &[&str]| {
+            let mut all: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            all.extend(["--folder".into(), dir.display().to_string()]);
+            let mut app = FileManagerApp::new(false);
+            app.start_picker(Picker::parse(&all).unwrap());
+            app
+        };
+        let result = |app: &FileManagerApp| app.picker.as_ref().unwrap().result.clone();
+
+        let mut app = start(&["--pick", "open", "--filter", "Ảnh PNG", "*.png"]);
+        assert!(!app.visible_entries().iter().any(|e| e.name == "b.txt"));
+        assert!(app.pick_candidates().is_empty());
+        let mut chrome = jiuxiao_ui::window::WindowChrome::new(Vec::new());
+        let index = app.visible_entries().iter().position(|e| e.name == "a.png").unwrap();
+        app.select_entry(index, "a.png", Modifiers::default());
+        let mut frame = chrome.render(&app.chrome, 940, 600).unwrap();
+        let mut cache = crate::view::ViewCache::new();
+        crate::view::render_content(&mut frame, &mut app, chrome.fonts(), &mut cache);
+        if let Ok(out) = std::env::var("JX_SHOT") {
+            frame.pixmap.save_png(format!("{out}-pick.png")).unwrap();
+        }
+        app.accept_pick(None);
+        assert_eq!(result(&app), Some(vec![dir.join("a.png")]));
+
+        let mut app = start(&["--pick", "open", "--directory"]);
+        app.accept_pick(None);
+        assert_eq!(result(&app), Some(vec![dir.clone()]));
+
+        let mut app = start(&["--pick", "save", "--name", "a.png"]);
+        assert_eq!(app.name_selection(), Some((0, 1)), "the stem is selected");
+        app.handle_text("Báo cáo");
+        assert_eq!(app.picker.as_ref().unwrap().name, "Báo cáo.png");
+        app.select_all_in_field();
+        app.handle_text("a.png");
+        let mut frame = chrome.render(&app.chrome, 940, 600).unwrap();
+        crate::view::render_content(&mut frame, &mut app, chrome.fonts(), &mut cache);
+        if let Ok(out) = std::env::var("JX_SHOT") {
+            app.focus_name();
+            let mut frame = chrome.render(&app.chrome, 940, 600).unwrap();
+            crate::view::render_content(&mut frame, &mut app, chrome.fonts(), &mut cache);
+            frame.pixmap.save_png(format!("{out}-save.png")).unwrap();
+        }
+        app.accept_pick(None);
+        assert_eq!(result(&app), None, "the first press only warns");
+        app.accept_pick(None);
+        assert_eq!(result(&app), Some(vec![dir.join("a.png")]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn toolbar_menus_open_under_their_button() {
+        let mut app = FileManagerApp::new(false);
+        let rect = RectF::new(500.0, 100.0, 80.0, 32.0);
+        for action in [ToolbarAction::New, ToolbarAction::Sort, ToolbarAction::View, ToolbarAction::More] {
+            let hits = [ChromeHit { rect, action: ChromeAction::Toolbar(action) }];
+            for (x, y) in [(503.0, 104.0), (570.0, 128.0)] {
+                app.menu = None;
+                app.click(x, y, 272, 0, Modifiers::default(), &hits, &[]);
+                let menu = app.menu.as_ref().expect("menu opens");
+                assert_eq!((menu.x, menu.y), (500.0, 136.0));
+            }
+        }
+    }
+
+    #[test]
+    fn address_field_edits_at_the_caret() {
+        let mut app = FileManagerApp::new(false);
+        app.focus_address();
+        app.handle_text("/usr/share/doc");
+        app.caret_to_edge(false, false);
+        app.move_caret(true, true, false);
+        app.handle_text("X");
+        assert_eq!(app.address_edit, "/usrX/share/doc");
+        app.delete_in_field(false, false);
+        app.caret_to_edge(true, false);
+        app.delete_in_field(false, true);
+        assert_eq!(app.address_edit, "/usr/share/");
+        app.move_caret(false, true, true);
+        app.copy_field(true);
+        assert_eq!((app.address_edit.as_str(), app.text_clipboard.as_str()), ("/usr/", "share/"));
+        app.paste_field();
+        app.paste_field();
+        assert_eq!(app.chrome.address, "/usr/share/share/");
+    }
+
+    #[test]
+    fn caret_keeps_to_character_boundaries() {
+        let mut app = FileManagerApp::new(false);
+        app.focus_search();
+        app.handle_text("tài liệu");
+        app.delete_in_field(false, false);
+        app.move_caret(false, false, false);
+        app.move_caret(false, false, false);
+        app.delete_in_field(true, false);
+        assert_eq!(app.search_query, "tài lệ");
+    }
+
+    #[test]
+    fn gallery_entry_needs_an_installed_app() {
+        let dir = std::env::temp_dir().join(format!("jx-gallery-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("applications")).unwrap();
+        let found = |dir: &PathBuf| {
+            gallery_installed(&ApplicationCatalog::discover_in(std::slice::from_ref(dir), None, None))
+        };
+        assert!(!found(&dir));
+        std::fs::write(
+            dir.join("applications/org.example.Gallery.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Gallery\nExec=true\n",
+        )
+        .unwrap();
+        assert!(found(&dir));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

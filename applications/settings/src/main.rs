@@ -1194,17 +1194,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => None,
     };
 
-    if let Some(position) = args.iter().position(|arg| arg == "--page") {
-        match args.get(position + 1).map(String::as_str) {
-            Some("keyboard") => {
-                state.model.page = SettingsPage::Language;
-                state.model.sub = Some(SubPage::Keyboard);
-            }
-            Some("general") => {
-                state.model.page = SettingsPage::General;
-                state.model.sub = None;
-            }
-            _ => {}
+    // `--page sound` or the deep link `jiuxiao-settings://sound`.
+    let page = args
+        .iter()
+        .position(|arg| arg == "--page")
+        .and_then(|i| args.get(i + 1).map(String::as_str))
+        .or_else(|| args.iter().find_map(|a| a.strip_prefix("jiuxiao-settings://")))
+        .map(|p| p.trim_end_matches('/').to_ascii_lowercase());
+    if let Some(page) = page {
+        if page == "keyboard" {
+            state.model.page = SettingsPage::Language;
+            state.model.sub = Some(SubPage::Keyboard);
+        } else if let Some(found) = SettingsPage::ALL.into_iter().find(|p| format!("{p:?}").to_ascii_lowercase() == page) {
+            state.model.page = found;
+            state.model.sub = None;
         }
     }
 
@@ -1225,7 +1228,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         } else {
             // Wake regularly for background results and the countdown.
             queue.dispatch_pending(&mut state)?;
-            connection.flush()?;
+            // A full outgoing buffer is transient backpressure; retry next
+            // turn instead of treating WouldBlock as a fatal error.
+            match connection.flush() {
+                Err(wayland_client::backend::WaylandError::Io(error))
+                    if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                result => result?,
+            }
             if let Some(guard) = queue.prepare_read() {
                 let mut fd = libc::pollfd {
                     fd: guard.connection_fd().as_raw_fd(),

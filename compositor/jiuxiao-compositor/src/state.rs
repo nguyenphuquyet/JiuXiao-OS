@@ -210,6 +210,13 @@ pub struct JiuXiaoState {
     /// drag turns into a Wayland drag-and-drop session.
     pub desktop_press_serial: Option<Serial>,
     /// Files offered by a compositor-started desktop drag.
+    pub client_drag: Option<crate::dnd::ClientDrag>,
+    /// Latest pointer position, for drag callbacks: they run while Smithay
+    /// holds the pointer lock, so asking the pointer there never returns.
+    pub pointer_pos: smithay::utils::Point<f64, smithay::utils::Logical>,
+    /// Surface the drag is over, and what its client answered.
+    pub drag_focus: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    pub drag_reply: crate::dnd::Reply,
     pub desktop_drag_paths: Option<Vec<std::path::PathBuf>>,
     /// Background work that copies File Manager drops onto the desktop.
     pub desktop_drops: Vec<std::sync::mpsc::Receiver<()>>,
@@ -341,6 +348,10 @@ impl JiuXiaoState {
             dnd_icon: None,
             desktop_press_serial: None,
             desktop_drag_paths: None,
+            client_drag: None,
+            pointer_pos: Default::default(),
+            drag_focus: None,
+            drag_reply: Default::default(),
             desktop_drops: Vec::new(),
             decorations: HashMap::new(),
             decoration_fonts: jiuxiao_ui::typography::Fonts::new(),
@@ -373,6 +384,35 @@ impl JiuXiaoState {
             ListeningSocketSource::new_auto().expect("could not bind a Wayland socket");
         let socket_name = listening_socket.socket_name().to_os_string();
         let loop_handle = event_loop.handle();
+
+        // Menu service for apps (see `jiuxiao_ui::controls::menu::remote`).
+        use jiuxiao_ui::controls::menu::remote;
+        if let Some(path) = remote::socket_path(&socket_name.to_string_lossy()) {
+            let _ = std::fs::remove_file(&path);
+            match std::os::unix::net::UnixListener::bind(&path).and_then(|l| l.set_nonblocking(true).map(|()| l)) {
+                Ok(listener) => {
+                    let source = Generic::new(listener, Interest::READ, Mode::Level);
+                    let added = loop_handle.insert_source(source, |_, listener, data| {
+                        if let Ok((stream, _)) = listener.accept() {
+                            let state = &mut data.state;
+                            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
+                            let entries = remote::read_request(&stream);
+                            if let (false, None, Some(pointer)) = (entries.is_empty(), &state.lock, state.seat.get_pointer()) {
+                                let pos = pointer.current_location();
+                                state.shell.close_overlays();
+                                state.desktop.open_remote(pos.x as f32, pos.y as f32, entries, stream);
+                                state.shell.invalidate();
+                            }
+                        }
+                        Ok(smithay::reexports::calloop::PostAction::Continue)
+                    });
+                    if added.is_err() {
+                        warn!("could not watch the menu socket");
+                    }
+                }
+                Err(error) => warn!(%error, "could not bind the menu socket"),
+            }
+        }
 
         loop_handle
             .insert_source(listening_socket, move |client_stream, _, data| {
@@ -1137,6 +1177,9 @@ impl JiuXiaoState {
         use jiuxiao_ui::{Flyout, ShellAction};
         self.close_window_preview();
         self.close_task_view();
+        self.desktop.close_menu();
+        // Only one menu at a time: the focused app loses focus and closes its own.
+        self.focus_window(None, smithay::utils::SERIAL_COUNTER.next_serial(), false);
         let anchor_x = x as i32;
         match self.shell.hit_test(x, y) {
             Some(ShellAction::ActivateApp(id) | ShellAction::LaunchApp(id)) => {
@@ -1707,6 +1750,10 @@ impl JiuXiaoState {
                 ) {
                     self.launch_tool(&[], "fcitx5-configtool");
                 }
+            }
+            ShellAction::OpenSettingsPage(page) => {
+                self.shell.close_overlays();
+                self.launch_tool_with_args(&["org.jiuxiao.settings.desktop"], "jiuxiao-settings", &["--page", page]);
             }
             ShellAction::OpenTrayKeyboard => self.shell.toggle_flyout(Flyout::Keyboard),
             ShellAction::OpenTrayClock => self.shell.toggle_flyout(Flyout::Calendar(0)),
