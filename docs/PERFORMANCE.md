@@ -71,9 +71,11 @@ must be measured before any target is claimed.
   toolkit yet.
 - When the Skia GPU context is unavailable those shell pixmaps fall back to
   `MemoryRenderBuffer`s uploaded as textures and composited by the EGL/GLES
-  renderer alongside client surfaces. The GPU shell textures are currently
-  recreated per scene build rather than cached, so no upload-cache performance
-  claim is made.
+  renderer alongside client surfaces. Shell GPU textures are cached by
+  `(cache_id, revision)` and reused across scene builds until the pixmap is
+  redrawn (any canvas access bumps the revision); entries unused for 120
+  builds are dropped. There are no hit-rate/upload counters or release-build
+  measurements yet, so no upload-cache performance claim is made.
 - The taskbar, launcher, and Control Center scenes are rebuilt in software
   when the snapshot changes; the compositor repaints only on demand. The
   native DRM/KMS path now adds VBlank-paced presentation with a

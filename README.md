@@ -159,7 +159,8 @@ cursor — are drawn in Skia GPU surfaces and enter the scene as `GlesTexture` /
 `TextureRenderElement`, with a `MemoryRenderBuffer` CPU fallback. Clients that
 request server-side decorations get the compositor-drawn titlebar; clients
 that request client-side decorations keep their own chrome. Per-frame texture
-caching and the display-list/SDF GPU widget-toolkit redesign are still ahead.
+reuse is handled by a shell texture cache keyed on pixmap revision; the
+display-list/SDF GPU widget-toolkit redesign is still ahead.
 Ubuntu builds run in GitHub Actions (`linux-build`); 187 workspace tests pass
 on the Skia CPU path. See
 [Skia GPU](docs/SKIA_GPU.md).

@@ -176,6 +176,9 @@ pub struct JiuXiaoState {
     /// against whichever backend renderer owns the active EGL context and are
     /// rebuilt when the DRM device (and therefore the context) is recreated.
     pub effects: Option<RenderEffects>,
+    /// GL textures for unchanged shell pixmaps, reused across scene builds and
+    /// cleared whenever the backend's GL context is recreated.
+    pub shell_textures: crate::backend::render::ShellTextureCache,
     /// True when `GL_RENDERER` reports llvmpipe, softpipe or swrast. The shared
     /// renderer then avoids multi-pass backdrop blur and heavy post effects.
     pub software_gl: bool,
@@ -351,6 +354,7 @@ impl JiuXiaoState {
             output: None,
             damage_tracker: None,
             effects: None,
+            shell_textures: Default::default(),
             software_gl: false,
             focused: None,
             fullscreen: None,

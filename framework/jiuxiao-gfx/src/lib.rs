@@ -9,11 +9,12 @@
 //! rasterizer is involved.
 
 use std::{
-    cell::{RefCell, UnsafeCell},
+    cell::{Cell, RefCell, UnsafeCell},
     ffi::c_void,
     fmt,
     marker::PhantomData,
     path::Path as FsPath,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use skia_safe::{
@@ -49,6 +50,15 @@ impl std::error::Error for GfxError {}
 
 thread_local! {
     static GPU: RefCell<Option<DirectContext>> = const { RefCell::new(None) };
+}
+
+/// Process-unique allocation id for [`Pixmap`]s. The compositor uses it with
+/// [`Pixmap::revision`] as a texture-cache key: a recreated pixmap always gets
+/// a new id, so a reused heap address can never alias a stale cached texture.
+static NEXT_PIXMAP_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_pixmap_id() -> u64 {
+    NEXT_PIXMAP_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Install the Skia GL context used by [`Pixmap::new`] on this thread.
@@ -275,6 +285,10 @@ pub struct Pixmap {
     inner: UnsafeCell<Inner>,
     /// Active device-space clip rectangles (`push_clip_rect`).
     clips: Vec<Rect>,
+    /// Unique per pixmap allocation; see [`Pixmap::cache_id`].
+    id: u64,
+    /// Incremented whenever the pixels may have changed.
+    revision: Cell<u64>,
 }
 
 impl fmt::Debug for Pixmap {
@@ -298,6 +312,8 @@ impl Clone for Pixmap {
                     image: None,
                 })),
                 clips: Vec::new(),
+                id: next_pixmap_id(),
+                revision: Cell::new(1),
             },
             Inner::Gpu(_) => {
                 if let Some(mut copy) = Pixmap::new(self.width, self.height) {
@@ -345,6 +361,8 @@ impl Pixmap {
                 image: None,
             })),
             clips: Vec::new(),
+            id: next_pixmap_id(),
+            revision: Cell::new(1),
         })
     }
 
@@ -371,6 +389,8 @@ impl Pixmap {
             height,
             inner: UnsafeCell::new(Inner::Gpu(surface)),
             clips: Vec::new(),
+            id: next_pixmap_id(),
+            revision: Cell::new(1),
         })
     }
 
@@ -406,6 +426,8 @@ impl Pixmap {
             height,
             inner: UnsafeCell::new(Inner::Gpu(surface)),
             clips: Vec::new(),
+            id: next_pixmap_id(),
+            revision: Cell::new(1),
         })
     }
 
@@ -420,6 +442,8 @@ impl Pixmap {
                 image: None,
             })),
             clips: Vec::new(),
+            id: next_pixmap_id(),
+            revision: Cell::new(1),
         })
     }
 
@@ -436,6 +460,19 @@ impl Pixmap {
         self.height
     }
 
+    /// Unique identity of this pixmap allocation. It changes when a pixmap is
+    /// cloned into a new allocation, while the original keeps its id.
+    pub fn cache_id(&self) -> u64 {
+        self.id
+    }
+
+    /// Revision of the pixel contents. Every drawing call that mutates the
+    /// pixmap increments it, so `(cache_id, revision)` names one exact image
+    /// version.
+    pub fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     /// Borrow premultiplied RGBA pixels. A GPU pixmap is read back to CPU once
     /// and continues as a CPU raster surface afterwards.
     pub fn data(&self) -> &[u8] {
@@ -448,6 +485,7 @@ impl Pixmap {
 
     pub fn data_mut(&mut self) -> &mut [u8] {
         self.ensure_cpu();
+        self.revision.set(self.revision.get().wrapping_add(1));
         let inner = self.inner.get_mut();
         match inner {
             Inner::Cpu(cpu) => {
@@ -627,6 +665,9 @@ impl Pixmap {
             }
             Inner::Gpu(surface) => run(surface.canvas()),
         };
+        // Conservative: any canvas access may have changed pixels (or the
+        // clip stack), so texture caches keyed on the revision must re-upload.
+        self.revision.set(self.revision.get().wrapping_add(1));
         result
     }
 

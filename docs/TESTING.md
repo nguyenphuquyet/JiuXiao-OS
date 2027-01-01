@@ -901,8 +901,9 @@ Additional template smoke tests:
   ([log](test-reports/2026-12-31-jiuxiao-shell-gpu-tests.log)). At that point
   desktop icons/selection, lock screen, server-side titlebar, task view,
   compositor menus, drag labels/ghosts and cursor were still on the CPU path;
-  the follow-up below moves them onto Skia GPU surfaces. Shell textures are
-  created per scene build, not cached. Some VM starts still print a single
+  the follow-up below moves them onto Skia GPU surfaces; shell textures were
+  created per scene build at that point (later cached, see below). Some VM
+  starts still print a single
   Mesa `GL_INVALID_OPERATION` warning during the first seconds while Smithay
   and Skia share one GL context; the captured frames were correct.
   The display-list/SDF/Dual
@@ -939,10 +940,30 @@ Additional template smoke tests:
   [taskbar menu](test-reports/2027-01-01-taskbar-menu-anchored.png),
   [chooser](test-reports/2027-01-01-open-with-chooser.png),
   [Gallery SSD](test-reports/2027-01-01-open-with-gallery-ssd.png).
-  Still open: per-frame shell texture creation (no upload cache), the
-  intermittent Mesa `GL_INVALID_OPERATION` warning from the shared GL context,
-  the desktop-icon rescan only after the first pointer event, and the
-  display-list/SDF/Dual Kawase redesign.
+  Still open: the intermittent Mesa `GL_INVALID_OPERATION` warning from the
+  shared GL context, the desktop-icon rescan only after the first pointer
+  event, and the display-list/SDF/Dual Kawase redesign.
+- **Shell texture cache (2027-01-01):** `Pixmap` now carries a process-unique
+  `cache_id` and a `revision` bumped by `data_mut()`/`with_canvas()`;
+  `ShellTextureCache` in `JiuXiaoState::shell_textures` keys `GlesTexture`s on
+  `(cache_id, revision)`, drops entries unused for 120 scene builds and is
+  cleared on DRM GL teardown. The cursor uses the same cache. VM build
+  `cargo build --locked -p jiuxiao-compositor`: **BUILD_RC=0**, 7m04s;
+  incremental check 1.54s
+  ([build log](test-reports/2027-01-01-gpu-shell-168-build.log)). Session
+  `jiuxiao-drm-168` ran on SVGA3D: the
+  desktop icon menu opened at the pointer and its hover highlight updated
+  after the menu repainted, Gallery's SSD close button showed its red hover
+  state and the click exited Gallery cleanly. Workspace test:
+  **187 passed, 0 failed** (`TEST_RC=0`,
+  [log](test-reports/2027-01-01-jiuxiao-texture-cache-tests.log)).
+  Evidence:
+  [menu hover](test-reports/2027-01-01-shell-texture-cache-menu-hover.png),
+  [Gallery SSD](test-reports/2027-01-01-shell-texture-cache-gallery.png),
+  [close hover](test-reports/2027-01-01-shell-texture-cache-titlebar-hover.png),
+  [runtime log](test-reports/2027-01-01-gpu-shell-168-runtime.log).
+  No hit-rate or frame-time numbers were measured, so the cache is not yet a
+  claimed performance win.
 
 ### Not smoke-tested
 

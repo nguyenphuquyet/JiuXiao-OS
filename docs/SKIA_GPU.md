@@ -44,15 +44,16 @@ There is still no display-list/SDF GPU widget-toolkit redesign (see
   `Pixmap`s. `backend/render.rs` wraps a GPU pixmap into a temporary FBO on a
   Smithay `GlesTexture`, lets Skia blit the surface into it
   (`Pixmap::present_to_framebuffer`) and submits a `TextureRenderElement`
-  through `shell_element` / `shell_element_sized`. When the Skia GPU context is
-  unavailable, the same helper uploads the pixels through
+  through `shell_element_cached` / `shell_element_sized_cached`, which reuse
+  the cached texture described under *Shell texture cache* below. When the
+  Skia GPU context is unavailable, the same helper uploads the pixels through
   `MemoryRenderBuffer::from_slice`. This now covers the desktop icons and
   selection, lock screen, server-side titlebars, Task View, compositor menus,
   drag labels/ghosts and the cursor as well as the earlier wallpaper, taskbar,
   taskbar tint and launcher/Control Center overlay.
 - **Orientation.** Skia renders into the FBO with the OpenGL bottom-left
   origin, while Smithay samples shell textures with a top-left origin.
-  `shell_element_sized` therefore wraps the texture as
+  The GPU helpers therefore wrap the texture as
   `TextureBuffer::from_texture(..., Transform::Flipped180, ...)`. The app blit
   to framebuffer 0 bypasses Smithay and keeps the native GL orientation.
 - **Lock screen element order.** `build_scene` builds a front-to-back list.
@@ -68,13 +69,23 @@ There is still no display-list/SDF GPU widget-toolkit redesign (see
   ask for CSD. `decorations.rs` renders the titlebar (title, minimize,
   maximize/restore, close, rounded top corners, hover state) into a Skia
   `Pixmap`; the scene builder submits it above the client surface with
-  `shell_element_sized` and the same `Flipped180` correction, including scaled
+  `shell_element_sized_cached` and the same `Flipped180` correction, including scaled
   copies inside Task View thumbnails. Window bodies are corner-rounded by the
   client-mask shader. Titlebar hit-testing, drag-to-move and double-click
   maximize/restore are routed by the compositor's input handlers.
 - **Cursor.** The cursor pixmap is cached with its hotspot and submitted
   through the same GPU texture path (with the memory fallback); it no longer
   uses a CPU `MemoryRenderBuffer` in the normal path.
+- **Shell texture cache.** `Pixmap` carries a process-unique `cache_id` and a
+  `revision` that any `data_mut()` or `with_canvas()` access bumps. The
+  compositor's `ShellTextureCache` (in `JiuXiaoState::shell_textures`, cursor
+  included) keys a `GlesTexture` on `(cache_id, revision)`: unchanged pixmaps
+  are reused across scene builds without a new FBO blit, a changed revision
+  replaces its texture on the next build, entries unused for 120 scene builds
+  are dropped by `begin_frame()`, and the cache is cleared when the DRM
+  backend tears down the GL context. The revision bump is deliberately
+  conservative (every canvas access invalidates), so a repainted pixmap is
+  always re-uploaded.
 - Static art that is drawn or pixel-edited before being uploaded into a GPU
   shell surface (the Launchpad/Task View tiles, monogram fallbacks, the
   hand-drawn taskbar avatar and the Wi-Fi level cutout) starts from
@@ -177,6 +188,21 @@ There is still no display-list/SDF GPU widget-toolkit redesign (see
 - **Final workspace test.** `cargo test --locked --workspace --no-fail-fast`
   on the final tree: **187 passed, 0 failed** (21 test-result lines, `TEST_RC=0`).
   Log: [`test-reports/2027-01-01-jiuxiao-workspace-tests.log`](test-reports/2027-01-01-jiuxiao-workspace-tests.log).
+- **Shell texture cache (session `jiuxiao-drm-168`).** `cargo build --locked
+  -p jiuxiao-compositor` passed (`BUILD_RC=0`, **7m 04s**; the incremental
+  re-check took 1.54 s; [build log](test-reports/2027-01-01-gpu-shell-168-build.log))
+  and the new session ran on SVGA3D. A desktop icon
+  menu opened at the pointer and its hover highlight updated after the menu
+  pixmap was redrawn; Gallery's SSD titlebar showed the close-button hover
+  highlight and the close button exited Gallery cleanly. Workspace test:
+  **187 passed, 0 failed**
+  ([log](test-reports/2027-01-01-jiuxiao-texture-cache-tests.log)).
+  Screenshots:
+  [menu hover](test-reports/2027-01-01-shell-texture-cache-menu-hover.png),
+  [Gallery SSD](test-reports/2027-01-01-shell-texture-cache-gallery.png),
+  [titlebar close hover](test-reports/2027-01-01-shell-texture-cache-titlebar-hover.png);
+  runtime log
+  [`2027-01-01-gpu-shell-168-runtime.log`](test-reports/2027-01-01-gpu-shell-168-runtime.log).
 - **GitHub Actions.** The `main` push of commit `67aa2c0` ran `linux-build`
   successfully (run 53077046622, **1m 48s**; build, workspace tests and
   artifact upload). Earlier `feat/skia-gpu` runs 52997242634 (4m 58s) and
@@ -184,11 +210,12 @@ There is still no display-list/SDF GPU widget-toolkit redesign (see
 
 ## Not done yet
 
-- **Texture caching.** The GPU shell path creates a fresh Smithay
-  `GlesTexture` for each shell pixmap while building each scene, including
-  unchanged desktop, taskbar and titlebar surfaces, so texture churn is
-  expected and has not been measured. A per-revision upload cache is the next
-  performance step.
+- **Texture-cache metrics and invalidation granularity.** Shell textures are
+  cached per `(cache_id, revision)`, but there is no hit-rate or upload
+  counter and no release-build benchmark, so no measured saving is claimed.
+  Every canvas access bumps the revision and the whole pixmap is re-uploaded;
+  shell pixmaps are still fully re-rasterized when invalidated (no
+  damage-aware partial upload).
 - **Desktop icon rescan.** `Desktop::sync` is currently called from pointer
   input, so a fresh DRM session can show wallpaper and taskbar without desktop
   icons until the pointer first moves in the session; after that the icons

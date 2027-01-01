@@ -235,6 +235,7 @@ impl DrmState {
         self.software_gl = false;
         state.software_gl = false;
         state.effects = None;
+        state.shell_textures.clear();
         state.damage_tracker = None;
         state.output = None;
         state.space.refresh();
@@ -688,7 +689,12 @@ impl DrmState {
                         pointer.x - geometry.loc.x as f64 - hotspot.0 as f64,
                         pointer.y - geometry.loc.y as f64 - hotspot.1 as f64,
                     );
-                    match render::shell_element(renderer, pixmap, location) {
+                    match render::shell_element_cached(
+                        &mut state.shell_textures,
+                        renderer,
+                        pixmap,
+                        location,
+                    ) {
                         Ok(element) => elements.insert(0, element),
                         Err(error) => warn!(%error, "could not import the cursor texture"),
                     }

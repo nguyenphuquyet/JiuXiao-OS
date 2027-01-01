@@ -6,7 +6,7 @@
 //! surface trees and compositor effects into one front-to-back element list.
 //! The winit and DRM backends differ only in their render target.
 
-use std::{ffi::CStr, time::Duration};
+use std::{collections::HashMap, ffi::CStr, time::Duration};
 
 use smithay::{
     backend::{
@@ -55,19 +55,77 @@ smithay::backend::renderer::element::render_elements! {
     Glass=GlassCardElement,
 }
 
-/// Submit a Skia pixmap as a Smithay texture, falling back to a memory upload
-/// when the Skia GPU context is absent.
-pub(crate) fn shell_element(
+/// GPU textures for compositor shell pixmaps, keyed by the pixmap's
+/// `(cache_id, revision)`. An unchanged shell surface is uploaded once and
+/// reused across scene builds; any redraw bumps the revision and produces a
+/// fresh texture. Textures for surfaces that are no longer drawn age out.
+#[derive(Default)]
+pub(crate) struct ShellTextureCache {
+    entries: HashMap<(u64, u64), CachedShellTexture>,
+    frame: u64,
+}
+
+struct CachedShellTexture {
+    texture: GlesTexture,
+    last_used: u64,
+}
+
+impl ShellTextureCache {
+    /// Drop every texture. Called when the renderer's GL context is recreated,
+    /// because textures from the old context must never be sampled again.
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Start a scene build: advance the frame clock and drop textures that
+    /// have not been sampled for a while (closed windows, replaced pixmaps).
+    fn begin_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+        let frame = self.frame;
+        self.entries
+            .retain(|_, entry| frame.wrapping_sub(entry.last_used) < 120);
+    }
+
+    fn texture(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        pixmap: &jiuxiao_gfx::Pixmap,
+    ) -> Option<GlesTexture> {
+        let key = (pixmap.cache_id(), pixmap.revision());
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_used = self.frame;
+            return Some(entry.texture.clone());
+        }
+        // A new revision of the same pixmap makes the older texture unreachable.
+        self.entries.retain(|(id, _), _| *id != key.0);
+        let texture = pixmap_texture(renderer, pixmap).ok()?;
+        self.entries.insert(
+            key,
+            CachedShellTexture {
+                texture: texture.clone(),
+                last_used: self.frame,
+            },
+        );
+        Some(texture)
+    }
+}
+
+/// Submit a shell pixmap as a Smithay `TextureRenderElement`, reusing the GL
+/// texture cached for the pixmap's current `(cache_id, revision)`; falls back
+/// to a memory upload when the Skia GPU context is absent.
+pub(crate) fn shell_element_cached(
+    cache: &mut ShellTextureCache,
     renderer: &mut GlesRenderer,
     pixmap: &jiuxiao_gfx::Pixmap,
     location: (f64, f64),
 ) -> anyhow::Result<JiuXiaoRenderElement> {
-    shell_element_sized(renderer, pixmap, location, None, None)
+    shell_element_sized_cached(cache, renderer, pixmap, location, None, None)
 }
 
-/// Like [`shell_element`], but with an optional source crop and destination
-/// size (used for scaled titlebars inside Task View thumbnails).
-pub(crate) fn shell_element_sized(
+/// Like [`shell_element_cached`], but with an optional source crop and
+/// destination size (used for scaled titlebars inside Task View thumbnails).
+pub(crate) fn shell_element_sized_cached(
+    cache: &mut ShellTextureCache,
     renderer: &mut GlesRenderer,
     pixmap: &jiuxiao_gfx::Pixmap,
     location: (f64, f64),
@@ -75,24 +133,37 @@ pub(crate) fn shell_element_sized(
     size: Option<Size<i32, Logical>>,
 ) -> anyhow::Result<JiuXiaoRenderElement> {
     if pixmap.is_gpu() && jiuxiao_gfx::gpu_available() {
-        if let Ok(texture) = pixmap_texture(renderer, pixmap) {
-            // Skia renders into the FBO with the OpenGL bottom-left origin,
-            // while Smithay samples shell textures with a top-left origin.
-            // Account for that here (the app blit to framebuffer 0 does not
-            // go through Smithay and uses the native GL orientation).
-            let buffer =
-                TextureBuffer::from_texture(renderer, texture, 1, Transform::Flipped180, None);
-            let element = TextureRenderElement::from_texture_buffer(
-                location,
-                &buffer,
-                None,
-                src,
-                size,
-                Kind::Unspecified,
-            );
-            return Ok(JiuXiaoRenderElement::Texture(element));
+        if let Some(texture) = cache.texture(renderer, pixmap) {
+            return Ok(textured_shell_element(renderer, texture, location, src, size));
         }
     }
+    memory_shell_element(renderer, pixmap, location, src, size)
+}
+
+fn textured_shell_element(
+    renderer: &mut GlesRenderer,
+    texture: GlesTexture,
+    location: (f64, f64),
+    src: Option<Rectangle<f64, Logical>>,
+    size: Option<Size<i32, Logical>>,
+) -> JiuXiaoRenderElement {
+    // Skia renders into the FBO with the OpenGL bottom-left origin,
+    // while Smithay samples shell textures with a top-left origin.
+    // Account for that here (the app blit to framebuffer 0 does not
+    // go through Smithay and uses the native GL orientation).
+    let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Flipped180, None);
+    let element =
+        TextureRenderElement::from_texture_buffer(location, &buffer, None, src, size, Kind::Unspecified);
+    JiuXiaoRenderElement::Texture(element)
+}
+
+fn memory_shell_element(
+    renderer: &mut GlesRenderer,
+    pixmap: &jiuxiao_gfx::Pixmap,
+    location: (f64, f64),
+    src: Option<Rectangle<f64, Logical>>,
+    size: Option<Size<i32, Logical>>,
+) -> anyhow::Result<JiuXiaoRenderElement> {
     let buffer = MemoryRenderBuffer::from_slice(
         pixmap.data(),
         Fourcc::Abgr8888,
@@ -247,14 +318,29 @@ pub fn finish_frame(
 
 /// Build the complete front-to-back scene for one output.
 ///
-/// Shell pixmaps enter through `shell_element` / `shell_element_sized`: GPU
-/// Skia pixmaps are blitted into a fresh Smithay `GlesTexture` per scene build
-/// and wrapped as `TextureRenderElement` (with the `Flipped180` orientation
-/// correction); CPU fallback pixmaps become `MemoryRenderBuffer`s. Real
-/// Wayland surfaces and compositor effects are converted to elements
-/// alongside them.
+/// Shell pixmaps enter through `shell_element_cached` /
+/// `shell_element_sized_cached`: GPU Skia pixmaps reuse the `GlesTexture`
+/// cached for their `(cache_id, revision)` (a fresh one is blitted on a miss
+/// or when the pixmap was redrawn) and are wrapped as `TextureRenderElement`
+/// with the `Flipped180` orientation correction; CPU fallback pixmaps become
+/// `MemoryRenderBuffer`s. Real Wayland surfaces and compositor effects are
+/// converted to elements alongside them.
 pub fn build_scene(
     state: &mut JiuXiaoState,
+    render_output: &Output,
+    renderer: &mut GlesRenderer,
+    size: Size<i32, Physical>,
+) -> anyhow::Result<Vec<JiuXiaoRenderElement>> {
+    let mut textures = std::mem::take(&mut state.shell_textures);
+    textures.begin_frame();
+    let result = build_scene_inner(state, &mut textures, render_output, renderer, size);
+    state.shell_textures = textures;
+    result
+}
+
+fn build_scene_inner(
+    state: &mut JiuXiaoState,
+    textures: &mut ShellTextureCache,
     render_output: &Output,
     renderer: &mut GlesRenderer,
     size: Size<i32, Physical>,
@@ -273,10 +359,15 @@ pub fn build_scene(
         // The element list is front-to-back: the lock overlay must come
         // before the wallpaper, otherwise the opaque wallpaper hides it.
         if let Some(pixmap) = lock.buffer.as_ref() {
-            elements.push(shell_element(renderer, pixmap, (0.0, 0.0))?);
+            elements.push(shell_element_cached(textures, renderer, pixmap, (0.0, 0.0))?);
         }
         if let Some(buffers) = state.shell.buffers.as_ref() {
-            elements.push(shell_element(renderer, &buffers.wallpaper, (0.0, 0.0))?);
+            elements.push(shell_element_cached(
+                textures,
+                renderer,
+                &buffers.wallpaper,
+                (0.0, 0.0),
+            )?);
         }
         return Ok(elements);
     }
@@ -304,6 +395,7 @@ pub fn build_scene(
         state,
         render_output,
         effects,
+        textures,
         renderer,
         layer_scale,
     ));
@@ -320,10 +412,15 @@ pub fn build_scene(
     );
 
     if let Some(pixmap) = &state.desktop.buffer {
-        background_elements.push(shell_element(renderer, pixmap, (0.0, 0.0))?);
+        background_elements.push(shell_element_cached(textures, renderer, pixmap, (0.0, 0.0))?);
     }
     if let Some(buffers) = &state.shell.buffers {
-        background_elements.push(shell_element(renderer, &buffers.wallpaper, (0.0, 0.0))?);
+        background_elements.push(shell_element_cached(
+            textures,
+            renderer,
+            &buffers.wallpaper,
+            (0.0, 0.0),
+        )?);
     }
 
     // The window-preview flyout is the only shell surface that needs a
@@ -378,10 +475,21 @@ pub fn build_scene(
     if state.fullscreen.is_none() {
         if let Some(buffers) = &state.shell.buffers {
             let taskbar_y = f64::from(buffers.taskbar_y);
-            elements.push(shell_element(renderer, &buffers.taskbar, (0.0, taskbar_y))?);
-            elements.push(shell_element(renderer, &buffers.taskbar_tint, (0.0, taskbar_y))?);
+            elements.push(shell_element_cached(
+                textures,
+                renderer,
+                &buffers.taskbar,
+                (0.0, taskbar_y),
+            )?);
+            elements.push(shell_element_cached(
+                textures,
+                renderer,
+                &buffers.taskbar_tint,
+                (0.0, taskbar_y),
+            )?);
             if let Some(overlay) = &buffers.overlay {
-                elements.push(shell_element(
+                elements.push(shell_element_cached(
+                    textures,
                     renderer,
                     overlay,
                     (0.0, f64::from(buffers.overlay_y)),
@@ -407,7 +515,7 @@ pub fn build_scene(
                 .toplevel()
                 .and_then(|toplevel| state.decorations.get(toplevel.wl_surface()));
             elements.extend(thumbnail_elements(
-                renderer, effects, window, thumb, decoration,
+                textures, renderer, effects, window, thumb, decoration,
             ));
         }
         for thumb in &thumbs {
@@ -473,14 +581,14 @@ pub fn build_scene(
 
     // Task View replaces the desktop scene.
     if let (Some(view), Some(buffers)) = (&state.task_view, &state.shell.buffers) {
-        elements = task_view_elements(state, view, buffers, effects, renderer)?;
+        elements = task_view_elements(textures, state, view, buffers, effects, renderer)?;
     }
 
     // Trash zone, then the drag icon, then the label, each above the last.
     if let (Some((x, y)), Some(pointer)) = (state.trash_zone(), state.seat.get_pointer()) {
         let hot = state.in_trash_zone(pointer.current_location());
         if let Some(pixmap) = state.desktop.trash_tile(hot) {
-            elements.insert(0, shell_element(renderer, pixmap, (x, y))?);
+            elements.insert(0, shell_element_cached(textures, renderer, pixmap, (x, y))?);
         }
     }
 
@@ -511,19 +619,19 @@ pub fn build_scene(
         if state.dnd_icon.is_none() {
             let files = state.drag_files();
             if let Some(pixmap) = state.desktop.drag_ghost(&files) {
-                elements.insert(0, shell_element(renderer, pixmap, at)?);
+                elements.insert(0, shell_element_cached(textures, renderer, pixmap, at)?);
             }
         }
         if let Some((pixmap, label)) = state.desktop.drag_label(&feedback.hint) {
             let screen = (f64::from(size.w), f64::from(size.h));
             let at = crate::dnd::label_position((pos.x, pos.y), label, screen);
-            elements.insert(0, shell_element(renderer, pixmap, at)?);
+            elements.insert(0, shell_element_cached(textures, renderer, pixmap, at)?);
         }
     }
 
     // The context menu is always the topmost layer.
     if let Some(pixmap) = &state.desktop.menu_buffer {
-        elements.insert(0, shell_element(renderer, pixmap, (0.0, 0.0))?);
+        elements.insert(0, shell_element_cached(textures, renderer, pixmap, (0.0, 0.0))?);
     }
 
     Ok(elements)
@@ -581,6 +689,7 @@ pub fn render_winit_frame(
 
 /// Front to back: taskbar, titles and dim layer, live thumbnails, wallpaper.
 fn task_view_elements(
+    textures: &mut ShellTextureCache,
     state: &JiuXiaoState,
     view: &crate::task_view::TaskView,
     buffers: &crate::shell::ShellBuffers,
@@ -589,9 +698,14 @@ fn task_view_elements(
 ) -> anyhow::Result<Vec<JiuXiaoRenderElement>> {
     let mut elements = Vec::new();
     let taskbar_y = f64::from(buffers.taskbar_y);
-    elements.push(shell_element(renderer, &buffers.taskbar, (0.0, taskbar_y))?);
-    elements.push(shell_element(renderer, &buffers.taskbar_tint, (0.0, taskbar_y))?);
-    elements.push(shell_element(renderer, &view.buffer, (0.0, 0.0))?);
+    elements.push(shell_element_cached(textures, renderer, &buffers.taskbar, (0.0, taskbar_y))?);
+    elements.push(shell_element_cached(
+        textures,
+        renderer,
+        &buffers.taskbar_tint,
+        (0.0, taskbar_y),
+    )?);
+    elements.push(shell_element_cached(textures, renderer, &view.buffer, (0.0, 0.0))?);
     for (index, (window, card)) in view.windows.iter().zip(&view.cards).enumerate() {
         let thumb = jiuxiao_ui::PreviewThumbnail {
             card: index,
@@ -610,10 +724,15 @@ fn task_view_elements(
             .toplevel()
             .and_then(|toplevel| state.decorations.get(toplevel.wl_surface()));
         elements.extend(thumbnail_elements(
-            renderer, effects, window, &thumb, decoration,
+            textures, renderer, effects, window, &thumb, decoration,
         ));
     }
-    elements.push(shell_element(renderer, &buffers.wallpaper, (0.0, 0.0))?);
+    elements.push(shell_element_cached(
+        textures,
+        renderer,
+        &buffers.wallpaper,
+        (0.0, 0.0),
+    )?);
     Ok(elements)
 }
 
@@ -680,6 +799,7 @@ fn downsample(
 /// toplevel texture is sampled directly (no CPU readback, no screenshot), and
 /// a server-side titlebar buffer is drawn above it when the window uses SSD.
 fn thumbnail_elements(
+    textures: &mut ShellTextureCache,
     renderer: &mut GlesRenderer,
     effects: &RenderEffects,
     window: &smithay::desktop::Window,
@@ -717,7 +837,8 @@ fn thumbnail_elements(
 
     if deco_h > 0 {
         if let Some(decoration) = decoration {
-            let titlebar = shell_element_sized(
+            let titlebar = shell_element_sized_cached(
+                textures,
                 renderer,
                 &decoration.pixmap,
                 (f64::from(x), f64::from(y)),
@@ -803,6 +924,7 @@ fn window_render_elements(
     state: &JiuXiaoState,
     output: &Output,
     effects: &RenderEffects,
+    textures: &mut ShellTextureCache,
     renderer: &mut GlesRenderer,
     scale: Scale<f64>,
 ) -> Vec<JiuXiaoRenderElement> {
@@ -893,7 +1015,8 @@ fn window_render_elements(
         // Draw the cached SSD titlebar between popups (front) and the client
         // surface (behind, no overlap with the strip itself).
         if let Some(decoration) = decoration {
-            if let Ok(element) = shell_element(
+            if let Ok(element) = shell_element_cached(
+                textures,
                 renderer,
                 &decoration.pixmap,
                 (full_window_rect.loc.x as f64, full_window_rect.loc.y as f64),

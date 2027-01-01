@@ -62,9 +62,9 @@ re-exported by Smithay 0.7.1.
 - The output is initialized with no hardware cursor-plane GBM device. The
   cursor is a premultiplied Skia GPU pixmap wrapped as a
   `TextureRenderElement` (with a `MemoryRenderBuffer` CPU fallback) and painted
-  topmost in the GLES scene. The cursor cache moves the same texture with the
-  pointer, which lets damage tracking cover both the old and new cursor
-  rectangles.
+  topmost in the GLES scene. The cursor texture lives in the shell texture
+  cache, so moving the pointer reuses it; damage tracking still covers both
+  the old and new cursor rectangles.
 - Every compositor shell pixmap (desktop, lock screen, SSD titlebars, Task
   View, overlays, menus, drag feedback and cursor) and every real Wayland
   surface are turned into one front-to-back element list by
@@ -147,9 +147,10 @@ feedback and cursor) is drawn into Skia GPU surfaces and composed as
 unavailable the same helper uploads the pixmap through
 `MemoryRenderBuffer`. Skia's FBO texture has a bottom-left origin, so the
 helper adds `Transform::Flipped180` when Smithay samples it. The locked scene
-is built front-to-back with the lock overlay before the opaque wallpaper.
-Shell textures are still created while building each scene rather than cached,
-and Smithay and Skia still share one GL context (an intermittent Mesa
+  is built front-to-back with the lock overlay before the opaque wallpaper.
+  Shell textures are cached per pixmap `(cache_id, revision)` and reused across
+  scene builds; the cache is cleared when the GL context is torn down. Smithay
+  and Skia still share one GL context (an intermittent Mesa
 `GL_INVALID_OPERATION in glBufferData(no buffer bound)` warning can appear at
 startup). There is no `DrawCommand` display-list layer, no SDF
 rounded-rect/shadow renderer, no Dual Kawase FBO chain and no GPU

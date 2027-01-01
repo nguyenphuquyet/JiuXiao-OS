@@ -6,9 +6,10 @@
 jiuxiao-ui (Skia skia-safe + fontdue + resvg)
         │  premultiplied RGBA pixmap (Skia GPU surface in the compositor)
         ▼
-Pixmap::present_to_framebuffer into a GlesTexture (all compositor shell
-surfaces), or MemoryRenderBuffer::from_slice when the Skia GPU context is
-unavailable (CPU fallback)
+Pixmap::present_to_framebuffer into a cached GlesTexture (all compositor shell
+surfaces; keyed by pixmap cache_id + revision), or
+MemoryRenderBuffer::from_slice when the Skia GPU context is unavailable
+(CPU fallback)
         │  TextureRenderElement / MemoryRenderBufferRenderElement
         ▼
 OutputDamageTracker::render_output(elements, clear colour)
@@ -23,6 +24,10 @@ Client windows are rendered by Smithay's `WaylandSurfaceRenderElement` through
 desktop icons and selection, lock screen, Task View, SSD titlebars, menus,
 drag ghosts and the cursor) is blitted into a Smithay-owned GL texture and
 submitted as a `TextureRenderElement` when the Skia GPU context is available.
+The texture is cached in `JiuXiaoState::shell_textures` under
+`(cache_id, revision)` and reused on later scene builds while the pixmap is
+unchanged; `Pixmap` bumps its revision on `data_mut()`/`with_canvas()`, and
+cache entries unused for 120 scene builds are dropped.
 The same helper uploads the pixmap through `MemoryRenderBuffer` when GPU Skia
 is unavailable.
 
