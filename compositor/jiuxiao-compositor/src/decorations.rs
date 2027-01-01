@@ -98,6 +98,54 @@ pub struct SystemDecoration {
     pub dark: bool,
     pub hover: Option<TitlebarButton>,
     pub pixmap: Pixmap,
+    /// Light gray outline; `None` for maximized windows.
+    pub border: Option<WindowBorder>,
+}
+
+/// A 1 px outline around the whole SSD window. It is kept as thin pieces so a
+/// resize never uploads a window-sized texture.
+pub struct WindowBorder {
+    /// Total height: titlebar plus client content.
+    pub full_height: i32,
+    /// Rows at the top and bottom that hold the rounded corners.
+    pub corner: i32,
+    pub top: Pixmap,
+    pub bottom: Pixmap,
+    /// One pixel wide; used for both the left and the right edge.
+    pub side: Pixmap,
+}
+
+fn render_border(width: i32, full_height: i32, dark: bool) -> Option<WindowBorder> {
+    let corner = WINDOW_RADIUS.ceil() as i32;
+    if width <= corner * 2 || full_height <= corner * 2 {
+        return None;
+    }
+    let shade = if dark { 88 } else { 200 };
+    let color = jiuxiao_gfx::Color::from_rgba8(shade, shade, shade, 255);
+    let arc = |offset: i32| {
+        let mut pixmap = Pixmap::new(width as u32, corner as u32)?;
+        paint::stroke_rounded_rect(
+            &mut pixmap,
+            0.5,
+            offset as f32 + 0.5,
+            width as f32 - 1.0,
+            full_height as f32 - 1.0,
+            WINDOW_RADIUS - 0.5,
+            color,
+            1.0,
+        );
+        Some(pixmap)
+    };
+    let side_height = full_height - corner * 2;
+    let mut side = Pixmap::new(1, side_height as u32)?;
+    paint::fill_rounded_rect(&mut side, 0.0, 0.0, 1.0, side_height as f32, 0.0, color);
+    Some(WindowBorder {
+        full_height,
+        corner,
+        top: arc(0)?,
+        bottom: arc(corner - full_height)?,
+        side,
+    })
 }
 
 /// Base SSD titlebar height at text scale 1.0. The actual height is always
@@ -510,6 +558,7 @@ impl JiuXiaoState {
                     || cached.dark != dark
                     || cached.hover != hover
             });
+            let full_height = geometry.size.h.max(1) + height;
             if stale {
                 if let Some(pixmap) = render_titlebar(
                     &mut self.decoration_fonts,
@@ -532,11 +581,22 @@ impl JiuXiaoState {
                             dark,
                             hover,
                             pixmap,
+                            border: None,
                         },
                     );
                 }
             }
-            if self.decorations.contains_key(&surface) {
+            if let Some(cached) = self.decorations.get_mut(&surface) {
+                // The titlebar only follows the width, the outline also the height.
+                let fresh = cached.border.as_ref().is_some_and(|border| {
+                    border.full_height == full_height
+                        && border.top.width() as i32 == width
+                });
+                if maximized {
+                    cached.border = None;
+                } else if stale || !fresh {
+                    cached.border = render_border(width, full_height, dark);
+                }
                 seen.insert(surface);
             }
         }
@@ -667,5 +727,15 @@ mod tests {
             Some(TitlebarButton::Minimize)
         );
         assert_eq!(titlebar_button_at(700.0, 76, 400.0, 38.0), None);
+    }
+
+    #[test]
+    fn border_outlines_the_window_edges_only() {
+        let border = render_border(200, 100, false).expect("border");
+        assert!(border.top.pixel(100, 0).is_some_and(|p| p.alpha() > 0));
+        assert!(border.top.pixel(100, 3).is_some_and(|p| p.alpha() == 0));
+        let last = border.bottom.height() - 1;
+        assert!(border.bottom.pixel(100, last).is_some_and(|p| p.alpha() > 0));
+        assert!(border.side.pixel(0, 10).is_some_and(|p| p.alpha() > 0));
     }
 }

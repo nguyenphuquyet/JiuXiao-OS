@@ -196,8 +196,13 @@ pub struct JiuXiaoState {
     /// again using the real surface size so a client that prefers a larger
     /// window (for example the 1200 x 804 File Manager) is not left with its
     /// right edge outside the output.
-    pending_center: Vec<Window>,
+    pub(crate) pending_center: Vec<Window>,
     pub(crate) next_cascade: i32,
+    /// Launch frames waiting for their app's first window.
+    pub splashes: Vec<crate::splash::Splash>,
+    /// Content size each app last opened with.
+    pub app_sizes: std::collections::HashMap<String, smithay::utils::Size<i32, Logical>>,
+    pub splash_icons: jiuxiao_ui::controls::icons::IconCache,
 
     pub children: Vec<Child>,
     /// True between a pointer press on shell chrome and its release. Both
@@ -260,6 +265,25 @@ pub struct JiuXiaoState {
     resumed_at: Option<Instant>,
     /// Cached scene, built by the renderer while Task View is open.
     pub task_view: Option<crate::task_view::TaskView>,
+}
+
+/// Distance between two cascaded windows, about one titlebar.
+const CASCADE_STEP: i32 = 32;
+
+/// Place a window like Windows does: centred, or stepped down and to the right
+/// while another window already starts there. `slack` is the free room left in
+/// the work area; each axis wraps around on its own when it runs out.
+pub(crate) fn cascade_position(origin: (i32, i32), slack: (i32, i32), occupied: &[(i32, i32)]) -> (i32, i32) {
+    let at = |index: i32, slack: i32| (slack / 2 + index * CASCADE_STEP).rem_euclid(slack + 1);
+    let taken = |(x, y): (i32, i32)| {
+        occupied.iter().any(|&(ox, oy)| {
+            (ox - x).abs() < CASCADE_STEP / 2 && (oy - y).abs() < CASCADE_STEP / 2
+        })
+    };
+    (0..64)
+        .map(|index| (origin.0 + at(index, slack.0), origin.1 + at(index, slack.1)))
+        .find(|&position| !taken(position))
+        .unwrap_or((origin.0 + slack.0 / 2, origin.1 + slack.1 / 2))
 }
 
 impl JiuXiaoState {
@@ -363,6 +387,9 @@ impl JiuXiaoState {
             previous_geometry: Vec::new(),
             pending_center: Vec::new(),
             next_cascade: 0,
+            splashes: Vec::new(),
+            app_sizes: Default::default(),
+            splash_icons: jiuxiao_ui::controls::icons::IconCache::new(jiuxiao_core::data_dirs()),
             children: Vec::new(),
             shell_pointer_capture: false,
             desktop: {
@@ -604,8 +631,25 @@ impl JiuXiaoState {
         }
         let titlebar = self.system_decoration_height(window);
         let total_height = geometry.size.h + titlebar;
-        let x = area.loc.x + (area.size.w - geometry.size.w).max(0) / 2;
-        let y = area.loc.y + (area.size.h - total_height).max(0) / 2;
+        let slack = (
+            (area.size.w - geometry.size.w).max(0),
+            (area.size.h - total_height).max(0),
+        );
+        if let Some(id) = self.taskbar_id_for_window(window) {
+            self.app_sizes.insert(id, geometry.size);
+        }
+        // The window takes over where its launch frame was.
+        let (x, y) = match self.take_splash(window) {
+            Some(splash) => (
+                splash.rect.loc.x.min(area.loc.x + slack.0).max(area.loc.x),
+                splash.rect.loc.y.min(area.loc.y + slack.1).max(area.loc.y),
+            ),
+            None => cascade_position(
+                (area.loc.x, area.loc.y),
+                slack,
+                &self.occupied_corners(Some(window)),
+            ),
+        };
         self.space.map_element(
             window.clone(),
             (x + geometry.loc.x, y + titlebar + geometry.loc.y),
@@ -915,9 +959,14 @@ impl JiuXiaoState {
     /// Launch an application from its desktop ID and track its child process
     /// only for reaping. Windows remain authoritative for the taskbar.
     pub fn launch_app(&mut self, id: &str) {
+        // An app that refuses a second window gets its existing one back.
+        if !self.opens_new_window(id) && self.raise_app(id) {
+            return;
+        }
         match self.shell.runtime.launch(id) {
             Ok(child) => {
                 info!(%id, pid = child.id(), "launched application");
+                self.show_splash(id, child.id());
                 self.children.push(child);
             }
             Err(error) => warn!(%id, %error, "application launch failed"),
@@ -950,6 +999,7 @@ impl JiuXiaoState {
                 match self.shell.runtime.launch_with_args(id, args) {
                     Ok(child) => {
                         info!(%id, ?args, pid = child.id(), "launched application with arguments");
+                        self.show_splash(id, child.id());
                         self.children.push(child);
                         return true;
                     }
@@ -1251,7 +1301,48 @@ impl JiuXiaoState {
         }
     }
 
+    /// Every click opens another window unless the desktop entry forbids it.
+    /// Windows without a desktop entry cannot be launched again.
+    fn opens_new_window(&self, id: &str) -> bool {
+        self.shell
+            .runtime
+            .catalog()
+            .get(id)
+            .is_some_and(|entry| !entry.single_window)
+    }
+
+    /// Focus the app's topmost window, restoring a minimized one if needed.
+    fn raise_app(&mut self, id: &str) -> bool {
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        let visible = self
+            .space
+            .elements()
+            .filter(|window| self.taskbar_id_for_window(window).as_deref() == Some(id))
+            .last()
+            .cloned();
+        if let Some(window) = visible {
+            self.focus_window(Some(window), serial, true);
+            return true;
+        }
+        let Some(index) = self
+            .minimized
+            .iter()
+            .rposition(|entry| self.taskbar_id_for_window(&entry.window).as_deref() == Some(id))
+        else {
+            return false;
+        };
+        let entry = self.minimized.remove(index);
+        self.space
+            .map_element(entry.window.clone(), entry.location, true);
+        self.focus_window(Some(entry.window), serial, true);
+        true
+    }
+
     pub fn activate_app(&mut self, id: &str) {
+        if self.opens_new_window(id) {
+            self.launch_app(id);
+            return;
+        }
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
         let visible = self
             .space
@@ -2037,9 +2128,11 @@ impl JiuXiaoState {
     }
 
     pub fn reap_children(&mut self) {
+        let mut exited = Vec::new();
         self.children.retain_mut(|child| match child.try_wait() {
             Ok(Some(status)) => {
                 info!(status = %status, "application process exited");
+                exited.push((child.id(), status.success()));
                 false
             }
             Ok(None) => true,
@@ -2048,6 +2141,9 @@ impl JiuXiaoState {
                 false
             }
         });
+        for (pid, success) in exited {
+            self.splash_child_exited(pid, success);
+        }
     }
 }
 
@@ -2060,4 +2156,35 @@ pub fn window_app_id(window: &Window) -> Option<String> {
             .and_then(|data| data.lock().ok())
             .and_then(|data| data.app_id.clone())
     })
+}
+
+#[cfg(test)]
+mod cascade_tests {
+    use super::*;
+
+    fn open(slack: (i32, i32), count: usize) -> Vec<(i32, i32)> {
+        let mut placed = Vec::new();
+        for _ in 0..count {
+            let next = cascade_position((0, 0), slack, &placed);
+            placed.push(next);
+        }
+        placed
+    }
+
+    #[test]
+    fn new_windows_step_down_and_right() {
+        assert_eq!(open((320, 200), 3), [(160, 100), (192, 132), (224, 164)]);
+    }
+
+    #[test]
+    fn cascade_stays_inside_and_never_stacks_exactly() {
+        for slack in [(320, 40), (320, 0), (960, 400)] {
+            let placed = open(slack, 8);
+            for (index, &(x, y)) in placed.iter().enumerate() {
+                assert!((0..=slack.0).contains(&x) && (0..=slack.1).contains(&y));
+                assert!(!placed[..index].contains(&(x, y)));
+            }
+        }
+        assert_eq!(cascade_position((5, 7), (0, 0), &[(5, 7)]), (5, 7));
+    }
 }

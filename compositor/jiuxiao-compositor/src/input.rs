@@ -298,6 +298,11 @@ impl JiuXiaoState {
                         return;
                     }
 
+                    if self.fullscreen.is_none() && self.splash_press(pos, button == BTN_LEFT) {
+                        self.desktop.swallow_release = true;
+                        return;
+                    }
+
                     if button == BTN_LEFT {
                         if let Some((window, edges)) = self.edge_resize_target(pos) {
                             self.start_edge_resize(window, edges, pos, serial);

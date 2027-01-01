@@ -51,6 +51,8 @@ pub struct DesktopEntry {
     pub only_show_in: Vec<String>,
     pub not_show_in: Vec<String>,
     pub mime_types: Vec<String>,
+    /// The app declares that it only ever has one main window.
+    pub single_window: bool,
 }
 
 impl DesktopEntry {
@@ -131,6 +133,7 @@ impl DesktopEntry {
             hidden: flag("Hidden"),
             only_show_in: list("OnlyShowIn"),
             not_show_in: list("NotShowIn"),
+            single_window: flag("SingleMainWindow") || flag("X-GNOME-SingleWindow"),
             mime_types: fields.get("MimeType").map(|v| v.split(';').filter(|m| !m.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         })
     }

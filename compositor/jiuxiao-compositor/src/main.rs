@@ -19,6 +19,7 @@ mod network;
 mod popup;
 mod control;
 mod shell;
+mod splash;
 mod state;
 mod task_view;
 mod taskbar_drag;

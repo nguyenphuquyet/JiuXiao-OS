@@ -239,6 +239,7 @@ pub fn prepare_frame(state: &mut JiuXiaoState, size: Size<i32, Physical>) {
     // Icon sync must not depend on pointer input: a fresh DRM session has to
     // show the desktop folder before the first mouse move.
     state.sync_desktop();
+    state.show_desktop_splashes();
     state.sync_task_view(size.w, size.h);
     // The pointer shape follows the drag, including when only Ctrl changes.
     if let Some(feedback) = state.drag_feedback() {
@@ -933,6 +934,16 @@ fn window_render_elements(
 ) -> Vec<JiuXiaoRenderElement> {
     let mut elements = Vec::new();
 
+    // Launch frames stay above the windows until their app is ready.
+    for splash in state.splashes.iter().rev() {
+        if state.fullscreen.is_none() {
+            let at = (f64::from(splash.rect.loc.x), f64::from(splash.rect.loc.y));
+            if let Ok(element) = shell_element_cached(textures, renderer, &splash.pixmap, at) {
+                elements.push(element);
+            }
+        }
+    }
+
     // Space stores back-to-front z-order; render elements are front-to-back.
     for window in state.space.elements_for_output(output).rev() {
         let location = state.space.element_location(window).unwrap_or_default();
@@ -1013,6 +1024,29 @@ fn window_render_elements(
             elements.extend(popup_elements.into_iter().map(|element| {
                 JiuXiaoRenderElement::Window(WindowRenderElement::Surface(element))
             }));
+        }
+
+        // The outline sits above the titlebar and content. Only SSD windows
+        // have one, and a window filling the work area goes without.
+        if let Some(border) = decoration
+            .and_then(|decoration| decoration.border.as_ref())
+            .filter(|_| radius > 0.0)
+        {
+            let left = f64::from(full_window_rect.loc.x);
+            let top = f64::from(full_window_rect.loc.y);
+            let width = f64::from(border.top.width() as i32);
+            let corner = f64::from(border.corner);
+            let bottom = top + f64::from(border.full_height) - corner;
+            for (pixmap, position) in [
+                (&border.top, (left, top)),
+                (&border.bottom, (left, bottom)),
+                (&border.side, (left, top + corner)),
+                (&border.side, (left + width - 1.0, top + corner)),
+            ] {
+                if let Ok(element) = shell_element_cached(textures, renderer, pixmap, position) {
+                    elements.push(element);
+                }
+            }
         }
 
         // Draw the cached SSD titlebar between popups (front) and the client

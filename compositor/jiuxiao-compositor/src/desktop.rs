@@ -89,6 +89,8 @@ pub struct Desktop {
     last_click: Option<(usize, Instant)>,
     /// JiuXiao socket handed to programs started from the desktop.
     pub socket: std::ffi::OsString,
+    /// Apps started from icons (desktop ID, process), awaiting a launch frame.
+    launched: std::cell::RefCell<Vec<(String, u32)>>,
     clipboard: Vec<PathBuf>,
     clipboard_cut: bool,
     positions: HashMap<String, (usize, usize)>,
@@ -151,6 +153,7 @@ impl Desktop {
             rename: None,
             last_click: None,
             socket: Default::default(),
+            launched: Default::default(),
             clipboard: Vec::new(),
             clipboard_cut: false,
             positions,
@@ -1052,6 +1055,14 @@ impl Desktop {
         command
     }
 
+    fn note_launch(&self, id: &str, pid: u32) {
+        self.launched.borrow_mut().push((id.to_string(), pid));
+    }
+
+    pub fn take_launched(&mut self) -> Vec<(String, u32)> {
+        std::mem::take(self.launched.get_mut())
+    }
+
     fn open_path(&self, path: &Path) {
         let desktop_entry = path.extension().is_some_and(|e| e == "desktop");
         let is_trash = path == self.trash;
@@ -1059,6 +1070,7 @@ impl Desktop {
             let argument: &std::ffi::OsStr = if is_trash { "trash:///".as_ref() } else { path.as_os_str() };
             match self.tool("jiuxiao-file-manager").arg(argument).spawn() {
                 Ok(mut child) => {
+                    self.note_launch("org.jiuxiao.files.desktop", child.id());
                     std::thread::spawn(move || {
                         let _ = child.wait();
                     });
@@ -1078,6 +1090,15 @@ impl Desktop {
         };
         command.arg(path);
         if let Ok(mut child) = command.spawn() {
+            // The viewer's window is matched by process, whatever its app ID.
+            let id = if desktop_entry {
+                path.file_name().and_then(|name| name.to_str())
+            } else {
+                Some("org.jiuxiao.viewer.desktop")
+            };
+            if let Some(id) = id {
+                self.note_launch(id, child.id());
+            }
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
