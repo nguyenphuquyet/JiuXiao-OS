@@ -1238,22 +1238,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jiuxiao-center"
-version = "0.1.0"
-dependencies = [
- "jiuxiao-a11y",
- "jiuxiao-core",
- "jiuxiao-gfx",
- "jiuxiao-system",
- "jiuxiao-ui",
- "libc",
- "tempfile",
- "wayland-client",
- "wayland-protocols",
- "zbus",
-]
-
-[[package]]
 name = "jiuxiao-cli"
 version = "0.1.0"
 dependencies = [
