@@ -9,12 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use jiuxiao_gfx::Pixmap;
+use jiuxiao_gfx::{Pixmap, PixmapPaint, Transform};
 use jiuxiao_ui::{
-    controls::{harmony::skeleton, paint::fill_rounded_rect},
+    controls::paint::fill_rounded_rect,
     palette,
     tokens::RADIUS_WINDOW,
-    window::geometry::RectF,
 };
 use smithay::{
     desktop::Window,
@@ -24,6 +23,9 @@ use smithay::{
 };
 
 use crate::state::JiuXiaoState;
+
+/// Side of the app icon centred on the placeholder.
+const ICON_SIZE: u32 = 96;
 
 /// Give up on apps that never open a window (or hand off to a running one).
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -358,7 +360,6 @@ impl JiuXiaoState {
 
     pub(crate) fn paint_launch_placeholders(&mut self) {
         let colors = palette(self.shell.snapshot.dark, self.shell.snapshot.accent);
-        let titlebar = self.ssd_titlebar_height() as f32;
         for launch in &mut self.launches {
             if launch.pixmap.is_some() {
                 continue;
@@ -374,14 +375,22 @@ impl JiuXiaoState {
                 0.0
             };
             fill_rounded_rect(&mut pixmap, 0.0, 0.0, w, h, radius, colors.panel);
-            let bar = |pixmap: &mut Pixmap, x, y, width, height| {
-                skeleton(pixmap, &colors, RectF { x, y, width, height });
-            };
-            bar(&mut pixmap, 16.0, (titlebar - 12.0) * 0.5, 140.0, 12.0);
-            for (row, share) in [0.9, 0.75, 0.82, 0.6].into_iter().enumerate() {
-                let y = titlebar + 24.0 + row as f32 * 32.0;
-                bar(&mut pixmap, 24.0, y, (w - 48.0) * share, 16.0);
-            }
+            let app = self.shell.snapshot.apps.iter().find(|app| app.id == launch.id);
+            // Shrink on very small windows so the icon keeps some margin.
+            let size = ICON_SIZE.min(launch.frame.size.w.min(launch.frame.size.h) as u32 / 2);
+            let icon = self.shell.ui.app_icon(
+                app.and_then(|app| app.icon.as_deref()),
+                app.map_or(launch.id.as_str(), |app| app.name.as_str()),
+                size,
+            );
+            pixmap.draw_pixmap(
+                ((w - size as f32) * 0.5).round() as i32,
+                ((h - size as f32) * 0.5).round() as i32,
+                icon.as_ref().as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
             launch.pixmap = Some(pixmap);
         }
     }
