@@ -657,6 +657,9 @@ impl JiuXiaoState {
     /// Focus a mapped window, updating xdg activation state and keyboard focus.
     /// Collect finished desktop drops and rescan the desktop when one arrived.
     pub fn poll_desktop_drops(&mut self) -> bool {
+        if let Some(job) = self.desktop.take_job() {
+            self.desktop_drops.push(job);
+        }
         if self.desktop_drops.is_empty() {
             return false;
         }

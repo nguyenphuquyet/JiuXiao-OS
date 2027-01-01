@@ -679,6 +679,15 @@ impl JiuXiaoState {
                     return FilterResult::Intercept(());
                 }
 
+                // The modal popup takes every key.
+                if state.desktop.dialog_open() {
+                    if pressed {
+                        state.desktop.dialog_key(keysym.raw());
+                        state.shell.invalidate();
+                    }
+                    return FilterResult::Intercept(());
+                }
+
                 // An open context menu takes its keys, whichever window has focus.
                 if pressed && state.desktop.menu_open() {
                     let handled = match keysym.raw() {

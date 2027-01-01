@@ -1052,6 +1052,13 @@ impl FileManagerApp {
                     checked: false,
                     enabled: !selected.is_empty(),
                 },
+                MenuItem {
+                    label: tr("清空回收站").into(),
+                    shortcut: None,
+                    action: MenuAction::EmptyTrash,
+                    checked: false,
+                    enabled: !self.active_tab().entries.is_empty(),
+                },
             ],
             MenuKind::Context => vec![
                 MenuItem {
@@ -1429,7 +1436,7 @@ impl FileManagerApp {
 
     /// Command-line / deep-link target: a path, `file://` URI or `jiuxiao-files:///path`.
     pub fn open_argument(&mut self, argument: &str) {
-        if argument == "trash:///" {
+        if argument.starts_with("trash:") {
             self.open_location(Location::Trash);
             return;
         }

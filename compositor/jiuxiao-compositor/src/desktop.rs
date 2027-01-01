@@ -13,22 +13,20 @@ use std::{
 
 use jiuxiao_core::i18n::{current as current_language, tr, Language};
 use jiuxiao_ui::{
-    controls::{icons::IconCache, menu as ui_menu, paint},
+    controls::{dialog, icons::IconCache, menu as ui_menu, paint},
         symbols::{self, Symbol},
     typography::{FontWeight, Fonts, TextAlign},
-    window::RectF,
+    window::{theme::ChromeTheme, RectF},
 };
 use jiuxiao_gfx::{Color, Pixmap, PixmapPaint, Transform};
 use xkbcommon::xkb::keysyms as xkb;
 
 const CELL: (f32, f32) = (96.0, 104.0);
 const DRAG_DISTANCE: f32 = 5.0;
-/// File name of the virtual Trash icon. Hidden, so no listed file can collide.
-const TRASH_ICON: &str = ".jiuxiao-trash";
-
-fn is_trash_icon(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n == TRASH_ICON)
-}
+/// Saved-position key of the Trash icon.
+const TRASH_KEY: &str = "::trash";
+const TRASH_EMPTY: &[u8] = include_bytes!("../../../assets/icons/places/user-trash.png");
+const TRASH_FULL: &[u8] = include_bytes!("../../../assets/icons/places/user-trash-full.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
@@ -45,7 +43,6 @@ enum MenuAction {
     Rename,
     Trash,
     EmptyTrash,
-    ConfirmEmptyTrash,
     NewFolder,
     NewFile,
     Refresh,
@@ -101,7 +98,15 @@ pub struct Desktop {
     /// Drag image, keyed by the dragged files (grabbed one first).
     ghost: Option<(Vec<PathBuf>, Pixmap)>,
     label: Option<(String, Pixmap, (f64, f64))>,
-    trash_tile: Option<(bool, Language, Pixmap)>,
+    /// `~/.local/share/Trash/files`, shown as the first desktop icon.
+    trash: PathBuf,
+    trash_full: bool,
+    /// Empty and full Trash artwork.
+    trash_icons: [Option<Pixmap>; 2],
+    /// The "empty Trash?" popup; true while its confirm button has focus.
+    confirm_empty: Option<bool>,
+    /// Reports when a background file operation has finished.
+    job: Option<std::sync::mpsc::Receiver<()>>,
     dark: bool,
     hover: Option<usize>,
     pending_dnd: bool,
@@ -154,7 +159,11 @@ impl Desktop {
             dirty: false,
             ghost: None,
             label: None,
-            trash_tile: None,
+            trash: trash_root(&home).join("files"),
+            trash_full: false,
+            trash_icons: [TRASH_EMPTY, TRASH_FULL].map(load_trash_icon),
+            confirm_empty: None,
+            job: None,
             dark: false,
             hover: None,
             pending_dnd: false,
@@ -184,20 +193,14 @@ impl Desktop {
         self.rename.is_some()
     }
 
-    /// Whether the point is on the Trash icon (and it is not the one dragged).
-    pub fn over_trash_icon(&self, x: f32, y: f32) -> bool {
-        self.item_at(x, y).is_some_and(|i| is_trash_icon(&self.items[i])
-            && !self.drag.as_ref().is_some_and(|d| d.moved && d.index == i))
-    }
-
     /// A folder that would receive a drop at this point.
     fn folder_under(&self, x: f32, y: f32) -> Option<usize> {
-        self.item_at(x, y).filter(|i| !self.selected.contains(i) && self.items[*i].is_dir())
+        self.item_at(x, y).filter(|i| !self.selected.contains(i) && (self.items[*i] == self.trash || self.items[*i].is_dir()))
     }
 
     /// Where files dropped at this point go, and its display name.
     pub fn drop_target(&self, x: f32, y: f32) -> (PathBuf, String) {
-        match self.folder_under(x, y) {
+        match self.folder_under(x, y).filter(|&i| self.items[i] != self.trash) {
             Some(i) => (self.items[i].clone(), self.items[i].file_name().unwrap_or_default().to_string_lossy().into_owned()),
             None => (self.dir().to_path_buf(), "Màn hình nền".into()),
         }
@@ -212,10 +215,52 @@ impl Desktop {
     pub fn dragged_paths(&self) -> Vec<PathBuf> {
         let Some(drag) = self.drag.as_ref().filter(|d| d.moved) else { return Vec::new() };
         if self.selected.contains(&drag.index) {
-            self.selected_paths().into_iter().collect()
+            self.file_paths()
         } else {
-            self.items.get(drag.index).filter(|p| !is_trash_icon(p)).cloned().into_iter().collect()
+            self.items.get(drag.index).filter(|p| **p != self.trash).cloned().into_iter().collect()
         }
+    }
+
+    /// Whether the point is on the desktop's Trash icon.
+    pub fn over_trash(&self, x: f32, y: f32) -> bool {
+        self.item_at(x, y).is_some_and(|i| self.items[i] == self.trash)
+    }
+
+    pub fn take_job(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        self.job.take()
+    }
+
+    pub fn dialog_open(&self) -> bool {
+        self.confirm_empty.is_some()
+    }
+
+    /// Keys of the popup: Escape cancels, Enter presses the focused button,
+    /// anything else that moves focus switches button.
+    pub fn dialog_key(&mut self, raw: u32) {
+        let Some(focus) = self.confirm_empty else { return };
+        if raw == xkb::KEY_Escape {
+            self.finish_dialog(false);
+        } else if raw == xkb::KEY_Return || raw == xkb::KEY_KP_Enter {
+            self.finish_dialog(focus);
+        } else if [xkb::KEY_Tab, xkb::KEY_Left, xkb::KEY_Right].contains(&raw) {
+            self.confirm_empty = Some(!focus);
+            self.paint();
+        }
+    }
+
+    fn finish_dialog(&mut self, confirmed: bool) {
+        self.confirm_empty = None;
+        if confirmed {
+            if let Some(root) = self.trash.parent().map(Path::to_path_buf) {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                self.job = Some(receiver);
+                std::thread::spawn(move || {
+                    empty_trash_in(&root);
+                    let _ = sender.send(());
+                });
+            }
+        }
+        self.paint();
     }
 
     /// End an icon drag that something else has consumed.
@@ -224,26 +269,6 @@ impl Desktop {
         self.pending_dnd = false;
         self.hover = None;
         self.paint();
-    }
-
-    /// The Trash drop zone; `hot` while the pointer is on it.
-    pub fn trash_tile(&mut self, hot: bool) -> Option<&Pixmap> {
-        let language = current_language();
-        if !self.trash_tile.as_ref().is_some_and(|t| t.0 == hot && t.1 == language) {
-            let (w, h) = crate::dnd::TRASH_SIZE;
-            let mut pix = Pixmap::new(w as u32, h as u32)?;
-            let fill = if hot {
-                Color::from_rgba8(200, 50, 55, 240)
-            } else {
-                Color::from_rgba8(30, 32, 40, 215)
-            };
-            paint::fill_rounded_rect(&mut pix, 0.0, 0.0, w as f32, h as f32, 16.0, fill);
-            symbols::draw(&mut pix, Symbol::Delete, 56.0, 38.0, 36.0, Color::WHITE, &self.fonts);
-            let label = desktop_text("回收站", "Thùng rác", "Trash");
-            self.fonts.draw_centered(&mut pix, FontWeight::Medium, label, 56.0, 74.0, 12.5, Color::WHITE, TextAlign::Center);
-            self.trash_tile = Some((hot, language, pix));
-        }
-        self.trash_tile.as_ref().map(|t| &t.2)
     }
 
     /// The image following the pointer, the same for every file drag: the
@@ -305,7 +330,7 @@ impl Desktop {
     }
 
     pub fn menu_open(&self) -> bool {
-        self.menu.is_open()
+        self.menu.is_open() || self.dialog_open()
     }
 
     /// Show an app's menu.
@@ -346,11 +371,12 @@ impl Desktop {
     }
 
     pub fn menu_contains(&self, x: f32, y: f32) -> bool {
-        self.menu.contains(x, y)
+        // The popup is modal: every press belongs to it.
+        self.dialog_open() || self.menu.contains(x, y)
     }
 
     pub fn close_menu(&mut self) -> bool {
-        let closed = self.menu.close();
+        let closed = self.menu.close() | self.confirm_empty.take().is_some();
         if closed {
             self.paint();
         }
@@ -363,26 +389,32 @@ impl Desktop {
         let language = current_language();
         let language_changed = language != self.language;
         let stamp = fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
-        if stamp == self.stamp && self.size == (width, height) && self.buffer.is_some() && !language_changed {
+        let trash_full = fs::read_dir(&self.trash).is_ok_and(|mut entries| entries.next().is_some());
+        if stamp == self.stamp && trash_full == self.trash_full && self.size == (width, height) && self.buffer.is_some() && !language_changed {
             return false;
         }
         self.language = language;
         self.stamp = stamp;
+        self.trash_full = trash_full;
         self.size = (width, height);
         let old_selected: BTreeSet<PathBuf> = self
             .selected
             .iter()
             .filter_map(|&i| self.items.get(i).cloned())
             .collect();
-        let mut items: Vec<PathBuf> = fs::read_dir(&self.dir)
+        let listing = fs::read_dir(&self.dir);
+        let listed = listing.is_ok();
+        let mut items: Vec<PathBuf> = listing
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
             .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+            // The built-in Trash icon replaces any Trash shortcut.
+            .filter(|p| !is_trash_shortcut(p))
             .collect();
         items.sort_by_key(|p| (!p.is_dir(), p.file_name().map(|n| n.to_ascii_lowercase())));
-        items.insert(0, self.dir.join(TRASH_ICON));
+        items.insert(0, self.trash.clone());
         self.items = items;
         self.band = None;
         self.drag = None;
@@ -401,6 +433,9 @@ impl Desktop {
             self.menu.close();
         }
         self.layout();
+        if listed {
+            self.pin_positions();
+        }
         self.ensure_thumbs();
         self.paint();
         true
@@ -422,7 +457,7 @@ impl Desktop {
         let mut used = HashSet::new();
         let mut cells: Vec<Option<(usize, usize)>> = vec![None; self.items.len()];
         for (i, path) in self.items.iter().enumerate() {
-            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            let Some(name) = self.position_key(path) else { continue };
             if let Some(&(col, row)) = self.positions.get(&name) {
                 if row < rows && used.insert((col, row)) {
                     cells[i] = Some((col, row));
@@ -470,18 +505,50 @@ impl Desktop {
         })
     }
 
+    fn position_key(&self, path: &Path) -> Option<String> {
+        if path == self.trash {
+            return Some(TRASH_KEY.into());
+        }
+        path.file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+
+    /// Remember where every icon landed, so deleting or adding one never
+    /// moves the others: only dragging does.
+    fn pin_positions(&mut self) {
+        let mut names = HashSet::new();
+        let mut changed = false;
+        for (path, &cell) in self.items.iter().zip(&self.cells) {
+            let Some(name) = self.position_key(path) else { continue };
+            // A saved cell that does not fit a smaller screen is kept.
+            if !self.positions.contains_key(&name) {
+                self.positions.insert(name.clone(), cell);
+                changed = true;
+            }
+            names.insert(name);
+        }
+        let before = self.positions.len();
+        self.positions.retain(|name, _| names.contains(name));
+        if changed || before != self.positions.len() {
+            save_positions_file(&self.positions);
+        }
+    }
+
+    /// The selection without the Trash icon, which is not a file.
+    fn file_paths(&self) -> Vec<PathBuf> {
+        self.selected_paths().into_iter().filter(|p| *p != self.trash).collect()
+    }
+
     fn selected_paths(&self) -> BTreeSet<PathBuf> {
         self.selected
             .iter()
             .filter_map(|&i| self.items.get(i).cloned())
-            .filter(|p| !is_trash_icon(p))
             .collect()
     }
 
     fn save_positions(&mut self) {
         let mut map = HashMap::new();
         for (i, path) in self.items.iter().enumerate() {
-            if let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) {
+            if let Some(name) = self.position_key(path) {
                 if let Some(&cell) = self.cells.get(i) {
                     map.insert(name, cell);
                 }
@@ -563,6 +630,16 @@ impl Desktop {
 
     pub fn press(&mut self, x: f32, y: f32, right: bool, ctrl: bool) {
         self.active = true;
+        if self.confirm_empty.is_some() {
+            let screen = (self.size.0 as f32, self.size.1 as f32);
+            let at = dialog::layout(&empty_trash_dialog(), screen, &self.fonts);
+            if !right && at.confirm.contains(x, y) {
+                self.finish_dialog(true);
+            } else if !right && (at.cancel.contains(x, y) || !at.panel.contains(x, y)) {
+                self.finish_dialog(false);
+            }
+            return;
+        }
         if self.rename.is_some() {
             self.commit_rename();
         }
@@ -638,6 +715,16 @@ impl Desktop {
     }
 
     pub fn motion(&mut self, x: f32, y: f32) -> bool {
+        if let Some(focus) = self.confirm_empty {
+            let screen = (self.size.0 as f32, self.size.1 as f32);
+            let at = dialog::layout(&empty_trash_dialog(), screen, &self.fonts);
+            let hover = if at.confirm.contains(x, y) { true } else if at.cancel.contains(x, y) { false } else { focus };
+            if hover != focus {
+                self.confirm_empty = Some(hover);
+                self.dirty = true;
+            }
+            return self.dirty;
+        }
         if self.menu.is_open() {
             self.dirty |= self.menu.motion(x, y);
             return self.dirty;
@@ -710,12 +797,16 @@ impl Desktop {
             changed = true;
             if drag.moved {
                 let pointer = (drag.pos.0 + drag.offset.0, drag.pos.1 + drag.offset.1);
-                let folder = self.folder_under(pointer.0, pointer.1).map(|i| self.items[i].clone());
+                let files = self.file_paths();
+                // Drops on Trash were already taken; a dragged Trash icon only moves.
+                let folder = self
+                    .folder_under(pointer.0, pointer.1)
+                    .map(|i| self.items[i].clone())
+                    .filter(|folder| *folder != self.trash && !files.is_empty());
                 self.hover = None;
                 if let (false, Some(folder)) = (external, folder) {
-                    let paths: Vec<PathBuf> = self.selected_paths().into_iter().collect();
                     self.selected.clear();
-                    std::thread::spawn(move || copy_into_dir(&folder, &paths, true));
+                    std::thread::spawn(move || copy_into_dir(&folder, &files, true));
                 } else if !external {
                     let (cx, cy) = self.cell_xy(drag.index);
                     let delta = (drag.pos.0 - cx, drag.pos.1 - cy);
@@ -757,11 +848,7 @@ impl Desktop {
         if !drag.moved {
             return None;
         }
-        let paths: Vec<PathBuf> = if self.selected.contains(&drag.index) {
-            self.selected_paths().into_iter().collect()
-        } else {
-            self.items.get(drag.index).filter(|p| !is_trash_icon(p)).cloned().into_iter().collect()
-        };
+        let paths = self.dragged_paths();
         if paths.is_empty() {
             None
         } else {
@@ -809,7 +896,7 @@ impl Desktop {
         self.menu_place = (item, (x, y));
         use MenuAction as A;
         let mut items = Vec::new();
-        if target.as_ref().is_some_and(|p| is_trash_icon(p)) {
+        if target.as_ref() == Some(&self.trash) {
             items.extend([A::Open, A::EmptyTrash]);
         } else if target.is_some() {
             items.push(A::Open);
@@ -826,7 +913,11 @@ impl Desktop {
                 let (icon, shortcut) = menu_meta(action);
                 let mut item = ui_menu::Item::new(menu_label(action), icon, action);
                 item.shortcut = shortcut.map(Into::into);
-                item.enabled = action != A::Paste || !self.clipboard.is_empty();
+                item.enabled = match action {
+                    A::Paste => !self.clipboard.is_empty(),
+                    A::EmptyTrash => self.trash_full,
+                    _ => true,
+                };
                 item
             })
             .collect();
@@ -866,23 +957,6 @@ impl Desktop {
                 self.show_open_with();
                 return;
             }
-            MenuAction::Open if target.as_ref().is_some_and(|p| is_trash_icon(p)) => {
-                if let Some(path) = &target {
-                    self.open_path(path);
-                }
-                return;
-            }
-            MenuAction::EmptyTrash => {
-                // Deleting is permanent, so ask with a second menu.
-                let (icon, _) = menu_meta(MenuAction::ConfirmEmptyTrash);
-                let item = ui_menu::Item::new(menu_label(MenuAction::ConfirmEmptyTrash), icon, MenuAction::ConfirmEmptyTrash);
-                self.show_menu(vec![item], true);
-                return;
-            }
-            MenuAction::ConfirmEmptyTrash => {
-                let _ = Command::new("gio").args(["trash", "--empty"]).status();
-                return;
-            }
             _ => {}
         }
         use MenuAction as A;
@@ -900,8 +974,12 @@ impl Desktop {
             }
             None => Vec::new(),
         };
+        let picked: Vec<PathBuf> = picked
+            .into_iter()
+            .filter(|p| action == A::Open || *p != self.trash)
+            .collect();
         match action {
-            MenuAction::Remote(_) | A::EmptyTrash | A::ConfirmEmptyTrash => {}
+            MenuAction::Remote(_) => {}
             A::OpenWith => {
                 // The chooser is its own popup window, not a submenu.
                 if let Some(path) = picked.first() {
@@ -950,6 +1028,8 @@ impl Desktop {
                     self.trash_paths(&picked);
                 }
             }
+            // Cancel has the focus, so a stray Enter deletes nothing.
+            A::EmptyTrash => self.confirm_empty = Some(false),
             A::NewFolder => {
                 let _ = fs::create_dir(free_path(&self.dir, tr("新建文件夹")));
                 self.refresh();
@@ -973,17 +1053,11 @@ impl Desktop {
     }
 
     fn open_path(&self, path: &Path) {
-        if is_trash_icon(path) {
-            if let Ok(mut child) = self.tool("jiuxiao-file-manager").arg("trash:///").spawn() {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
-            return;
-        }
         let desktop_entry = path.extension().is_some_and(|e| e == "desktop");
-        if path.is_dir() {
-            if let Ok(mut child) = self.tool("jiuxiao-file-manager").arg(path).spawn() {
+        let is_trash = path == self.trash;
+        if is_trash || path.is_dir() {
+            let argument: &std::ffi::OsStr = if is_trash { "trash:///".as_ref() } else { path.as_os_str() };
+            if let Ok(mut child) = self.tool("jiuxiao-file-manager").arg(argument).spawn() {
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
@@ -1013,8 +1087,7 @@ impl Desktop {
     }
 
     pub fn open_selection(&mut self) {
-        let picked: Vec<PathBuf> = self.selected.iter().filter_map(|&i| self.items.get(i).cloned()).collect();
-        for path in picked {
+        for path in self.selected_paths() {
             self.open_path(&path);
         }
     }
@@ -1025,7 +1098,7 @@ impl Desktop {
     }
 
     pub fn copy_selection(&mut self, cut: bool) -> bool {
-        let picked: Vec<PathBuf> = self.selected_paths().into_iter().collect();
+        let picked = self.file_paths();
         if picked.is_empty() {
             return false;
         }
@@ -1049,7 +1122,7 @@ impl Desktop {
     }
 
     pub fn trash_selection(&mut self) -> bool {
-        let picked: Vec<PathBuf> = self.selected_paths().into_iter().collect();
+        let picked = self.file_paths();
         if picked.is_empty() {
             return false;
         }
@@ -1061,7 +1134,7 @@ impl Desktop {
         if self.rename.is_some() {
             return false;
         }
-        let Some(path) = self.selected.iter().next().and_then(|&i| self.items.get(i).cloned()) else {
+        let Some(path) = self.file_paths().into_iter().next() else {
             return false;
         };
         self.begin_rename_path(path);
@@ -1069,7 +1142,7 @@ impl Desktop {
     }
 
     fn begin_rename_path(&mut self, path: PathBuf) {
-        if is_trash_icon(&path) {
+        if path == self.trash {
             return;
         }
         let text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1203,9 +1276,11 @@ impl Desktop {
         let blue = |a| Color::from_rgba8(10, 110, 255, a);
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut label = name.clone();
-        if is_trash_icon(path) {
-            label = desktop_text("回收站", "Thùng rác", "Trash").to_string();
-            symbols::draw(pix, Symbol::Delete, x + 48.0, y + 38.0, 46.0, white, &self.fonts);
+        if path == self.trash {
+            label = desktop_text("回收站", "Thùng rác", "Trash").into();
+            if let Some(icon) = &self.trash_icons[usize::from(self.trash_full)] {
+                pix.draw_pixmap(x as i32 + 20, y as i32 + 10, icon.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
         } else if path.extension().is_some_and(|e| e == "desktop") {
             let text = fs::read_to_string(path).unwrap_or_default();
             let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(str::to_string);
@@ -1220,7 +1295,6 @@ impl Desktop {
                 None,
             );
         } else if let Some(thumb) = self.thumbs.get(path).and_then(|(_, thumb)| thumb.as_ref()) {
-            paint::fill_rounded_rect(pix, x + 16.0, y + 8.0, 64.0, 62.0, 10.0, Color::from_rgba8(255, 255, 255, 235));
             let (w, h) = (thumb.width() as f32, thumb.height() as f32);
             pix.draw_pixmap(
                 (x + 48.0 - w * 0.5).round() as i32,
@@ -1247,6 +1321,9 @@ impl Desktop {
             } else {
                 white
             };
+            for (dx, dy) in OUTLINE {
+                symbols::draw(pix, symbol, x + 48.0 + dx, y + 38.0 + dy, 46.0, Color::from_rgba8(0, 0, 0, 40), &self.fonts);
+            }
             symbols::draw(pix, symbol, x + 48.0, y + 38.0, 46.0, color, &self.fonts);
         }
         if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
@@ -1256,12 +1333,18 @@ impl Desktop {
             return;
         }
         let label = self.fonts.fit(FontWeight::Medium, &label, 12.0, CELL.0 - 8.0);
-        for (dy, color) in [(1.0, Color::from_rgba8(0, 0, 0, 190)), (0.0, white)] {
+        // A light dark outline keeps white names readable on white wallpapers.
+        let edge = Color::from_rgba8(0, 0, 0, 90);
+        let passes = OUTLINE
+            .iter()
+            .map(|&offset| (offset, edge))
+            .chain([((0.0, 1.5), edge), ((0.0, 0.0), white)]);
+        for ((dx, dy), color) in passes {
             self.fonts.draw_centered(
                 pix,
                 FontWeight::Medium,
                 &label,
-                x + 48.0 + dy,
+                x + 48.0 + dx,
                 y + 82.0 + dy,
                 12.0,
                 color,
@@ -1329,6 +1412,13 @@ impl Desktop {
                 self.menu_buffer = Some(top);
             }
         }
+        if let Some(focus) = self.confirm_empty {
+            if let Some(mut top) = Pixmap::new(pix.width(), pix.height()) {
+                let theme = ChromeTheme::for_mode(self.dark);
+                dialog::draw(&mut top, &empty_trash_dialog(), Some(focus), &theme, &self.fonts);
+                self.menu_buffer = Some(top);
+            }
+        }
         self.buffer = Some(pix);
     }
 }
@@ -1347,7 +1437,7 @@ fn menu_meta(action: MenuAction) -> (Symbol, Option<&'static str>) {
         A::Paste => (Symbol::Paste, Some("Ctrl+V")),
         A::Rename => (Symbol::Rename, Some("F2")),
         A::Trash => (Symbol::Delete, Some("Del")),
-        A::EmptyTrash | A::ConfirmEmptyTrash => (Symbol::Delete, None),
+        A::EmptyTrash => (Symbol::Delete, None),
         A::NewFolder => (Symbol::Folder, None),
         A::NewFile => (Symbol::Document, None),
         A::Refresh => (Symbol::Refresh, Some("F5")),
@@ -1364,9 +1454,8 @@ fn menu_label(action: MenuAction) -> &'static str {
         MenuAction::Copy => tr("复制"),
         MenuAction::Paste => tr("粘贴"),
         MenuAction::Rename => tr("重命名"),
-        MenuAction::EmptyTrash => desktop_text("清空回收站…", "Dọn sạch thùng rác…", "Empty Trash…"),
-        MenuAction::ConfirmEmptyTrash => desktop_text("确认永久删除", "Xác nhận xoá vĩnh viễn", "Delete permanently"),
         MenuAction::Trash => desktop_text("移至回收站", "Chuyển vào Thùng rác", "Move to Trash"),
+        MenuAction::EmptyTrash => tr("清空回收站"),
         MenuAction::NewFolder => tr("新建文件夹"),
         MenuAction::NewFile => tr("新建文本文档"),
         MenuAction::Refresh => tr("刷新"),
@@ -1390,7 +1479,15 @@ fn is_image_file(path: &Path) -> bool {
 }
 
 fn load_thumbnail(path: &Path) -> Option<Pixmap> {
-    let image = image::open(path).ok()?.thumbnail(56, 52).into_rgba8();
+    premultiplied(image::open(path).ok()?.thumbnail(56, 52).into_rgba8())
+}
+
+fn load_trash_icon(bytes: &[u8]) -> Option<Pixmap> {
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    premultiplied(image::imageops::resize(&image, 56, 56, image::imageops::FilterType::Lanczos3))
+}
+
+fn premultiplied(image: image::RgbaImage) -> Option<Pixmap> {
     let (width, height) = image.dimensions();
     let mut data = image.into_raw();
     for pixel in data.chunks_exact_mut(4) {
@@ -1400,6 +1497,42 @@ fn load_thumbnail(path: &Path) -> Option<Pixmap> {
         }
     }
     Pixmap::from_vec(data, jiuxiao_gfx::IntSize::from_wh(width, height)?)
+}
+
+const OUTLINE: [(f32, f32); 8] = [
+    (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0),
+    (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0),
+];
+
+fn trash_root(home: &Path) -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"))
+        .join("Trash")
+}
+
+fn is_trash_shortcut(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "desktop")
+        && fs::read_to_string(path).is_ok_and(|text| text.contains("trash:///"))
+}
+
+fn empty_trash_dialog() -> dialog::Confirm<'static> {
+    dialog::Confirm {
+        title: tr("清空回收站"),
+        body: tr("回收站中的项目将被永久删除，无法恢复。"),
+        cancel: tr("取消"),
+        confirm: tr("永久删除"),
+        destructive: true,
+    }
+}
+
+/// Delete what is in the Trash. Links are removed, never followed.
+fn empty_trash_in(root: &Path) {
+    for part in ["files", "info"] {
+        for entry in fs::read_dir(root.join(part)).into_iter().flatten().flatten() {
+            let _ = remove_path(&entry.path());
+        }
+    }
 }
 
 fn prev_boundary(text: &str, at: usize) -> usize {

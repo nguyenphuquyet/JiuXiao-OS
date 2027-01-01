@@ -8,7 +8,7 @@ use jiuxiao_core::i18n::{tr, trf};
 use std::{fs, io::Read, path::PathBuf, sync::atomic::Ordering, time::SystemTime};
 
 use jiuxiao_ui::{
-    controls::paint,
+    controls::{dialog, paint},
     symbols::{self, Symbol},
     themes::rgba,
     typography::{FontWeight, Fonts, TextAlign},
@@ -818,6 +818,19 @@ fn draw_sidebar(
                 action: UiAction::Storage(Location::Computer),
             });
             storage_bottom = computer.bottom();
+        }
+        let trash = RectF::new(row_x, computer.bottom() + 2.0, row_width, SIDEBAR_ROW_HEIGHT);
+        if trash.bottom() <= sidebar.bottom() - 4.0 {
+            sidebar_row(
+                pixmap,
+                SidebarRow::new(trash, Symbol::Recycle, theme.icon_muted, tr("回收站"))
+                    .selected(matches!(location, Location::Trash))
+                    .hovered(hover_is(app, &UiAction::Sidebar(Location::Trash))),
+                theme,
+                fonts,
+            );
+            hits.push(UiHit { rect: trash, action: UiAction::Sidebar(Location::Trash) });
+            storage_bottom = trash.bottom();
         }
     }
 
@@ -2619,6 +2632,19 @@ fn draw_prompt(
 ) {
     let window_w = pixmap.width() as f32;
     let window_h = pixmap.height() as f32;
+    if matches!(prompt.kind, PromptKind::EmptyTrash | PromptKind::ConfirmDelete { .. }) {
+        let spec = dialog::Confirm {
+            title: &prompt.title,
+            body: &prompt.body,
+            cancel: tr("取消"),
+            confirm: &prompt.confirm_label,
+            destructive: prompt.destructive,
+        };
+        let at = dialog::draw(pixmap, &spec, None, theme, fonts);
+        hits.push(UiHit { rect: at.cancel, action: UiAction::PromptCancel });
+        hits.push(UiHit { rect: at.confirm, action: UiAction::PromptConfirm });
+        return;
+    }
     let scrim = Rect::from_xywh(0.0, 0.0, window_w, window_h).unwrap();
     let mut scrim_paint = Paint::default();
     scrim_paint.set_color(rgba([0, 0, 0], 96));

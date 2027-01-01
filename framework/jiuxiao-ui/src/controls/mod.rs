@@ -7,6 +7,7 @@ pub mod widgets;
 pub mod interact;
 pub mod layout;
 pub mod data;
+pub mod dialog;
 pub mod files;
 pub mod settings_kit;
 pub mod media;
