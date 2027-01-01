@@ -4,7 +4,7 @@
 //! as GPU textures; this crate never talks to Wayland or captures the screen.
 
 use jiuxiao_core::i18n::{tr, trf};
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use jiuxiao_core::config::TaskbarPosition;
 use jiuxiao_gfx::{Paint, Pixmap, PixmapPaint, Rect, Transform};
@@ -511,6 +511,12 @@ impl ShellUi {
             wallpaper: String::new(),
             wallpaper_cache: RefCell::new(None),
         }
+    }
+
+    /// An application's icon at `size` pixels, resolved and cached the same
+    /// way as on the taskbar, with the monogram fallback.
+    pub fn app_icon(&mut self, icon: Option<&str>, name: &str, size: u32) -> Arc<Pixmap> {
+        self.icons.get(icon, name, size, &self.fonts)
     }
 
     /// Select the wallpaper from the `appearance.wallpaper` setting.
