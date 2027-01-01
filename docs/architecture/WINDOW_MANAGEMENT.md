@@ -2,9 +2,13 @@
 
 ## Policy
 
-- **Decorations:** client-side only. `xdg-decoration` replies `ClientSide` to
-  every request; the compositor does not draw titlebars or borders. There is
-  no SSD path and no forced toolkit restyling.
+- **Decorations:** `xdg-decoration` honors a `ClientSide` request and keeps
+  the client's own chrome. Otherwise the compositor uses `ServerSide` and
+  draws a GPU Skia titlebar (title, minimize, maximize/restore, close, rounded
+  top corners, hover, drag-to-move and double-click maximize). JiuXiao apps
+  that do not bind the protocol keep their client-drawn chrome unless they
+  request `ServerSide` (Gallery/Music media windows do); external clients get
+  SSD unless they ask for CSD. No toolkit is forced to restyle its content.
 - **Placement:** new toplevels are mapped in a cascade inside the usable area
   (output minus taskbar height). Usable area respects a taskbar at the top or
   bottom.
@@ -13,7 +17,8 @@
   Smithay's xdg toplevel activation data; this compositor does not implement
   `xdg_activation`.
 - **Maximize:** fills the usable area. Unmaximize restores the previous
-  geometry. Headers are not drawn by the compositor.
+  geometry. CSD windows keep their own headers; SSD windows use the
+  compositor-drawn titlebar for dragging and maximize/restore.
 - **Fullscreen:** fills the whole output; the built-in shell is hidden and
   pointer input bypasses the built-in taskbar region. External layer surfaces
   remain as described in [`RENDERING.md`](RENDERING.md).
@@ -38,10 +43,10 @@ There is no PID-based fallback.
 
 ## Missing window-management features
 
-- No tiling/snapping, window rules, workspace concept, overview, or
-  window-switcher UI.
-- No interactive SSD, shadows, rounded corner clipping, focus ring drawing, or
-  open/close animation.
+- No tiling/snapping, window rules, or workspace concept.
+- Server-side titlebars exist and are interactive (GPU Skia), and window
+  corners are rounded through the client-mask shader. There are no shadows,
+  focus-ring drawing, or open/close animations.
 - No multi-output placement or hotplug.
 - No `xdg_activation`, idle inhibition, or session lock.
 - No XWayland, so X11-only applications cannot be mapped.

@@ -1,4 +1,4 @@
-﻿//! The system default context menu.
+//! The system default context menu.
 //!
 //! An app keeps one [`ContextMenu`], calls `open` on right click, forwards
 //! pointer and key events, and calls `draw` last so it sits on top.
@@ -40,8 +40,9 @@ pub fn height(rows: usize) -> f32 {
 /// Panel bounds for a menu opened at `(x, y)`, flipped to stay on screen.
 pub fn place(x: f32, y: f32, rows: &[Row], screen: (f32, f32), fonts: &Fonts) -> RectF {
     let (w, h) = (width(rows, fonts), height(rows.len()));
-    let left = x.min((screen.0 - w - 8.0).max(8.0)).max(8.0);
-    let top = if y + 8.0 + h <= screen.1 - 8.0 { y + 8.0 } else { (y - h - 8.0).max(8.0) };
+    // The corner sits on the pointer tip; flip to the other side when out of room.
+    let left = if x + w <= screen.0 { x } else { (x - w).max(0.0) };
+    let top = if y + h <= screen.1 { y } else { (y - h).max(0.0) };
     RectF::new(left, top, w, h)
 }
 

@@ -6,8 +6,9 @@
 jiuxiao-ui (Skia skia-safe + fontdue + resvg)
         │  premultiplied RGBA pixmap (Skia GPU surface in the compositor)
         ▼
-Pixmap::present_to_framebuffer into a GlesTexture (shell: wallpaper, taskbar,
-taskbar tint, overlay), or MemoryRenderBuffer::from_slice (remaining surfaces)
+Pixmap::present_to_framebuffer into a GlesTexture (all compositor shell
+surfaces), or MemoryRenderBuffer::from_slice when the Skia GPU context is
+unavailable (CPU fallback)
         │  TextureRenderElement / MemoryRenderBufferRenderElement
         ▼
 OutputDamageTracker::render_output(elements, clear colour)
@@ -18,16 +19,22 @@ winit nested surface (EGL/GLES)
 
 Client windows are rendered by Smithay's `WaylandSurfaceRenderElement` through
 `space_render_elements`; layer-shell surfaces use `AsRenderElements` for
-`LayerSurface`. GPU shell pixmaps are blitted into a Smithay-owned GL texture
-and submitted as `TextureRenderElement`; CPU fallback pixmaps are uploaded as
-memory elements.
+`LayerSurface`. Every compositor shell pixmap (wallpaper, taskbar, overlays,
+desktop icons and selection, lock screen, Task View, SSD titlebars, menus,
+drag ghosts and the cursor) is blitted into a Smithay-owned GL texture and
+submitted as a `TextureRenderElement` when the Skia GPU context is available.
+The same helper uploads the pixmap through `MemoryRenderBuffer` when GPU Skia
+is unavailable.
 
 ## Element order
 
-The render list is constructed front-to-back: taskbar, launcher/Control Center
-overlay, `Overlay`/`Top` layer-shell surfaces, windows, `Bottom`/`Background`
-layer-shell surfaces, wallpaper. Fullscreen hides the built-in shell
-(taskbar and overlay); external layer surfaces remain.
+The render list is constructed front-to-back: compositor context menu, taskbar
+and launcher/Control Center overlay, `Overlay`/`Top` layer-shell surfaces,
+windows, `Bottom`/`Background` layer-shell surfaces, wallpaper. Fullscreen
+hides the built-in shell (taskbar and overlay); external layer surfaces
+remain. The lock screen is its own list with only the lock overlay and the
+wallpaper; the overlay must be pushed before the opaque wallpaper because the
+list is front-to-back.
 
 The wallpaper element is full-output and opaque, so the damage tracker has an
 opaque base. The shell taskbar and overlay are translucent; blending is done by
@@ -51,20 +58,24 @@ are intentionally different. Icons are resolved from XDG icon directories
 
 ## CSD, shadows, clipping
 
-- `xdg-decoration` always answers client-side; no server-side decorations are
-  rendered. Clients that support CSD (e.g. GTK, Qt, Electron on Wayland) draw
-  their own chrome. Clients that require SSD have no usable window frame.
-- The compositor does not draw shadows, focus rings, or rounded clipping for
-  client windows.
+- `xdg-decoration` advertises server-side mode by default and answers
+  ServerSide for clients that request it or state no preference. External
+  clients without a CSD preference get the compositor-drawn SSD titlebar
+  (38 px at text scale 1.0, scaled with the text scale); first-party
+  `org.jiuxiao.*` applications that never bind `xdg-decoration` keep their own
+  chrome, while the Gallery/Music viewer windows explicitly request ServerSide
+  and receive the shared titlebar. Clients that request ClientSide draw their
+  own chrome.
+- The window effects shader rounds the corners of decorated and CSD windows;
+  the compositor does not draw window shadows, focus rings, or animations.
 - The only shadows are those painted inside the shell scenes (Control Center).
 - No window animations or transitions exist.
 
 ## Wallpaper
 
-`jiuxiao-ui::render_wallpaper` generates an opaque gradient with radial colour
-blobs and a top sheen, in light and dark variants. The config schema has a
-`wallpaper` field, but this milestone has no image loader; the generated
-wallpaper is always used.
+`jiuxiao-ui::render_wallpaper` draws the configured wallpaper image, or a
+generated opaque gradient with radial colour blobs and a top sheen, in light
+and dark variants.
 
 ## Presentation and frame callbacks
 

@@ -1,10 +1,10 @@
 //! Shared scene construction and GLES drawing for both compositor backends.
 //!
-//! `jiuxiao-ui` renders into software pixmaps; each surface is wrapped in a
-//! `MemoryRenderBuffer`, which imports it lazily into a `GlesTexture` and only
-//! re-uploads when the UI revision changes. This module turns those buffers,
-//! real Wayland surface trees and compositor effects into one front-to-back
-//! element list. The winit and DRM backends differ only in their render target.
+//! `jiuxiao-ui` renders into Skia pixmaps. GPU pixmaps are copied into Smithay
+//! `GlesTexture`s and submitted as float textures; CPU fallback pixmaps become
+//! `MemoryRenderBuffer`s. This module turns those surfaces, real Wayland
+//! surface trees and compositor effects into one front-to-back element list.
+//! The winit and DRM backends differ only in their render target.
 
 use std::{ffi::CStr, time::Duration};
 
@@ -30,7 +30,7 @@ use smithay::{
     desktop::{layer_map_for_output, PopupManager},
     output::Output,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
-    utils::{Physical, Point, Rectangle, Scale, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::shell::wlr_layer::Layer as WlrLayer,
 };
 use tracing::{error, info, warn};
@@ -55,22 +55,39 @@ smithay::backend::renderer::element::render_elements! {
     Glass=GlassCardElement,
 }
 
-/// Draw a Skia GPU pixmap into a fresh Smithay texture (GL texture + temporary
-/// FBO) or fall back to a memory upload when the Skia GPU context is absent.
-fn shell_element(
+/// Submit a Skia pixmap as a Smithay texture, falling back to a memory upload
+/// when the Skia GPU context is absent.
+pub(crate) fn shell_element(
     renderer: &mut GlesRenderer,
     pixmap: &jiuxiao_gfx::Pixmap,
     location: (f64, f64),
 ) -> anyhow::Result<JiuXiaoRenderElement> {
+    shell_element_sized(renderer, pixmap, location, None, None)
+}
+
+/// Like [`shell_element`], but with an optional source crop and destination
+/// size (used for scaled titlebars inside Task View thumbnails).
+pub(crate) fn shell_element_sized(
+    renderer: &mut GlesRenderer,
+    pixmap: &jiuxiao_gfx::Pixmap,
+    location: (f64, f64),
+    src: Option<Rectangle<f64, Logical>>,
+    size: Option<Size<i32, Logical>>,
+) -> anyhow::Result<JiuXiaoRenderElement> {
     if pixmap.is_gpu() && jiuxiao_gfx::gpu_available() {
         if let Ok(texture) = pixmap_texture(renderer, pixmap) {
-            let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
+            // Skia renders into the FBO with the OpenGL bottom-left origin,
+            // while Smithay samples shell textures with a top-left origin.
+            // Account for that here (the app blit to framebuffer 0 does not
+            // go through Smithay and uses the native GL orientation).
+            let buffer =
+                TextureBuffer::from_texture(renderer, texture, 1, Transform::Flipped180, None);
             let element = TextureRenderElement::from_texture_buffer(
                 location,
                 &buffer,
                 None,
-                None,
-                None,
+                src,
+                size,
                 Kind::Unspecified,
             );
             return Ok(JiuXiaoRenderElement::Texture(element));
@@ -90,8 +107,8 @@ fn shell_element(
             location,
             &buffer,
             None,
-            None,
-            None,
+            src,
+            size,
             Kind::Unspecified,
         )?,
     ))
@@ -230,11 +247,12 @@ pub fn finish_frame(
 
 /// Build the complete front-to-back scene for one output.
 ///
-/// The shell's software pixmaps are already `MemoryRenderBuffer`s, recreated
-/// only when the UI revision changes. `MemoryRenderBufferRenderElement::from_buffer`
-/// imports them lazily into `GlesTexture`s (the GLES renderer's texture type)
-/// and re-uploads only the damaged region when the buffer advances. A static
-/// desktop therefore re-uploads nothing on either backend.
+/// Shell pixmaps enter through `shell_element` / `shell_element_sized`: GPU
+/// Skia pixmaps are blitted into a fresh Smithay `GlesTexture` per scene build
+/// and wrapped as `TextureRenderElement` (with the `Flipped180` orientation
+/// correction); CPU fallback pixmaps become `MemoryRenderBuffer`s. Real
+/// Wayland surfaces and compositor effects are converted to elements
+/// alongside them.
 pub fn build_scene(
     state: &mut JiuXiaoState,
     render_output: &Output,
@@ -252,15 +270,13 @@ pub fn build_scene(
     if let Some(lock) = state.lock.as_mut() {
         lock.prepare(size.w, size.h);
         let mut elements = Vec::new();
+        // The element list is front-to-back: the lock overlay must come
+        // before the wallpaper, otherwise the opaque wallpaper hides it.
+        if let Some(pixmap) = lock.buffer.as_ref() {
+            elements.push(shell_element(renderer, pixmap, (0.0, 0.0))?);
+        }
         if let Some(buffers) = state.shell.buffers.as_ref() {
             elements.push(shell_element(renderer, &buffers.wallpaper, (0.0, 0.0))?);
-        }
-        for buffer in lock.buffer.iter() {
-            elements.push(JiuXiaoRenderElement::Memory(
-                MemoryRenderBufferRenderElement::from_buffer(
-                    renderer, (0.0, 0.0), buffer, None, None, None, Kind::Unspecified,
-                )?,
-            ));
         }
         return Ok(elements);
     }
@@ -303,10 +319,8 @@ pub fn build_scene(
         .map(JiuXiaoRenderElement::Layer),
     );
 
-    if let Some(buffer) = &state.desktop.buffer {
-        background_elements.push(JiuXiaoRenderElement::Memory(
-            MemoryRenderBufferRenderElement::from_buffer(renderer, (0.0, 0.0), buffer, None, None, None, Kind::Unspecified)?,
-        ));
+    if let Some(pixmap) = &state.desktop.buffer {
+        background_elements.push(shell_element(renderer, pixmap, (0.0, 0.0))?);
     }
     if let Some(buffers) = &state.shell.buffers {
         background_elements.push(shell_element(renderer, &buffers.wallpaper, (0.0, 0.0))?);
@@ -465,10 +479,8 @@ pub fn build_scene(
     // Trash zone, then the drag icon, then the label, each above the last.
     if let (Some((x, y)), Some(pointer)) = (state.trash_zone(), state.seat.get_pointer()) {
         let hot = state.in_trash_zone(pointer.current_location());
-        if let Some(buffer) = state.desktop.trash_tile(hot) {
-            elements.insert(0, JiuXiaoRenderElement::Memory(
-                MemoryRenderBufferRenderElement::from_buffer(renderer, (x, y), buffer, None, None, None, Kind::Unspecified)?,
-            ));
+        if let Some(pixmap) = state.desktop.trash_tile(hot) {
+            elements.insert(0, shell_element(renderer, pixmap, (x, y))?);
         }
     }
 
@@ -498,26 +510,20 @@ pub fn build_scene(
         // Only when the source brought no image of its own.
         if state.dnd_icon.is_none() {
             let files = state.drag_files();
-            if let Some(buffer) = state.desktop.drag_ghost(&files) {
-                elements.insert(0, JiuXiaoRenderElement::Memory(
-                    MemoryRenderBufferRenderElement::from_buffer(renderer, at, buffer, None, None, None, Kind::Unspecified)?,
-                ));
+            if let Some(pixmap) = state.desktop.drag_ghost(&files) {
+                elements.insert(0, shell_element(renderer, pixmap, at)?);
             }
         }
-        if let Some((buffer, label)) = state.desktop.drag_label(&feedback.hint) {
+        if let Some((pixmap, label)) = state.desktop.drag_label(&feedback.hint) {
             let screen = (f64::from(size.w), f64::from(size.h));
             let at = crate::dnd::label_position((pos.x, pos.y), label, screen);
-            elements.insert(0, JiuXiaoRenderElement::Memory(
-                MemoryRenderBufferRenderElement::from_buffer(renderer, at, buffer, None, None, None, Kind::Unspecified)?,
-            ));
+            elements.insert(0, shell_element(renderer, pixmap, at)?);
         }
     }
 
     // The context menu is always the topmost layer.
-    if let Some(buffer) = &state.desktop.menu_buffer {
-        elements.insert(0, JiuXiaoRenderElement::Memory(
-            MemoryRenderBufferRenderElement::from_buffer(renderer, (0.0, 0.0), buffer, None, None, None, Kind::Unspecified)?,
-        ));
+    if let Some(pixmap) = &state.desktop.menu_buffer {
+        elements.insert(0, shell_element(renderer, pixmap, (0.0, 0.0))?);
     }
 
     Ok(elements)
@@ -585,17 +591,7 @@ fn task_view_elements(
     let taskbar_y = f64::from(buffers.taskbar_y);
     elements.push(shell_element(renderer, &buffers.taskbar, (0.0, taskbar_y))?);
     elements.push(shell_element(renderer, &buffers.taskbar_tint, (0.0, taskbar_y))?);
-    elements.push(JiuXiaoRenderElement::Memory(
-        MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            (0.0, 0.0),
-            &view.buffer,
-            None,
-            None,
-            None,
-            Kind::Unspecified,
-        )?,
-    ));
+    elements.push(shell_element(renderer, &view.buffer, (0.0, 0.0))?);
     for (index, (window, card)) in view.windows.iter().zip(&view.cards).enumerate() {
         let thumb = jiuxiao_ui::PreviewThumbnail {
             card: index,
@@ -721,20 +717,19 @@ fn thumbnail_elements(
 
     if deco_h > 0 {
         if let Some(decoration) = decoration {
-            if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+            let titlebar = shell_element_sized(
                 renderer,
+                &decoration.pixmap,
                 (f64::from(x), f64::from(y)),
-                &decoration.buffer,
-                None,
                 // Without a source rectangle smithay crops the buffer to the
                 // destination size; name the whole titlebar so it is scaled.
                 Some(Rectangle::from_size(
                     (f64::from(decoration.width), f64::from(decoration.height)).into(),
                 )),
                 Some(Size::from((target_w, deco_h))),
-                Kind::Unspecified,
-            ) {
-                elements.push(JiuXiaoRenderElement::Memory(element));
+            );
+            if let Ok(element) = titlebar {
+                elements.push(element);
             }
         }
     }
@@ -898,16 +893,12 @@ fn window_render_elements(
         // Draw the cached SSD titlebar between popups (front) and the client
         // surface (behind, no overlap with the strip itself).
         if let Some(decoration) = decoration {
-            if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+            if let Ok(element) = shell_element(
                 renderer,
+                &decoration.pixmap,
                 (full_window_rect.loc.x as f64, full_window_rect.loc.y as f64),
-                &decoration.buffer,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
             ) {
-                elements.push(JiuXiaoRenderElement::Memory(element));
+                elements.push(element);
             }
         }
 

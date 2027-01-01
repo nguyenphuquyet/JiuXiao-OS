@@ -1252,9 +1252,14 @@ impl FileManagerApp {
             MenuAction::OpenWith => {
                 let selected = self.active_tab().selected.iter().next().cloned();
                 if let Some(path) = selected.filter(|p| p.is_file()) {
-                    let apps = jiuxiao_core::open_with::apps_for(&path);
-                    self.open_with = Some((path, apps, false));
-                    self.show_open_with();
+                    // The chooser is its own popup window, not a submenu.
+                    let sibling = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("jiuxiao-viewer")));
+                    let viewer = sibling.filter(|p| p.is_file()).unwrap_or_else(|| "jiuxiao-viewer".into());
+                    if let Ok(mut child) = std::process::Command::new(viewer).arg("--open-with").arg(path).spawn() {
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
+                    }
                 }
             }
             MenuAction::OpenApp(index) => {

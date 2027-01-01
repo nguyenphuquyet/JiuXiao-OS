@@ -105,9 +105,12 @@ card. `navigation` provides clamped list/grid movement used by keyboard search.
 
 ## Window decoration policy
 
-`window` exposes chrome tokens and a CSD/SSD negotiation policy that never
-claims server-side support. The compositor always answers `ClientSide`.
-No server-side titlebar renderer exists in this milestone.
+`window` exposes chrome tokens and a CSD/SSD negotiation helper
+(`negotiate_decoration`, parameterized by whether the compositor can render
+and route server-side chrome). The JiuXiao compositor honors `ClientSide`
+requests and draws its own GPU Skia titlebar when a client requests or accepts
+`ServerSide`; Gallery/Music media windows and external Qt clients exercise
+that path in the VM.
 
 ## Dialogs
 

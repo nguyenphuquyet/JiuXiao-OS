@@ -2598,7 +2598,8 @@ fn draw_menu(
             checked: item.checked,
         })
         .collect();
-    let panel = match menu.anchor {
+    // Right-click menus open at the pointer; only "Open with" stays beside its item.
+    let panel = match menu.anchor.filter(|_| matches!(menu.kind, crate::app::MenuKind::OpenWith)) {
         Some(item) => ui_menu::place_beside(item, &rows, screen, fonts),
         None => ui_menu::place(menu.x, menu.y, &rows, screen, fonts),
     };

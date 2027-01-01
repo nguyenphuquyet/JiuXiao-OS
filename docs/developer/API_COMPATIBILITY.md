@@ -36,25 +36,31 @@ The current concrete state:
 
 | Client type | Current situation |
 |---|---|
-| Native Wayland | xdg-shell + CSD expected; type-checked, not runtime-tested |
+| Native Wayland | xdg-shell + JiuXiao clients' own chrome; JiuXiao's first-party clients runtime-tested on nested and DRM |
 | GTK | Should use its Wayland backend/CSD; not tested here |
-| Qt | Wayland platform plugin with CSD; not tested here |
+| Qt | Qt 6 Wayland platform plugin observed in the VM with the compositor SSD titlebar (`fcitx5-configtool`); general Qt CSD/SSD behavior not matrix-tested |
 | Electron | Must use native Wayland (`--ozone-platform=wayland` / Electron's Wayland switch as supported by its version); no XWayland fallback here; not tested |
 | X11-only applications | **Cannot run** — no XWayland |
-| Clients requiring SSD | **No usable decorations** — the compositor only answers ClientSide and draws no frame |
+| Clients requiring SSD | **Supported** — compositor-drawn GPU Skia titlebar (minimize/maximize/close, drag, maximize gesture), exercised with Gallery/Music and Qt `fcitx5-configtool` in the Arch VM; no shadows or focus rings |
 
-`xdg-decoration` always answers `ClientSide`. There are no server-side
-decorations, no shadows, no rounded clipping, and no animations. Toolkits that
-draw CSD (GTK, Qt, modern Electron) are the target; they are not restyled by
-the compositor. No compatibility matrix has been executed — only Linux-target
-type-checking and host unit tests exist.
+The compositor honors `ClientSide` decoration requests and otherwise answers
+`ServerSide` (its default); it draws the titlebar itself for SSD windows (see
+[`../architecture/WINDOW_MANAGEMENT.md`](../architecture/WINDOW_MANAGEMENT.md)).
+There are no shadows, no focus rings, and no window animations. No general
+toolkit compatibility matrix has been executed; runtime evidence is limited
+to JiuXiao's own Wayland clients and Qt `fcitx5-configtool`. GTK/Electron
+behavior was not tested; only Linux-target type-checking and host unit tests
+exist for those.
 
 ## Protocol compatibility gaps (relevant to applications)
 
 The compositor does not provide `wp_presentation`, primary selection,
-`xdg_activation`, text-input, relative pointer, pointer constraints,
-linux-dmabuf, screencopy, idle-inhibit, or session-lock. Applications and
-toolkits that require these must degrade or are unsupported. See
+`xdg_activation`, relative pointer, pointer constraints, screencopy,
+idle-inhibit or an ext-session-lock protocol; the PAM lock screen is built
+into the compositor (see [`../LOCK_SCREEN.md`](../LOCK_SCREEN.md)). It does
+advertise `zwp_linux_dmabuf_v1`, text-input/input-method/virtual-keyboard,
+layer-shell and fractional-scale/viewporter. Applications and toolkits that
+require the missing protocols must degrade or are unsupported. See
 [`../architecture/IPC.md`](../architecture/IPC.md).
 
 ## First-party applications

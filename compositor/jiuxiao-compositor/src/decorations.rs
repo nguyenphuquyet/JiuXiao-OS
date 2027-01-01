@@ -1,4 +1,4 @@
-﻿//! HarmonyOS-style server-side decorations (SSD).
+//! HarmonyOS-style server-side decorations (SSD).
 //!
 //! External clients that bind `xdg-decoration` are forced into server-side
 //! mode and get a compositor-drawn titlebar. JiuXiao's own applications (for
@@ -25,16 +25,12 @@ use jiuxiao_ui::{
     },
 };
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::element::memory::MemoryRenderBuffer,
-    },
     desktop::Window,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, Transform},
+    utils::{Logical, Point, Rectangle},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 use jiuxiao_gfx::Pixmap;
@@ -101,7 +97,7 @@ pub struct SystemDecoration {
     pub maximized: bool,
     pub dark: bool,
     pub hover: Option<TitlebarButton>,
-    pub buffer: MemoryRenderBuffer,
+    pub pixmap: Pixmap,
 }
 
 /// Base SSD titlebar height at text scale 1.0. The actual height is always
@@ -179,23 +175,6 @@ fn toplevel_app_id(toplevel: &smithay::wayland::shell::xdg::ToplevelSurface) -> 
     })
 }
 
-fn buffer_from_pixmap(pixmap: &Pixmap) -> Option<MemoryRenderBuffer> {
-    let width = pixmap.width() as i32;
-    let height = pixmap.height() as i32;
-    if width <= 0 || height <= 0 {
-        return None;
-    }
-    Some(MemoryRenderBuffer::from_slice(
-        pixmap.data(),
-        // tiny-skia stores premultiplied RGBA bytes.
-        Fourcc::Abgr8888,
-        (width, height),
-        1,
-        Transform::Normal,
-        None,
-    ))
-}
-
 fn draw_restore_glyph(
     pixmap: &mut Pixmap,
     cx: f32,
@@ -237,7 +216,7 @@ fn render_titlebar(
     maximized: bool,
     dark: bool,
     hover: Option<TitlebarButton>,
-) -> Option<MemoryRenderBuffer> {
+) -> Option<Pixmap> {
     if width <= 0 || height <= 0 {
         return None;
     }
@@ -341,7 +320,7 @@ fn render_titlebar(
         }
     }
 
-    buffer_from_pixmap(&pixmap)
+    Some(pixmap)
 }
 
 impl JiuXiaoState {
@@ -532,7 +511,7 @@ impl JiuXiaoState {
                     || cached.hover != hover
             });
             if stale {
-                if let Some(buffer) = render_titlebar(
+                if let Some(pixmap) = render_titlebar(
                     &mut self.decoration_fonts,
                     width,
                     height,
@@ -552,7 +531,7 @@ impl JiuXiaoState {
                             maximized,
                             dark,
                             hover,
-                            buffer,
+                            pixmap,
                         },
                     );
                 }

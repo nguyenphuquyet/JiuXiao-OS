@@ -64,14 +64,16 @@ must be measured before any target is claimed.
 - The UI is rendered by `jiuxiao-ui` through `framework/jiuxiao-gfx`
   (`skia-safe 0.159`). By default the surface is Skia's CPU raster (tests and
   previews); app windows use Skia's GLES GPU backend and present through
-  Wayland-EGL. The compositor draws wallpaper, taskbar, taskbar tint and the
-  launcher/Control Center overlay into Skia GPU pixmaps and submits them as
-  GLES textures. It is not a display-list/SDF GPU widget toolkit yet.
-- Remaining compositor surfaces (desktop, lock screen, task view, titlebar,
-  menus, drag ghosts and cursor) are uploaded as memory render buffers and
-  composited with the EGL/GLES renderer alongside client surfaces. The GPU
-  shell textures are currently recreated per frame, so no upload-cache
-  performance claim is made.
+  Wayland-EGL. The compositor draws every shell surface (wallpaper, taskbar,
+  tint, launcher/Control Center overlay, desktop, lock screen, Task View, SSD
+  titlebars, menus, drag feedback and cursor) into Skia GPU pixmaps and
+  submits them as GLES textures. It is not a display-list/SDF GPU widget
+  toolkit yet.
+- When the Skia GPU context is unavailable those shell pixmaps fall back to
+  `MemoryRenderBuffer`s uploaded as textures and composited by the EGL/GLES
+  renderer alongside client surfaces. The GPU shell textures are currently
+  recreated per scene build rather than cached, so no upload-cache performance
+  claim is made.
 - The taskbar, launcher, and Control Center scenes are rebuilt in software
   when the snapshot changes; the compositor repaints only on demand. The
   native DRM/KMS path now adds VBlank-paced presentation with a

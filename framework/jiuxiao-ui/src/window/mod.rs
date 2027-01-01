@@ -53,13 +53,13 @@ pub enum DecorationMode {
     ServerSide,
 }
 
-/// Choose a mode without lying about support.
+/// Choose a mode without claiming capabilities the compositor lacks.
 ///
-/// The current compositor still advertises client-side decorations. The
-/// renderer in this module is the chrome contract that first-party clients
+/// The renderer in this module is the chrome contract that first-party clients
 /// use; it does not by itself make SSD safe for arbitrary GTK/Qt clients.
 /// `server_side_available` must only be true once the compositor can render
-/// and route input for every server-side decoration it advertises.
+/// and route input for every server-side decoration it advertises. The
+/// JiuXiao compositor now draws and routes a server-side titlebar.
 pub fn negotiate_decoration(
     preference: DecorationPreference,
     server_side_available: bool,

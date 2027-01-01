@@ -39,10 +39,10 @@ public SDK is deliberately independent of compositor internals.
 | Crate / directory | Responsibility | What it does not do |
 |---|---|---|
 | `crates/jiuxiao-core` | Config schema, migration, validation, atomic save; XDG `.desktop` parsing/discovery; no-shell launch plans; motion/material tokens; icon lookup | No rendering or Wayland state |
-| `framework/jiuxiao-ui` | Software-rasterized RGBA scenes for taskbar, launcher, Control Center, wallpaper, window chrome and File Manager; palette, typography, official HMSymbol catalog and first-party app artwork; navigation helpers; decoration policy tokens | No Wayland connection; not a retained-mode application toolkit; no blur |
+| `framework/jiuxiao-ui` | Skia-drawn RGBA scenes for taskbar, launcher, Control Center, wallpaper, window chrome and File Manager (GPU surfaces in the compositor, CPU raster in tests and on the fallback path); palette, typography, official HMSymbol catalog and first-party app artwork; navigation helpers; decoration policy tokens | No Wayland connection; not a retained-mode application toolkit; no blur |
 | `sdk/jiuxiao-sdk` | Versioned public data types and the `DesktopIntegration` trait; permission and API validation | No runtime implementation of privileged services |
 | `runtime/jiuxiao-runtime` | `ApplicationRuntime`: catalog + environment, argv construction, terminal wrapping, controlled environment, spawning | No shell invocation, no DBus activation, no sandbox, no permission mediation |
-| `compositor/jiuxiao-compositor` | Wayland compositor, window management, input routing, shell state and rendering integration; nested winit backend and a single-output Linux DRM/KMS backend (libseat, udev/libinput, GBM/EGL/GLES) | No XWayland, no multi-output session management, no hardware cursor plane or direct scan-out; wallpaper, taskbar, tint and overlay are Skia GPU textures, while the remaining shell surfaces (`MemoryRenderBuffer`s) are still CPU-rasterized |
+| `compositor/jiuxiao-compositor` | Wayland compositor, window management, input routing, shell state and rendering integration; nested winit backend and a single-output Linux DRM/KMS backend (libseat, udev/libinput, GBM/EGL/GLES) | No XWayland, no multi-output session management, no hardware cursor plane or direct scan-out; every shell surface is a Skia GPU texture with a `MemoryRenderBuffer` CPU fallback, but shell textures are recreated per scene and there is no display-list/SDF renderer yet |
 | `applications/file-manager` | Native Wayland File Manager with XDG locations, tabs/history, search, sorted list/grid views, clipboard operations, trash/delete, previews, recent files and desktop entry | No SDK service integration, sandbox, removable-media abstraction or translation layer yet |
 | `tools/jiuxiao-cli` | `jiuxiao create/build/run/package/install/doctor/templates` | Does not install itself; packaging is cargo-only today |
 
@@ -87,10 +87,11 @@ unprivileged child processes with no handle to compositor memory.
 - **Snapshot:** `ShellSnapshot` is the plain-data view of apps, pinned/running
   state, clock, palette, DND, launcher/quick-settings state, and layout
   parameters. `jiuxiao-ui` renders it; it never reads config or the catalog.
-- **Rendering:** `ShellUi` returns `Pixmap`s and hit regions. The shell's
-  wallpaper, taskbar, taskbar tint and overlay stay as Skia GPU pixmaps and are
-  wrapped in Smithay `GlesTexture` / `TextureRenderElement`s; the remaining
-  surfaces are converted to `MemoryRenderBuffer`s and uploaded by the GLES
+- **Rendering:** `ShellUi` returns `Pixmap`s and hit regions. The wallpaper,
+  taskbar, overlays, desktop, lock screen, titlebars, Task View, menus, drag
+  feedback and cursor stay as Skia GPU pixmaps and are wrapped in Smithay
+  `GlesTexture` / `TextureRenderElement`s; when the Skia GPU context is absent
+  they are converted to `MemoryRenderBuffer`s and uploaded by the GLES
   renderer. See [`architecture/RENDERING.md`](architecture/RENDERING.md).
 - **Input:** the pointer first leaves the shell when taskbar or an open overlay
   covers the point; otherwise the surface under the pointer is computed from

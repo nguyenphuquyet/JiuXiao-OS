@@ -1,12 +1,10 @@
-﻿//! Built-in lock screen: the compositor hides every client, swallows input
+//! Built-in lock screen: the compositor hides every client, swallows input
 //! and only unlocks after PAM accepts the password.
 use std::{ffi::{c_char, c_int, c_void, CString}, path::Path, sync::mpsc, thread};
 
 use chrono::{Datelike, Local, Timelike};
 use jiuxiao_core::{account, i18n::{tr, trf}};
 use jiuxiao_ui::{components::lock, typography::Fonts};
-use smithay::backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer};
-use smithay::utils::Transform;
 use jiuxiao_gfx::Pixmap;
 
 #[repr(C)]
@@ -82,7 +80,7 @@ pub struct LockScreen {
     status: String,
     pending: Option<mpsc::Receiver<bool>>,
     fonts: Fonts,
-    pub buffer: Option<MemoryRenderBuffer>,
+    pub buffer: Option<Pixmap>,
     size: (i32, i32),
     minute: u32,
     clock_12h: bool,
@@ -129,9 +127,7 @@ impl LockScreen {
             password_len: self.password.as_ref().map(|p| p.chars().count()),
             status: &self.status,
         };
-        self.buffer = lock::render(&view, self.size.0, self.size.1, &self.fonts).map(|p| {
-            MemoryRenderBuffer::from_slice(p.data(), Fourcc::Abgr8888, (self.size.0, self.size.1), 1, Transform::Normal, None)
-        });
+        self.buffer = lock::render(&view, self.size.0, self.size.1, &self.fonts);
     }
 
     pub fn click(&mut self, x: f64, y: f64) {

@@ -1,4 +1,4 @@
-﻿//! Windows-like desktop: icons for ~/Desktop, rubber band, shortcuts,
+//! Windows-like desktop: icons for ~/Desktop, rubber band, shortcuts,
 //! menu actions, icon repositioning, thumbnails and client DnD helpers.
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -18,7 +18,6 @@ use jiuxiao_ui::{
     typography::{FontWeight, Fonts, TextAlign},
     window::RectF,
 };
-use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use jiuxiao_gfx::{Color, Pixmap, PixmapPaint, Transform};
 use xkbcommon::xkb::keysyms as xkb;
 
@@ -92,18 +91,18 @@ pub struct Desktop {
     active: bool,
     dirty: bool,
     /// Drag image, keyed by the dragged files (grabbed one first).
-    ghost: Option<(Vec<PathBuf>, MemoryRenderBuffer)>,
-    label: Option<(String, MemoryRenderBuffer, (f64, f64))>,
-    trash_tile: Option<(bool, Language, MemoryRenderBuffer)>,
+    ghost: Option<(Vec<PathBuf>, Pixmap)>,
+    label: Option<(String, Pixmap, (f64, f64))>,
+    trash_tile: Option<(bool, Language, Pixmap)>,
     dark: bool,
     hover: Option<usize>,
     pending_dnd: bool,
     size: (i32, i32),
     fonts: Fonts,
     icons: IconCache,
-    pub buffer: Option<MemoryRenderBuffer>,
+    pub buffer: Option<Pixmap>,
     /// The context menu has its own layer, composited above everything.
-    pub menu_buffer: Option<MemoryRenderBuffer>,
+    pub menu_buffer: Option<Pixmap>,
     /// The matching release of a press taken by the menu must be dropped.
     pub swallow_release: bool,
     /// The app waiting for the outcome of the menu it asked for.
@@ -214,7 +213,7 @@ impl Desktop {
     }
 
     /// The Trash drop zone; `hot` while the pointer is on it.
-    pub fn trash_tile(&mut self, hot: bool) -> Option<&MemoryRenderBuffer> {
+    pub fn trash_tile(&mut self, hot: bool) -> Option<&Pixmap> {
         let language = current_language();
         if !self.trash_tile.as_ref().is_some_and(|t| t.0 == hot && t.1 == language) {
             let (w, h) = crate::dnd::TRASH_SIZE;
@@ -228,7 +227,7 @@ impl Desktop {
             symbols::draw(&mut pix, Symbol::Delete, 56.0, 38.0, 36.0, Color::WHITE, &self.fonts);
             let label = desktop_text("回收站", "Thùng rác", "Trash");
             self.fonts.draw_centered(&mut pix, FontWeight::Medium, label, 56.0, 74.0, 12.5, Color::WHITE, TextAlign::Center);
-            self.trash_tile = crate::shell::buffer_from_pixmap(&pix).map(|b| (hot, language, b));
+            self.trash_tile = Some((hot, language, pix));
         }
         self.trash_tile.as_ref().map(|t| &t.2)
     }
@@ -236,14 +235,17 @@ impl Desktop {
     /// The image following the pointer, the same for every file drag: the
     /// desktop icon of the file, faded. Several files are stacked, the grabbed
     /// one in front, with a count. `files` are the paths of the drag.
-    pub fn drag_ghost(&mut self, files: &[PathBuf]) -> Option<&MemoryRenderBuffer> {
+    pub fn drag_ghost(&mut self, files: &[PathBuf]) -> Option<&Pixmap> {
         let grabbed = self.drag.as_ref().filter(|d| d.moved).and_then(|d| self.items.get(d.index));
         let first = grabbed.or_else(|| files.first())?.clone();
         let mut order = vec![first.clone()];
         order.extend(files.iter().filter(|file| **file != first).cloned());
         if !self.ghost.as_ref().is_some_and(|g| g.0 == order) {
             let (w, h) = (CELL.0 as u32, CELL.1 as u32);
-            let mut cell = Pixmap::new(w, h)?;
+            // The cell is only an intermediate for the faded stack; keep it
+            // on the CPU so it can be composited into the GPU drag pixmap
+            // without sampling a nested GPU surface.
+            let mut cell = Pixmap::new_raster(w, h)?;
             let layers = order.len().min(paint::DRAG_STACK.len());
             let offsets = &paint::DRAG_STACK[paint::DRAG_STACK.len() - layers..];
             // Back to front, so the grabbed file ends up on top.
@@ -267,13 +269,13 @@ impl Desktop {
                 paint::fill_circle(&mut pix, 80.0, 62.0, 11.0, Color::from_rgba8(45, 110, 240, 235));
                 self.fonts.draw_centered(&mut pix, FontWeight::SemiBold, &order.len().to_string(), 80.0, 62.0, 12.0, Color::WHITE, TextAlign::Center);
             }
-            self.ghost = crate::shell::buffer_from_pixmap(&pix).map(|b| (order, b));
+            self.ghost = Some((order, pix));
         }
         self.ghost.as_ref().map(|g| &g.1)
     }
 
     /// The pill saying what releasing will do, and its size.
-    pub fn drag_label(&mut self, hint: &str) -> Option<(&MemoryRenderBuffer, (f64, f64))> {
+    pub fn drag_label(&mut self, hint: &str) -> Option<(&Pixmap, (f64, f64))> {
         if hint.is_empty() {
             return None;
         }
@@ -283,7 +285,7 @@ impl Desktop {
             paint::fill_rounded_rect(&mut pix, 0.0, 0.0, width, 26.0, 8.0, Color::from_rgba8(30, 32, 40, 225));
             self.fonts.draw_centered(&mut pix, FontWeight::Medium, hint, 10.0, 13.0, 12.0, Color::WHITE, TextAlign::Left);
             let size = (f64::from(pix.width()), f64::from(pix.height()));
-            self.label = crate::shell::buffer_from_pixmap(&pix).map(|b| (hint.to_string(), b, size));
+            self.label = Some((hint.to_string(), pix, size));
         }
         self.label.as_ref().map(|l| (&l.1, l.2))
     }
@@ -315,7 +317,8 @@ impl Desktop {
                 item
             })
             .collect();
-        self.show_menu(items);
+        // A follow-up menu ("Open with") stays beside the item; others open at the pointer.
+        self.show_menu(items, anchor == Anchor::Previous);
         self.menu_target = None;
         self.menu_reply = Some(reply);
         self.paint();
@@ -750,12 +753,12 @@ impl Desktop {
         }
     }
 
-    /// Open the menu at `menu_place`: beside its item, else at its point.
-    fn show_menu(&mut self, items: Vec<ui_menu::Item<MenuAction>>) {
+    /// Open the menu at `menu_place`: beside its item if asked, else at its point.
+    fn show_menu(&mut self, items: Vec<ui_menu::Item<MenuAction>>, beside: bool) {
         let screen = (self.size.0 as f32, self.size.1 as f32);
         match self.menu_place {
-            (Some(item), _) => self.menu.open_beside(item, items, screen, &self.fonts),
-            (None, (x, y)) => self.menu.open(x, y, items, screen, &self.fonts),
+            (Some(item), _) if beside => self.menu.open_beside(item, items, screen, &self.fonts),
+            (_, (x, y)) => self.menu.open(x, y, items, screen, &self.fonts),
         }
     }
 
@@ -778,7 +781,7 @@ impl Desktop {
             items.push(item);
         }
         let target = path.clone();
-        self.show_menu(items);
+        self.show_menu(items, true);
         self.menu_target = Some(target);
     }
 
@@ -809,7 +812,7 @@ impl Desktop {
                 item
             })
             .collect();
-        self.show_menu(items);
+        self.show_menu(items, false);
         self.menu_target = target;
     }
 
@@ -865,10 +868,13 @@ impl Desktop {
         match action {
             MenuAction::Remote(_) => {}
             A::OpenWith => {
-                if let Some(path) = picked.first().cloned() {
-                    let apps = jiuxiao_core::open_with::apps_for(&path);
-                    self.open_with = Some((path, apps, false));
-                    self.show_open_with();
+                // The chooser is its own popup window, not a submenu.
+                if let Some(path) = picked.first() {
+                    if let Ok(mut child) = self.tool("jiuxiao-viewer").arg("--open-with").arg(path).spawn() {
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
+                    }
                 }
             }
             A::OpenApp(_) | A::AlwaysUse => {}
@@ -1270,10 +1276,10 @@ impl Desktop {
         if self.menu.is_open() {
             if let Some(mut top) = Pixmap::new(pix.width(), pix.height()) {
                 self.menu.draw(&mut top, self.dark, &self.fonts);
-                self.menu_buffer = crate::shell::buffer_from_pixmap(&top);
+                self.menu_buffer = Some(top);
             }
         }
-        self.buffer = crate::shell::buffer_from_pixmap(&pix);
+        self.buffer = Some(pix);
     }
 }
 

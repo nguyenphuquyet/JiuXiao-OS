@@ -2,7 +2,6 @@
 
 use jiuxiao_ui::{task_view_layout, TaskViewCard, TaskViewItem};
 use smithay::{
-    backend::renderer::element::memory::MemoryRenderBuffer,
     desktop::Window,
     utils::{Logical, Point, SERIAL_COUNTER},
 };
@@ -12,7 +11,7 @@ use crate::state::JiuXiaoState;
 pub struct TaskView {
     pub windows: Vec<Window>,
     pub cards: Vec<TaskViewCard>,
-    pub buffer: MemoryRenderBuffer,
+    pub buffer: jiuxiao_gfx::Pixmap,
     titles: Vec<String>,
     size: (i32, i32),
     dark: bool,
@@ -81,7 +80,7 @@ impl JiuXiaoState {
         };
         let aspects: Vec<f32> = items.iter().map(|item| item.aspect).collect();
         let cards = task_view_layout(&aspects, width, top, height - bar);
-        let Some(buffer) = self.shell.task_view_buffer(&items, &cards, width, height) else {
+        let Some(buffer) = self.shell.task_view_pixmap(&items, &cards, width, height) else {
             self.close_task_view();
             return;
         };

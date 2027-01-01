@@ -1,14 +1,12 @@
-﻿//! libinput event source and the software cursor images used by the DRM
+//! libinput event source and the software cursor images used by the DRM
 //! backend. The cursor is always painted as a GLES texture element; no DRM
 //! hardware cursor plane is requested.
 
 use smithay::{
     backend::{
-        allocator::Fourcc, libinput::LibinputInputBackend,
-        renderer::element::memory::MemoryRenderBuffer,
+        libinput::LibinputInputBackend,
     },
     reexports::{calloop::EventLoop, input::Libinput},
-    utils::Transform,
 };
 use jiuxiao_gfx::{
     Color, FillRule, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform as SkTransform,
@@ -36,23 +34,11 @@ pub fn install(
     Ok(())
 }
 
-/// Build (or reuse) the software cursor image for `icon`. The returned buffer
-/// is a premultiplied RGBA pixmap, imported to a `GlesTexture` by the renderer
+/// Build the software cursor image for `icon`. The returned pixmap is a
+/// premultiplied RGBA Skia surface, uploaded to a `GlesTexture` by the renderer
 /// on first use.
-pub fn cursor_buffer(icon: ::winit::window::CursorIcon) -> (MemoryRenderBuffer, (i32, i32)) {
-    let (pixmap, hotspot) = cursor_pixmap(icon);
-    let buffer = MemoryRenderBuffer::from_slice(
-        pixmap.data(),
-        // tiny-skia writes premultiplied R,G,B,A bytes. In DRM/smithay terms
-        // that is ABGR8888, while the DRM *scanout* formats are XRGB8888 and
-        // ARGB8888 (see backend::drm::COLOR_FORMATS).
-        Fourcc::Abgr8888,
-        (pixmap.width() as i32, pixmap.height() as i32),
-        1,
-        Transform::Normal,
-        None,
-    );
-    (buffer, hotspot)
+pub fn cursor_buffer(icon: ::winit::window::CursorIcon) -> (Pixmap, (i32, i32)) {
+    cursor_pixmap(icon)
 }
 
 /// Draw the cursor for a winit cursor-shape request. Shapes match the ones the

@@ -196,7 +196,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut queue = connection.new_event_queue();
     let qh = queue.handle();
     connection.display().get_registry(&qh, ());
-    let size = if content.as_ref().is_some_and(|c| c.unsupported()) { (440, 200) } else if content.is_some() { (420, 460) } else { (900, 620) };
+    let size = if content.as_ref().is_some_and(|c| c.unsupported()) { (440, 200) } else if let Some(c) = &content { (460, c.dialog_height()) } else { (900, 620) };
     let mut app = App { content, media, size, pointer: (0.0, 0.0), shm: None, gpu: None, surface: None, shell: None, dirty: false, running: true, decorations: None };
     // Create the window once every global is known.
     queue.roundtrip(&mut app)?;
@@ -211,6 +211,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         manager.get_toplevel_decoration(&top, &qh, ()).set_mode(decoration::Mode::ServerSide);
     }
     if app.media.is_some() { top.set_min_size(560, 420); }
+    // The chooser is a dialog: its size follows its list and is not resizable.
+    if app.content.is_some() {
+        top.set_min_size(app.size.0, app.size.1);
+        top.set_max_size(app.size.0, app.size.1);
+    }
     surface.commit();
     while app.running {
         queue.flush()?;

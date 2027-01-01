@@ -1,11 +1,15 @@
 # Skia GPU UI migration
 
-Status: **in progress** (2026-12-31), on top of the 1.3.7 and 1.3.8 settings
-changes. The application windows render through Skia's GLES backend and present
-with Wayland-EGL. The compositor's wallpaper, taskbar, taskbar tint and
-launcher/Control Center overlay are now drawn into Skia GPU surfaces and enter
-the Smithay scene as `GlesTexture` / `TextureRenderElement`; the remaining
-shell surfaces are still CPU-rasterized.
+Status: **in progress** (2027-01-01), on top of the 1.3.7 and 1.3.8 settings
+changes. Application windows render through Skia's GLES backend and present
+with Wayland-EGL. Every compositor shell surface — wallpaper, taskbar,
+taskbar tint, launcher/Control Center overlay, desktop icons and selection,
+lock screen, Task View, server-side titlebars, compositor menus, drag
+feedback and the cursor — is drawn into a Skia GPU surface and enters the
+Smithay scene as `GlesTexture` / `TextureRenderElement`. A CPU fallback
+(`MemoryRenderBuffer`) remains for when the Skia GPU context is unavailable.
+There is still no display-list/SDF GPU widget-toolkit redesign (see
+[Not done yet](#not-done-yet)).
 
 ## What changed
 
@@ -36,26 +40,57 @@ shell surfaces are still CPU-rasterized.
   `zwp_linux_dmabuf_v1 global advertised`.
 - **Compositor shell GPU path.** After binding its `GlesRenderer`, the winit or
   DRM backend installs a Skia DirectContext for the current EGL context
-  (`jiuxiao_gpu::install_skia_default`). `ShellBuffers` keeps the wallpaper,
-  taskbar, taskbar tint and overlay as `Pixmap`s. `backend/render.rs` wraps a
-  GPU pixmap into a temporary FBO on a Smithay `GlesTexture`, lets Skia blit
-  the surface into it (`Pixmap::present_to_framebuffer`) and submits a
-  `TextureRenderElement`. When the Skia GPU context is unavailable, the same
-  helper falls back to `MemoryRenderBuffer::from_slice`.
+  (`jiuxiao_gpu::install_skia_default`). Shell state keeps its surfaces as
+  `Pixmap`s. `backend/render.rs` wraps a GPU pixmap into a temporary FBO on a
+  Smithay `GlesTexture`, lets Skia blit the surface into it
+  (`Pixmap::present_to_framebuffer`) and submits a `TextureRenderElement`
+  through `shell_element` / `shell_element_sized`. When the Skia GPU context is
+  unavailable, the same helper uploads the pixels through
+  `MemoryRenderBuffer::from_slice`. This now covers the desktop icons and
+  selection, lock screen, server-side titlebars, Task View, compositor menus,
+  drag labels/ghosts and the cursor as well as the earlier wallpaper, taskbar,
+  taskbar tint and launcher/Control Center overlay.
+- **Orientation.** Skia renders into the FBO with the OpenGL bottom-left
+  origin, while Smithay samples shell textures with a top-left origin.
+  `shell_element_sized` therefore wraps the texture as
+  `TextureBuffer::from_texture(..., Transform::Flipped180, ...)`. The app blit
+  to framebuffer 0 bypasses Smithay and keeps the native GL orientation.
+- **Lock screen element order.** `build_scene` builds a front-to-back list.
+  The lock overlay is pushed before the opaque wallpaper so the dimmed lock UI
+  is drawn in front of the wallpaper; previously the wallpaper covered it. A
+  generated or configured wallpaper image is likewise the opaque base of the
+  scene.
+- **Server-side titlebars.** The compositor answers `zxdg_decoration_manager_v1`
+  with `ServerSide` by default and respects clients that request `ClientSide`.
+  JiuXiao applications that never bind the decoration protocol keep their own
+  chrome (`org.jiuxiao.` app IDs), while Gallery/Music media windows
+  explicitly request `ServerSide`; other external clients get SSD unless they
+  ask for CSD. `decorations.rs` renders the titlebar (title, minimize,
+  maximize/restore, close, rounded top corners, hover state) into a Skia
+  `Pixmap`; the scene builder submits it above the client surface with
+  `shell_element_sized` and the same `Flipped180` correction, including scaled
+  copies inside Task View thumbnails. Window bodies are corner-rounded by the
+  client-mask shader. Titlebar hit-testing, drag-to-move and double-click
+  maximize/restore are routed by the compositor's input handlers.
+- **Cursor.** The cursor pixmap is cached with its hotspot and submitted
+  through the same GPU texture path (with the memory fallback); it no longer
+  uses a CPU `MemoryRenderBuffer` in the normal path.
 - Static art that is drawn or pixel-edited before being uploaded into a GPU
   shell surface (the Launchpad/Task View tiles, monogram fallbacks, the
   hand-drawn taskbar avatar and the Wi-Fi level cutout) starts from
   `Pixmap::new_raster` and is then uploaded. This avoids both the empty nested
   image seen when drawing a GPU-backed pixmap into another GPU surface through
   `draw_pixmap` and the GPU->CPU readback that `data()`/`data_mut()` triggers
-  on a GPU pixmap. The underlying nested GPU-to-GPU sampling issue is not
-  fixed.
+  on a GPU pixmap. Drag ghost cells and similar pre-composited art use the same
+  raster-then-upload approach. The underlying nested GPU-to-GPU sampling issue
+  is not fixed.
 - Smithay's renderer and Skia share the compositor's GL context, so the
   compositor resets Skia's cached GL state before each `prepare_frame` and
   before the FBO blit in `Pixmap::present_to_framebuffer`
   (`jiuxiao_gfx::reset_gpu_context` / `context.reset`). The vertically mirrored
-  taskbar seen on the first frame of the initial GPU-shell implementation was
-  not reproduced in the fresh sessions captured after these changes.
+  taskbar seen on the first frame of the initial GPU-shell implementation did
+  not recur after the `Flipped180` fix; later sessions showed every shell
+  surface upright.
 - **GitHub Actions** workflow [`.github/workflows/linux-build.yml`](../.github/workflows/linux-build.yml)
   builds on `ubuntu-24.04` with clang/LLVM, ninja, Python 3 and the
   Wayland/EGL/X11 headers, runs `cargo build --locked` for the eight binaries
@@ -92,36 +127,87 @@ shell surfaces are still CPU-rasterized.
   [`test-reports/2026-12-31-jiuxiao-shell-gpu.png`](test-reports/2026-12-31-jiuxiao-shell-gpu.png).
   The build log is
   [`test-reports/2026-12-31-jiuxiao-shell-gpu-build.log`](test-reports/2026-12-31-jiuxiao-shell-gpu-build.log).
-- Final workspace test run after the shell GPU, static-art and GL-state fixes:
+- Workspace test after the initial shell GPU, static-art and GL-state fixes:
   **187 tests, 0 failed** (Skia CPU path): log
   [`test-reports/2026-12-31-jiuxiao-shell-gpu-tests.log`](test-reports/2026-12-31-jiuxiao-shell-gpu-tests.log).
-- GitHub Actions: the first `feat/skia-gpu` push run
-  (`linux-build`, 52997242634) completed successfully in **4m 58s** and
-  uploaded `jiuxiao-linux-x86_64-skia-gpu` and `jiuxiao-linux-build-logs`.
-  The CI-built binaries were not downloaded into the VM; runtime checks used
-  the VM build. The 7402936 app-EGL run failed before compiling because the
-  host `Cargo.lock` was stale; the lock was then synced from the VM and run
-  52999649880 rebuilt the branch with `--locked`: build, workspace tests and
-  artifact upload succeeded in 9m 59s.
+
+### All-shell GPU follow-up (2027-01-01)
+
+- **Build.** The 1.3.9+add sources (SSD titlebar, compositor menus, the
+  Open-with chooser and File Manager wiring) were built with
+  `cargo build --locked -p jiuxiao-compositor -p jiuxiao-viewer -p jiuxiao-file-manager`:
+  **16m 01s, BUILD_RC=0** after the source sync, then 11.91s incremental.
+  The final clean compositor after removing temporary pointer logging took
+  **4m 13s, BUILD_RC=0**. The temporary logging is not present in the committed
+  tree or the final session log.
+- **Runtime.** Session `jiuxiao-drm-167` (clean final compositor) reports
+  `GPU renderer detected renderer=SVGA3D`, `1280x800` on `Virtual-1`,
+  `zwp_linux_dmabuf_v1 global advertised` and
+  `JiuXiao compositor is ready socket=wayland-1 seat=seat0 backend="drm"`.
+  Log: [`test-reports/2027-01-01-gpu-shell-167-runtime.log`](test-reports/2027-01-01-gpu-shell-167-runtime.log).
+- **Clean desktop.** Wallpaper, taskbar, desktop icons and the cursor render
+  upright through the GPU path
+  ([screenshot](test-reports/2027-01-01-all-gpu-desktop.png) — taken after a
+  pointer move, see the note below).
+- **Lock screen.** Session `jiuxiao-drm-162`: the lock overlay (clock, date,
+  avatar, user name, password field and top-right controls) is visible in
+  front of the wallpaper; unlocking with the account password returns to the
+  desktop
+  ([screenshot](test-reports/2027-01-01-lock-screen-gpu.png)).
+- **Task View.** Session `jiuxiao-drm-161`: `Super+Tab` shows the Task View
+  with upright window thumbnails and scaled GPU titlebars
+  ([screenshot](test-reports/2027-01-01-task-view-gpu.png)).
+- **Menus.** Session `jiuxiao-drm-165`: a desktop icon context menu opens at
+  the pointer ([screenshot](test-reports/2027-01-01-desktop-menu-at-pointer.png)),
+  while the Files taskbar-app menu opened with an off-centre right-click stays
+  anchored to the app icon
+  ([screenshot](test-reports/2027-01-01-taskbar-menu-anchored.png)).
+- **Open-with chooser.** Session `jiuxiao-drm-166`: the new `jiuxiao-viewer
+  --open-with` dialog shows its sections (default, suggested, other apps) and
+  the “Luôn” / “Chỉ một lần” buttons
+  ([screenshot](test-reports/2027-01-01-open-with-chooser.png)). Selecting
+  Gallery and pressing “Chỉ một lần” closed the chooser and spawned
+  `jiuxiao-gallery <file>`; the Gallery window then showed the compositor SSD
+  titlebar upright, with working close control
+  ([screenshot](test-reports/2027-01-01-open-with-gallery-ssd.png)). A Qt 6
+  `fcitx5-configtool` window in the same session also received the compositor
+  SSD titlebar. The right-click “Open with” entry in the desktop menu and File
+  Manager both spawn the viewer; File Manager opens the chooser as a separate
+  window.
+- **Final workspace test.** `cargo test --locked --workspace --no-fail-fast`
+  on the final tree: **187 passed, 0 failed** (21 test-result lines, `TEST_RC=0`).
+  Log: [`test-reports/2027-01-01-jiuxiao-workspace-tests.log`](test-reports/2027-01-01-jiuxiao-workspace-tests.log).
+- **GitHub Actions.** Earlier `feat/skia-gpu` runs: 52997242634 (4m 58s) and
+  52999649880 (9m 59s) succeeded. The 1.3.9 menu and all-GPU follow-up runs
+  are listed in [TESTING.md](TESTING.md).
 
 ## Not done yet
 
-- The compositor-owned desktop icons and selection, lock screen, server-side
-  titlebar, task view, compositor-drawn context menus, drag labels/ghosts and
-  cursor bitmaps still use Skia's **CPU raster** path and upload
-  `MemoryRenderBuffer`s. The GPU shell path also creates fresh shell textures
-  while building each scene rather than caching them across frames, so texture
-  churn is expected and has not been measured.
-- Some VM starts still print one
+- **Texture caching.** The GPU shell path creates a fresh Smithay
+  `GlesTexture` for each shell pixmap while building each scene, including
+  unchanged desktop, taskbar and titlebar surfaces, so texture churn is
+  expected and has not been measured. A per-revision upload cache is the next
+  performance step.
+- **Desktop icon rescan.** `Desktop::sync` is currently called from pointer
+  input, so a fresh DRM session can show wallpaper and taskbar without desktop
+  icons until the pointer first moves in the session; after that the icons
+  appear and stay in sync. This behavior predates the GPU-shell change and is
+  still present.
+- **Shared GL context.** Some VM starts print one
   `GL_INVALID_OPERATION in glBufferData(no buffer bound)` line from Mesa during
-  the first seconds (session `jiuxiao-drm-159` did; session 158 did not), even
-  after the FBO and state resets. Rendering is visibly correct in the captured
-  sessions, but the shared GL context between Smithay and Skia still needs a
-  cleaner ownership split (a shared EGL context or equivalent) to remove the
-  warning.
-- There is no display-list / SDF / Dual Kawase renderer redesign: the existing
-  component drawing code still rasterizes paths through Skia's SkCanvas.
-- The EGL fallback path, bare-metal GPUs, GPU passthrough, multi-output and
-  hotplug were not exercised. No release-build frame-time or VRAM measurement
+  the first seconds, even after the FBO and state resets. Rendering is visibly
+  correct in the captured sessions, but the shared GL context between Smithay
+  and Skia still needs a cleaner ownership split (a shared EGL context or
+  equivalent) to remove the warning.
+- **Nested GPU-to-GPU drawing.** Drawing one GPU-backed `Pixmap` into another
+  GPU `Pixmap` with `draw_pixmap` can produce an empty result. Pre-composited
+  art therefore starts as a raster pixmap and is uploaded; the underlying
+  Skia Ganesh nested-surface issue is not fixed.
+- **No display-list / SDF / Dual Kawase renderer redesign.** The existing
+  component drawing code still rasterizes paths through Skia's SkCanvas. The
+  shell emits no retained display list and there is no SDF rounded-rect/shadow
+  renderer or GPU glyph/icon atlas.
+- **Not exercised:** the EGL fallback path, bare-metal GPUs, GPU passthrough,
+  multi-output and hotplug. No release-build frame-time or VRAM measurement
   was taken; Skia's CPU raster tests are not a performance measurement.
 - Skia's SVG codec was not enabled; SVG icons still go through `resvg` once.

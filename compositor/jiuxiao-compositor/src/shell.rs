@@ -28,13 +28,6 @@ use jiuxiao_ui::{
     components::taskbar::pinned_ids, hit_test, themes::parse_hex, AppView, Flyout, HitRegion, LauncherView, OverlayKind, OverlayPanel,
     PreviewThumbnail, QuickView, ShellAction, ShellSnapshot, ShellUi,
 };
-use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::element::memory::MemoryRenderBuffer,
-    },
-    utils::Transform,
-};
 use jiuxiao_gfx::Pixmap;
 use tracing::{info, warn};
 
@@ -856,17 +849,16 @@ impl ShellHost {
         }
     }
 
-    /// Rasterize the Task View layer drawn above the live thumbnails.
-    pub fn task_view_buffer(
+    /// Render the Task View layer drawn above the live thumbnails.
+    pub fn task_view_pixmap(
         &mut self,
         items: &[jiuxiao_ui::TaskViewItem],
         cards: &[jiuxiao_ui::TaskViewCard],
         width: i32,
         height: i32,
-    ) -> Option<MemoryRenderBuffer> {
+    ) -> Option<Pixmap> {
         let dark = self.snapshot.dark;
-        let pixmap = self.ui.render_task_view(items, cards, width, height, dark)?;
-        buffer_from_pixmap(&pixmap)
+        self.ui.render_task_view(items, cards, width, height, dark)
     }
 
     /// Ensure shell buffers match the current output and scene revision.
@@ -1014,21 +1006,4 @@ fn battery_present() -> bool {
         fs::read_to_string(entry.path().join("type"))
             .is_ok_and(|kind| kind.trim().eq_ignore_ascii_case("Battery"))
     })
-}
-
-pub(crate) fn buffer_from_pixmap(pixmap: &Pixmap) -> Option<MemoryRenderBuffer> {
-    let width = pixmap.width() as i32;
-    let height = pixmap.height() as i32;
-    if width <= 0 || height <= 0 {
-        return None;
-    }
-    Some(MemoryRenderBuffer::from_slice(
-        pixmap.data(),
-        // tiny-skia stores premultiplied RGBA bytes.
-        Fourcc::Abgr8888,
-        (width, height),
-        1,
-        Transform::Normal,
-        None,
-    ))
 }

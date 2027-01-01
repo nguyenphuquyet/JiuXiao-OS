@@ -219,8 +219,10 @@ was VMware `vmwgfx`'s `Virtual-1` at 1280 x 800 @ 60 Hz, with GLES on Mesa
 
 What was not verified in this DRM run: a real hardware GPU, multi-output or
 hotplug, hardware-cursor or direct scan-out, XWayland, IME typing, and a
-release-build frame-time/VRAM budget. The shell UI is still CPU-rasterized;
-the display-list/SDF/Dual Kawase GPU UI redesign is not implemented.
+release-build frame-time/VRAM budget. At the time of this run the shell UI was
+still CPU-rasterized; the later Skia GPU migration supersedes that (see
+[SKIA_GPU.md](SKIA_GPU.md)), while the display-list/SDF/Dual Kawase GPU UI
+redesign is still not implemented.
 
 ### JiuXiao OS 1.1.2 check (2026-12-30)
 
@@ -896,17 +898,49 @@ Additional template smoke tests:
   pointer input
   ([shell GPU](test-reports/2026-12-31-jiuxiao-shell-gpu.png)). The VM workspace
   test run passed **187 tests, 0 failed**
-  ([log](test-reports/2026-12-31-jiuxiao-shell-gpu-tests.log)). Still on the
-  CPU path: desktop icons/selection, lock screen, server-side titlebar, task
-  view, compositor menus, drag labels/ghosts and cursor. Shell textures are
-  currently created per scene build, not cached. Some VM starts still print a
-  single Mesa `GL_INVALID_OPERATION` warning during the first seconds while
-  Smithay and Skia share one GL context; the captured frames were correct.
+  ([log](test-reports/2026-12-31-jiuxiao-shell-gpu-tests.log)). At that point
+  desktop icons/selection, lock screen, server-side titlebar, task view,
+  compositor menus, drag labels/ghosts and cursor were still on the CPU path;
+  the follow-up below moves them onto Skia GPU surfaces. Shell textures are
+  created per scene build, not cached. Some VM starts still print a single
+  Mesa `GL_INVALID_OPERATION` warning during the first seconds while Smithay
+  and Skia share one GL context; the captured frames were correct.
   The display-list/SDF/Dual
   Kawase renderer redesign is not implemented. The EGL fallback, bare-metal
   GPUs, CI-built binaries in the VM and release-build frame-time measurements
   were not exercised. The viewer still has no `WouldBlock` flush retry (only
   File Manager, Settings and Terminal do).
+- **All-shell Skia GPU follow-up (2027-01-01):** the compositor's desktop,
+  lock screen, Task View, SSD titlebars, menus, drag feedback and cursor now
+  also go through Skia GPU pixmaps → `GlesTexture` / `TextureRenderElement`
+  (the CPU `MemoryRenderBuffer` fallback is kept). `Flipped180` accounts for
+  the GL FBO bottom-left origin, and the lock overlay is ordered in front of
+  the opaque wallpaper. The 1.3.9+add sources were applied unchanged; the VM
+  build of compositor/viewer/file-manager took 16m01s (`BUILD_RC=0`), and the
+  final clean compositor rebuild 4m13s. In the DRM VM: the lock screen was
+  visible and unlocked with the account password (session 162), Task View
+  thumbnails were upright (161), the desktop icon menu opened at the pointer
+  and the Files taskbar menu stayed anchored to its icon (165), and the new
+  Open-with chooser listed default/suggested/other apps; selecting Gallery +
+  “Chỉ một lần” spawned `jiuxiao-gallery <file>` with the compositor SSD
+  titlebar whose close button worked (166). The final clean session 167
+  rendered desktop, taskbar, icons and cursor with no temporary pointer
+  logging. An intermediate full run on the all-GPU tree before the 1.3.9 add
+  sources also passed **187 tests, 0 failed**
+  ([log](test-reports/2026-12-31-jiuxiao-all-gpu-tests.log)).
+  Final workspace test: **187 passed, 0 failed** (`TEST_RC=0`)
+  ([log](test-reports/2027-01-01-jiuxiao-workspace-tests.log)). Screenshots:
+  [desktop](test-reports/2027-01-01-all-gpu-desktop.png),
+  [lock](test-reports/2027-01-01-lock-screen-gpu.png),
+  [Task View](test-reports/2027-01-01-task-view-gpu.png),
+  [desktop menu](test-reports/2027-01-01-desktop-menu-at-pointer.png),
+  [taskbar menu](test-reports/2027-01-01-taskbar-menu-anchored.png),
+  [chooser](test-reports/2027-01-01-open-with-chooser.png),
+  [Gallery SSD](test-reports/2027-01-01-open-with-gallery-ssd.png).
+  Still open: per-frame shell texture creation (no upload cache), the
+  intermittent Mesa `GL_INVALID_OPERATION` warning from the shared GL context,
+  the desktop-icon rescan only after the first pointer event, and the
+  display-list/SDF/Dual Kawase redesign.
 
 ### Not smoke-tested
 

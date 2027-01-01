@@ -92,6 +92,32 @@ pub fn apps_for(path: &Path) -> Vec<App> {
     found
 }
 
+/// Desktop file id of the system default for this file's type, if any.
+pub fn default_id(path: &Path) -> Option<String> {
+    let output = Command::new("xdg-mime").args(["query", "default"]).arg(mime(path)).output().ok()?;
+    let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!id.is_empty()).then_some(id)
+}
+
+/// Every installed application that accepts files, whatever types it declares.
+pub fn all_apps() -> Vec<App> {
+    let mut found: Vec<App> = Vec::new();
+    for dir in crate::data_dirs() {
+        for entry in fs::read_dir(dir.join("applications")).into_iter().flatten().flatten() {
+            let text = fs::read_to_string(entry.path()).unwrap_or_default();
+            let main = text.split("\n[Desktop Action").next().unwrap_or("");
+            let field = |key: &str| main.lines().find_map(|l| l.strip_prefix(key));
+            let takes_files = field("Exec=").is_some_and(|e| ["%f", "%F", "%u", "%U"].iter().any(|c| e.contains(c)));
+            let Some(name) = field("Name=") else { continue };
+            if takes_files && field("NoDisplay=") != Some("true") && !found.iter().any(|a| a.name == name) {
+                found.push(App { name: name.to_string(), target: entry.path() });
+            }
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
 /// The command that opens `file` with `app`; the caller spawns it.
 pub fn command(app: &App, file: &Path) -> Command {
     if app.target.extension().is_none() {

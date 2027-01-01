@@ -9,8 +9,8 @@
 //! - the DRM output is initialized with `gbm: None`, so no hardware cursor
 //!   plane exists;
 //! - `FrameFlags::empty()` forbids direct scan-out of overlay/primary planes;
-//! - the cursor is a premultiplied RGBA pixmap imported as a `GlesTexture` and
-//!   drawn as the topmost `MemoryRenderBufferRenderElement`;
+//! - the cursor is a premultiplied RGBA Skia pixmap copied to a `GlesTexture`
+//!   and drawn as the topmost `TextureRenderElement`;
 //! - scan-out formats fall back between `XRGB8888` and `ARGB8888`, both of
 //!   which are supported by vmwgfx (VMware) and virtio-gpu (QEMU).
 
@@ -37,14 +37,7 @@ use smithay::{
             DrmDevice, DrmDeviceFd, DrmEvent, DrmNode,
         },
         egl::{EGLContext, EGLDisplay},
-        renderer::{
-            ImportDma,
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                Kind,
-            },
-            gles::GlesRenderer,
-        },
+        renderer::{ImportDma, gles::GlesRenderer},
         session::{libseat::LibSeatSession, Session},
     },
     output::{Mode as WlMode, Output, PhysicalProperties},
@@ -98,7 +91,7 @@ pub struct DrmState {
     paused: bool,
     vblank_fallback_warned: bool,
     needs_redraw: Arc<AtomicBool>,
-    cursor_cache: HashMap<u8, (MemoryRenderBuffer, (i32, i32))>,
+    cursor_cache: HashMap<u8, (jiuxiao_gfx::Pixmap, (i32, i32))>,
     /// True while the CRTC is switched off for the screen-off setting.
     blanked: bool,
 }
@@ -688,25 +681,15 @@ impl DrmState {
             {
                 if geometry.to_f64().contains(pointer) {
                     let key = cursor_key(cursor_icon);
-                    let (buffer, hotspot) = cursor_cache
+                    let (pixmap, hotspot) = cursor_cache
                         .entry(key)
                         .or_insert_with(|| input::cursor_buffer(cursor_icon));
                     let location = (
                         pointer.x - geometry.loc.x as f64 - hotspot.0 as f64,
                         pointer.y - geometry.loc.y as f64 - hotspot.1 as f64,
                     );
-                    match MemoryRenderBufferRenderElement::from_buffer(
-                        renderer,
-                        location,
-                        buffer,
-                        None,
-                        None,
-                        None,
-                        Kind::Unspecified,
-                    ) {
-                        Ok(element) => {
-                            elements.insert(0, render::JiuXiaoRenderElement::Memory(element))
-                        }
+                    match render::shell_element(renderer, pixmap, location) {
+                        Ok(element) => elements.insert(0, element),
                         Err(error) => warn!(%error, "could not import the cursor texture"),
                     }
                 }

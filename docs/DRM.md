@@ -60,12 +60,15 @@ re-exported by Smithay 0.7.1.
   plane, in that order. `FrameFlags::empty()` disables direct scan-out of
   client buffers, so every frame is composed through GLES into the swapchain.
 - The output is initialized with no hardware cursor-plane GBM device. The
-  cursor is a premultiplied RGBA `MemoryRenderBufferRenderElement` painted
-  topmost in the GLES scene. The same buffer id moves with the pointer, which
-  lets damage tracking cover both the old and new cursor rectangles.
-- Shell pixmaps and real Wayland surfaces are turned into one front-to-back
-  element list by `backend/render.rs`; this scene builder is shared with the
-  winit backend.
+  cursor is a premultiplied Skia GPU pixmap wrapped as a
+  `TextureRenderElement` (with a `MemoryRenderBuffer` CPU fallback) and painted
+  topmost in the GLES scene. The cursor cache moves the same texture with the
+  pointer, which lets damage tracking cover both the old and new cursor
+  rectangles.
+- Every compositor shell pixmap (desktop, lock screen, SSD titlebars, Task
+  View, overlays, menus, drag feedback and cursor) and every real Wayland
+  surface are turned into one front-to-back element list by
+  `backend/render.rs`; this scene builder is shared with the winit backend.
 
 Only one output is active at a time. The code contains output removal and
 reconciliation paths, but multi-monitor and live hotplug behavior have not
@@ -136,14 +139,20 @@ plane.
 
 The UI drawing backend is now `framework/jiuxiao-gfx` (Skia `skia-safe 0.159`)
 instead of tiny-skia. Apps present through Wayland-EGL/Skia GPU, the compositor
-advertises `zwp_linux_dmabuf_v1`, and its wallpaper, taskbar, taskbar tint and
-launcher/Control Center overlay are drawn into Skia GPU surfaces and composed
-as `GlesTexture` / `TextureRenderElement`. Desktop, lock screen, task view,
-server-side titlebar, compositor menus, drag ghosts and cursor are still
-rasterized by Skia on the CPU into `MemoryRenderBuffer`s, which are uploaded as
-textures and composited by GLES. Shell textures are created while building
-each frame rather than cached. There is no `DrawCommand` display-list layer,
-no SDF rounded-rect/shadow renderer, no Dual Kawase FBO chain and no GPU
+advertises `zwp_linux_dmabuf_v1`, and every compositor shell surface
+(wallpaper, taskbar, taskbar tint, launcher/Control Center overlay, desktop,
+lock screen, Task View, server-side titlebar, compositor menus, drag
+feedback and cursor) is drawn into Skia GPU surfaces and composed as
+`GlesTexture` / `TextureRenderElement`. When the Skia GPU context is
+unavailable the same helper uploads the pixmap through
+`MemoryRenderBuffer`. Skia's FBO texture has a bottom-left origin, so the
+helper adds `Transform::Flipped180` when Smithay samples it. The locked scene
+is built front-to-back with the lock overlay before the opaque wallpaper.
+Shell textures are still created while building each scene rather than cached,
+and Smithay and Skia still share one GL context (an intermittent Mesa
+`GL_INVALID_OPERATION in glBufferData(no buffer bound)` warning can appear at
+startup). There is no `DrawCommand` display-list layer, no SDF
+rounded-rect/shadow renderer, no Dual Kawase FBO chain and no GPU
 glyph/icon atlas engine. The blur that exists is the launcher/preview snapshot
 path described above. That larger redesign remains outstanding; see
 [SKIA_GPU.md](SKIA_GPU.md).
