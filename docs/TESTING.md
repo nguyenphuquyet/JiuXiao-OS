@@ -1102,6 +1102,18 @@ Additional template smoke tests:
   ([screenshot](test-reports/2027-01-01-review-146-fix-placeholder.png)); the
   real Settings window had not mapped when the 10 s placeholder expired, so
   handoff and the 1.4.7 icon placeholder were not verified in the VM.
+- **1.4.8 update (2027-01-01):** `JiuXiao_OS_1.4.8.zip` removes the launch
+  placeholder completely (deletes `launch.rs`, drops the placeholder hooks from
+  the compositor state/render/backend) and adds cascade placement for new
+  top-level windows: dialogs stay centred while ordinary windows take the first
+  free slot stepping down/right from the work area, wrapping on each axis and
+  reusing freed slots. Maximized/fullscreen initial placement stays in
+  `state.rs` (`place_stateful_window`, `initial_window_frame`). Code commit
+  `e6206ac` passed CI run 53164629974: **208 passed, 0 failed**, 1 ignored,
+  26 result lines
+  ([test log](test-reports/2027-01-01-review-148-ci-tests.log),
+  [build log](test-reports/2027-01-01-review-148-ci-build.log)); merged into
+  `main` at `b3ec286`. No VM runtime check was run for 1.4.8.
 
 ### Not smoke-tested
 
