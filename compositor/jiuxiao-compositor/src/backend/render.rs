@@ -235,6 +235,7 @@ pub fn prepare_frame(state: &mut JiuXiaoState, size: Size<i32, Physical>) {
     state.shell.refresh_clock();
     state.shell.reload_config_if_changed();
     state.sync_system_decorations();
+    state.paint_launch_placeholders();
     state.shell.ensure_buffers(size.w, size.h);
     // Icon sync must not depend on pointer input: a fresh DRM session has to
     // show the desktop folder before the first mouse move.
@@ -394,6 +395,12 @@ fn build_scene_inner(
         .effects
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("window effects are not compiled"))?;
+    // Launch placeholders sit above the windows, where the new one will be.
+    if state.fullscreen.is_none() {
+        for (pixmap, at) in state.launch_placeholders() {
+            background_elements.push(shell_element_cached(textures, renderer, pixmap, at)?);
+        }
+    }
     background_elements.extend(window_render_elements(
         state,
         render_output,

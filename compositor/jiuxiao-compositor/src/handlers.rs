@@ -99,6 +99,9 @@ impl CompositorHandler for JiuXiaoState {
             }
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
+                // The app id is known by the first commit, so the window
+                // can be given the size of its placeholder.
+                self.adopt_launch(&window);
                 if !window
                     .toplevel()
                     .map(ToplevelSurface::is_initial_configure_sent)
@@ -356,16 +359,10 @@ impl XdgShellHandler for JiuXiaoState {
         let area = self.usable_geometry().unwrap_or_else(|| {
             Rectangle::new(Point::from((0, 0)), smithay::utils::Size::from((1280, 720)))
         });
-        let desired_width = area.size.w.min(960).max(320);
-        let desired_height = area.size.h.min(640).max(240);
-        let cascade = (self.next_cascade % 6) * 24;
+        let frame = crate::launch::initial_window_frame(area, self.next_cascade);
         self.next_cascade = self.next_cascade.wrapping_add(1);
-        let x = area.loc.x + (area.size.w - desired_width).max(0) / 2 + cascade;
-        let y = area.loc.y + (area.size.h - desired_height).max(0) / 2 + cascade;
-        let x = x.min(area.loc.x + (area.size.w - desired_width).max(0));
-        let y = y.min(area.loc.y + (area.size.h - desired_height).max(0));
 
-        self.space.map_element(window.clone(), (x, y), true);
+        self.space.map_element(window.clone(), frame.loc, true);
         self.track_pending_center(&window);
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
         self.focus_window(Some(window), serial, false);

@@ -197,6 +197,8 @@ pub struct JiuXiaoState {
     /// window (for example the 1200 x 804 File Manager) is not left with its
     /// right edge outside the output.
     pending_center: Vec<Window>,
+    /// Loading placeholders of applications that have not drawn yet.
+    pub(crate) launches: Vec<crate::launch::Launch>,
     pub(crate) next_cascade: i32,
 
     pub children: Vec<Child>,
@@ -362,6 +364,7 @@ impl JiuXiaoState {
             desktop_hidden: Vec::new(),
             previous_geometry: Vec::new(),
             pending_center: Vec::new(),
+            launches: Vec::new(),
             next_cascade: 0,
             children: Vec::new(),
             shell_pointer_capture: false,
@@ -602,6 +605,11 @@ impl JiuXiaoState {
         if geometry.size.w <= 0 || geometry.size.h <= 0 {
             return;
         }
+        // A launched app lands exactly where its placeholder was.
+        if self.finish_launch(window) {
+            self.pending_center.retain(|entry| entry != window);
+            return;
+        }
         let titlebar = self.system_decoration_height(window);
         let total_height = geometry.size.h + titlebar;
         let x = area.loc.x + (area.size.w - geometry.size.w).max(0) / 2;
@@ -726,6 +734,7 @@ impl JiuXiaoState {
 
     pub fn remove_window(&mut self, window: &Window) {
         self.space.unmap_elem(window);
+        self.launches.retain(|launch| !launch.belongs_to(window));
         self.minimized.retain(|entry| &entry.window != window);
         self.previous_geometry
             .retain(|(candidate, _)| candidate != window);
@@ -918,6 +927,7 @@ impl JiuXiaoState {
         match self.shell.runtime.launch(id) {
             Ok(child) => {
                 info!(%id, pid = child.id(), "launched application");
+                self.begin_launch(id, child.id());
                 self.children.push(child);
             }
             Err(error) => warn!(%id, %error, "application launch failed"),
@@ -2037,8 +2047,13 @@ impl JiuXiaoState {
     }
 
     pub fn reap_children(&mut self) {
+        let launches = &mut self.launches;
         self.children.retain_mut(|child| match child.try_wait() {
             Ok(Some(status)) => {
+                // A crashed app never draws: take its placeholder away.
+                if !status.success() {
+                    launches.retain(|launch| launch.pid != child.id());
+                }
                 info!(status = %status, "application process exited");
                 false
             }
