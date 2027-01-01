@@ -1091,7 +1091,17 @@ Additional template smoke tests:
   draws fullscreen placeholders above the taskbar, and only shows a placeholder
   for `launch_with_args` when no window exists yet. Code commit `ee23152` passed
   CI run 53157422583 (build + workspace tests); merged into `main` at
-  `5cde6e6`. Still no VM runtime smoke check for 1.4.6.
+  `5cde6e6`. A VM runtime check followed after the merge (see next bullet).
+- **1.4.7 update (2027-01-01):** `JiuXiao_OS_1.4.7.zip` replaces the launch
+  placeholder's skeleton bars with the app icon centred in the frame (shrunk
+  for small frames) and adds `ShellUi::app_icon` for shared icon lookup with
+  the monogram fallback. Code commit `fee1a7f` passed CI run 53160894502;
+  merged into `main` at `bdae5f3`. VM session 177 ran a compositor-only build
+  from `main` 1.4.6 + the fix overlay (before 1.4.7): a delayed Settings
+  launch showed the skeleton placeholder
+  ([screenshot](test-reports/2027-01-01-review-146-fix-placeholder.png)); the
+  real Settings window had not mapped when the 10 s placeholder expired, so
+  handoff and the 1.4.7 icon placeholder were not verified in the VM.
 
 ### Not smoke-tested
 
