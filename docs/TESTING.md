@@ -999,7 +999,8 @@ Additional template smoke tests:
   Making `JiuXiaoState::shell_textures` crate-private removed the
   `private_interfaces` warning; the final incremental compositor build
   (`BUILD_RC=0`, 7m13s) and workspace test rerun still passed **192 tests,
-  0 failed**.
+  0 failed**. GitHub Actions run 53088468503 on `main` for commit `51b1541`
+  passed (`linux-build`, 1m 52s).
 
 ### Not smoke-tested
 
