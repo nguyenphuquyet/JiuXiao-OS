@@ -272,6 +272,12 @@ impl ClientDndGrabHandler for JiuXiaoState {
         if paths.is_empty() {
             return;
         }
+        if self.desktop.over_trash(pos.x as f32, pos.y as f32) {
+            crate::dnd::trash(&paths);
+            self.desktop.refresh();
+            self.shell.invalidate();
+            return;
+        }
         let dir = self.desktop.drop_target(pos.x as f32, pos.y as f32).0;
         let copy = seat.get_keyboard().is_some_and(|keyboard| keyboard.modifier_state().ctrl);
         let (sender, receiver) = std::sync::mpsc::channel();

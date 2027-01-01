@@ -80,7 +80,7 @@ arrow-key navigation with Enter, and the same menu rendering for the desktop,
 File Manager and shell taskbar right-click menus. JiuXiao OS 1.2.5 makes drag
 and drop report what will really happen: the label and pointer shape follow
 whether the app under the pointer accepts the drop; files can be dropped on a
-Trash zone that appears during a drag or on a taskbar button to open them with
+desktop Trash icon or on a taskbar button to open them with
 that app, and other apps' file drags get the same drag tile. It also fixes a
 compositor freeze when an app's drag was released on the desktop; drags that
 stay inside one app are still drawn by that app. The release adds

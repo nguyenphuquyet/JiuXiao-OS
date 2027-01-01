@@ -24,3 +24,6 @@ project owner does not have redistribution rights for them.
 The launcher ring and avatar are drawn in code, not copied from these files.
 Every other system/navigation symbol is an official glyph from the embedded
 `HMSymbolVF.ttf` font.
+
+`places/` holds the empty and full Trash icons supplied by the project owner,
+cropped to the white tile without its grey rim, embedded by the compositor.
