@@ -161,9 +161,21 @@ request server-side decorations get the compositor-drawn titlebar; clients
 that request client-side decorations keep their own chrome. Per-frame texture
 reuse is handled by a shell texture cache keyed on pixmap revision; the
 display-list/SDF GPU widget-toolkit redesign is still ahead.
-Ubuntu builds run in GitHub Actions (`linux-build`); 187 workspace tests pass
+Ubuntu builds run in GitHub Actions (`linux-build`); 192 workspace tests pass
 on the Skia CPU path. See
 [Skia GPU](docs/SKIA_GPU.md).
+
+**HarmonyOS NEXT-inspired design language (1.4.0 source update).** The 1.4.0
+archive adds the design tokens and drawing components under `jiuxiao-ui`:
+`tokens::harmony` (brand `#0A59F7`, 20 px cards, capsule controls, 90/60/40 %
+text hierarchy), a revised light/dark palette and default accent, nine new
+`controls` modules (`harmony`, `layout`, `data`, `overlay`, `extras`, `media`,
+`files`, `settings_kit`, `interact`), a QML token export
+(`framework/jiuxiao-ui/qml/`), the `dls_showcase` preview example, the
+`qml_tokens` integration test, and the `docs/design/DESIGN_LANGUAGE.md` /
+`COMPONENT_STATUS.md` status documents. The components are drawing-only; hit
+testing and state stay with the caller. See
+[Design language](docs/design/DESIGN_LANGUAGE.md).
 
 ## Status at a glance
 

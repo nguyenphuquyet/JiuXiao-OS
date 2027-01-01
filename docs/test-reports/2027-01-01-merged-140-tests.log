@@ -1,0 +1,395 @@
+warning: applications/viewer/Cargo.toml: file `/home/arch/harmony-1.2.1/applications/viewer/src/main.rs` found to be present in multiple build targets:
+  * `bin` target `jiuxiao-gallery`
+  * `bin` target `jiuxiao-music`
+  * `bin` target `jiuxiao-viewer`
+warning: `jiuxiao-viewer` (manifest) generated 1 warning
+warning: use of deprecated associated function `skia_safe::surface::<impl skia_safe::RCHandle<skia_bindings::SkSurface>>::new_raster_direct`: use surfaces::wrap_pixels()
+   --> framework/jiuxiao-gfx/src/lib.rs:657:44
+    |
+657 |                 let mut surface = Surface::new_raster_direct(
+    |                                            ^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated associated function `skia_safe::image::<impl skia_safe::RCHandle<skia_bindings::SkImage>>::from_raster_data`: use images::raster_from_data()
+   --> framework/jiuxiao-gfx/src/lib.rs:687:36
+    |
+687 |                 let image = Image::from_raster_data(
+    |                                    ^^^^^^^^^^^^^^^^
+
+warning: use of deprecated associated function `skia_safe::image::<impl skia_safe::RCHandle<skia_bindings::SkImage>>::from_raster_data`: use images::raster_from_data()
+   --> framework/jiuxiao-gfx/src/lib.rs:893:20
+    |
+893 |             Image::from_raster_data(&info, skia_safe::Data::new_copy(pixels), width * 4)
+    |                    ^^^^^^^^^^^^^^^^
+
+warning: use of deprecated associated function `skia_safe::image::<impl skia_safe::RCHandle<skia_bindings::SkImage>>::from_raster_data`: use images::raster_from_data()
+    --> framework/jiuxiao-gfx/src/lib.rs:1153:12
+     |
+1153 |     Image::from_raster_data(&info, skia_safe::Data::new_copy(coverage), width)
+     |            ^^^^^^^^^^^^^^^^
+
+warning: field `end` is never read
+   --> framework/jiuxiao-gfx/src/lib.rs:160:5
+    |
+158 | pub struct RadialGradient {
+    |            -------------- field in this struct
+159 |     start: Point,
+160 |     end: Point,
+    |     ^^^
+    |
+    = note: `RadialGradient` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `jiuxiao-gfx` (lib) generated 5 warnings
+warning: unused import: `fill`
+ --> framework/jiuxiao-ui/src/controls/extras.rs:7:22
+  |
+7 | use super::harmony::{fill, text};
+  |                      ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `shrink_to_fit` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1247:4
+     |
+1247 | fn shrink_to_fit(fonts: &Fonts, weight: FontWeight, text: &str, size: f32, room: f32) -> f32 {
+     |    ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `label_lines` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1257:4
+     |
+1257 | fn label_lines<'a>(fonts: &Fonts, label: &'a str, size: f32, room: f32) -> Vec<&'a str> {
+     |    ^^^^^^^^^^^
+
+warning: `jiuxiao-ui` (lib) generated 3 warnings (run `cargo fix --lib -p jiuxiao-ui` to apply 1 suggestion)
+   Compiling jiuxiao-compositor v0.1.0 (/home/arch/harmony-1.2.1/compositor/jiuxiao-compositor)
+warning: `jiuxiao-ui` (lib test) generated 3 warnings (3 duplicates)
+warning: `jiuxiao-gfx` (lib test) generated 5 warnings (5 duplicates)
+    Finished `test` profile [optimized + debuginfo] target(s) in 58.64s
+     Running unittests src/main.rs (target/debug/build/jiuxiao-cli/6bd9f2f574678e81/out/jiuxiao-6bd9f2f574678e81)
+
+running 5 tests
+test tests::future_api_level_is_rejected ... ok
+test tests::absolute_and_parent_artifacts_are_rejected ... ok
+test tests::slugs_are_usable_identifiers ... ok
+test tests::manifest_round_trip_and_validation ... ok
+test tests::all_bundled_templates_validate ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/jiuxiao-compositor/55c9f299631ee588/out/jiuxiao_compositor-55c9f299631ee588)
+
+running 23 tests
+test background::tests::matches_by_program_name_and_skips_generic_launchers ... ok
+test decorations::tests::control_hit_boxes_scale_with_titlebar_height ... ok
+test decorations::tests::titlebar_height_scales_with_text_scale ... ok
+test background::tests::base_name_drops_the_directory_and_deleted_marker ... ok
+test desktop::tests::copy_and_move_into_desktop ... ok
+test desktop::tests::unique_paths_keep_extensions ... ok
+test backend::input::tests::directional_cursors_have_distinct_images ... ok
+test desktop::tests::uri_list_round_trips ... ok
+test backend::input::tests::every_cursor_shape_has_visible_pixels ... ok
+test dnd::tests::desktop_takes_only_file_manager_drags ... ok
+test dnd::tests::drags_without_a_source_get_no_verdict ... ok
+test dnd::tests::label_stays_on_screen ... ok
+test dnd::tests::move_follows_the_action_and_ctrl ... ok
+test input::tests::edge_and_corner_zones_map_to_resize_edges ... ok
+test dnd::tests::copy_label_needs_an_app_that_accepts ... ok
+test dnd::tests::trash_and_taskbar_need_local_files ... ok
+test network::tests::default_route_decides_between_cable_and_wifi ... ok
+test input::tests::resize_cursor_matches_edge_direction ... ok
+test taskbar_drag::tests::move_item_shifts_both_ways ... ok
+test taskbar_drag::tests::each_newly_entered_button_moves_once ... ok
+test taskbar_drag::tests::small_movement_stays_a_click ... ok
+test network::tests::quality_maps_to_bars ... ok
+test desktop::tests::icons_can_change_cells_without_colliding ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s
+
+     Running unittests src/lib.rs (target/debug/build/jiuxiao-core/5b995af02cda9ff6/out/jiuxiao_core-5b995af02cda9ff6)
+
+running 47 tests
+test apps::tests::builds_argv_without_a_shell ... ok
+test apps::tests::dropped_files_follow_field_codes ... ok
+test apps::tests::find_executable_uses_path ... ok
+test apps::tests::discovers_entries_in_precedence_order_and_deduplicates ... ok
+test apps::tests::hidden_user_override_keeps_the_system_entry_hidden ... ok
+test apps::tests::parses_standard_fields ... ok
+test apps::tests::percent_escape_and_icon_field_code_work ... ok
+test apps::tests::non_application_entries_are_ignored ... ok
+test apps::tests::split_exec_honors_double_quotes_and_backslashes ... ok
+test apps::tests::search_ranks_name_prefix_and_matches_all_terms ... ok
+test apps::tests::unknown_field_code_is_rejected ... ok
+test apps::tests::unterminated_quote_is_an_error ... ok
+test apps::tests::visibility_rules_are_applied ... ok
+test apps::tests::resolves_icon_from_hicolor_theme ... ok
+test config::tests::invalid_accent_is_rejected ... ok
+test config::tests::defaults_are_valid ... ok
+test config::tests::future_schema_is_rejected ... ok
+test config::tests::invalid_config_is_backed_up_and_defaults_are_used ... ok
+test config::tests::migrates_legacy_taskbar_placement ... ok
+test config::tests::out_of_range_values_are_clamped ... ok
+test config::tests::missing_file_returns_defaults_without_creating_file ... ok
+test config::tests::pinned_apps_keep_their_order_without_duplicates ... ok
+test config::tests::theme_mode_resolution ... ok
+test i18n::tests::locales_map_to_languages ... ok
+test config::tests::round_trip_preserves_values ... ok
+test i18n::tests::lookup_falls_back_to_the_source ... ok
+test i18n::tests::table_is_complete_and_consistent ... ok
+test i18n::tests::templates_reorder_and_keep_argument_braces ... ok
+test ime::tests::defaults_match_the_shared_contract ... ok
+test ime::tests::invalid_macro_entries_are_rejected ... ok
+test ime::tests::imports_legacy_fcitx_options_and_macros ... ok
+test ime::tests::json_round_trip_uses_the_documented_names ... ok
+test ime::tests::paths_are_in_the_harmony_desktop_config_directory ... ok
+test material::tests::all_materials_are_in_safe_ranges ... ok
+test material::tests::defaults_respect_visual_hierarchy ... ok
+test material::tests::sanitize_clamps_unsafe_values ... ok
+test motion::tests::all_curves_start_and_end_at_endpoints ... ok
+test motion::tests::curves_are_monotonic_and_bounded ... ok
+test ime::tests::missing_file_means_defaults_and_unknown_fields_are_ignored ... ok
+test motion::tests::reduced_motion_removes_delay ... ok
+test motion::tests::standard_curve_is_fast_in_the_middle ... ok
+test motion::tests::tokens_use_expected_durations ... ok
+test tests::config_path_ends_with_expected_file ... ok
+test tests::data_dirs_are_deduplicated ... ok
+test theme::tests::gtk_settings_can_switch_back_to_light ... ok
+test theme::tests::settings_key_is_inserted_inside_the_settings_section ... ok
+test theme::tests::gtk_settings_are_updated_without_losing_other_keys ... ok
+
+test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src/main.rs (target/debug/build/jiuxiao-file-manager/cb103ebd0b7090ae/out/jiuxiao_file_manager-cb103ebd0b7090ae)
+
+running 23 tests
+test app::pin_tests::gallery_entry_needs_an_installed_app ... ok
+test app::pin_tests::address_field_edits_at_the_caret ... ok
+test app::pin_tests::right_click_on_blank_chrome_opens_nothing ... ok
+test app::pin_tests::toolbar_menus_open_under_their_button ... ok
+test app::pin_tests::unpin_from_sidebar_menu_persists ... ok
+test dnd::drop_tests::drop_rules ... ok
+test fs::tests::copy_and_rename_use_real_files ... ok
+test fs::tests::drive_usage_is_calculated_safely ... ok
+test fs::tests::file_uris_escape_spaces_and_non_ascii ... ok
+test fs::tests::gallery_scan_lists_only_visible_media ... ok
+test fs::tests::human_sizes_are_stable ... ok
+test fs::tests::mount_parser_keeps_real_mounted_block_devices ... ok
+test fs::tests::names_reject_traversal_and_separators ... ok
+test fs::tests::paste_refuses_folder_into_itself ... ok
+test fs::tests::skip_keeps_the_existing_file ... ok
+test fs::tests::trash_then_restore_round_trips ... ok
+test fs::tests::unique_child_preserves_extensions ... ok
+test fs::tests::uri_lists_round_trip ... ok
+test picker::tests::parses_arguments_and_filters_names ... ok
+test providers::tests::only_apps_that_opt_in_are_listed ... ok
+test app::pin_tests::caret_keeps_to_character_boundaries ... ok
+test app::pin_tests::sidebar_scrolls_to_rows_that_do_not_fit ... ok
+test app::pin_tests::picker_returns_files_folders_and_guards_overwrite ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.42s
+
+     Running unittests src/main.rs (target/debug/build/jiuxiao-file-portal/c055bd5ff4b314ac/out/jiuxiao_file_portal-c055bd5ff4b314ac)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/jiuxiao-gfx/7bae79b6b4cb7817/out/jiuxiao_gfx-7bae79b6b4cb7817)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src/lib.rs (target/debug/build/jiuxiao-gpu/fcb5895495ff21ff/out/jiuxiao_gpu-fcb5895495ff21ff)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/lib.rs (target/debug/build/jiuxiao-runtime/e5302e4707a25a3e/out/jiuxiao_runtime-e5302e4707a25a3e)
+
+running 3 tests
+test tests::missing_application_and_missing_terminal_are_explicit_errors ... ok
+test tests::terminal_entries_are_wrapped_without_a_shell ... ok
+test tests::builds_argv_and_wayland_environment ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/jiuxiao-sdk/adec6976b81e9beb/out/jiuxiao_sdk-adec6976b81e9beb)
+
+running 6 tests
+test tests::future_api_level_is_rejected ... ok
+test tests::invalid_ids_versions_and_duplicate_permissions_are_rejected ... ok
+test tests::theme_snapshot_resolves_system_and_explicit_modes ... ok
+test tests::unavailable_integration_reports_errors_instead_of_faking_success ... ok
+test tests::valid_metadata_passes_and_permissions_are_explicit ... ok
+test tests::window_and_shortcut_requests_validate ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/jiuxiao-settings/855c88a8f5bf0050/out/jiuxiao_settings-855c88a8f5bf0050)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/jiuxiao-terminal/b3445541b83e31b7/out/jiuxiao_terminal-b3445541b83e31b7)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/jiuxiao-ui/ac8de4c4b2930e2c/out/jiuxiao_ui-ac8de4c4b2930e2c)
+
+running 84 tests
+test components::flyouts::tests::calendar_math ... ok
+test components::flyouts::tests::keyboard_has_no_fullscreen_dismiss_region ... ok
+test components::launcher::tests::grid_never_reaches_the_taskbar ... ok
+test components::flyouts::tests::arrow_expands_the_calendar ... ok
+test components::launcher::tests::reference_screen_fits_eight_by_five ... ok
+test components::flyouts::tests::background_menu_lists_apps_and_opens_them ... ok
+test components::flyouts::tests::app_menu_follows_pin_state ... ok
+test components::launcher::tests::launcher_hover_is_independent_of_taskbar_hover ... ok
+test components::launcher::tests::top_taskbar_keeps_the_search_field_visible ... ok
+test components::launcher::tests::short_screens_page_by_the_rows_that_fit ... ok
+test components::settings::tests::formats_capacity ... ok
+test components::settings::tests::display_power_and_device_pages_offer_their_actions ... ok
+test components::settings::tests::ime_actions_update_the_shared_preferences ... ok
+test components::settings::tests::every_page_renders_with_window_controls_and_sidebar ... ok
+test components::settings::tests::new_settings_persist_and_stay_in_range ... ok
+test components::settings::tests::preferences_change_the_configuration_and_stay_valid ... ok
+test components::settings::tests::keyboard_page_renders_controls_macro_editor_and_test_box ... ok
+test components::shell::tests::hit_testing_uses_topmost_region ... ok
+test components::settings::tests::general_page_links_to_the_keyboard_subpage ... ok
+test components::settings::tests::hits_stay_inside_the_window_while_scrolled ... ok
+test components::shell::tests::launcher_paginates_and_exposes_page_actions ... ok
+test components::settings::tests::sub_pages_render_and_reset_keeps_pinned_apps ... ok
+test components::shell::tests::no_overlay_returns_none ... ok
+test components::shell::tests::launcher_renders_cells_and_launch_actions ... ok
+test components::shell::tests::launcher_shows_empty_state_for_unmatched_query ... ok
+test components::shell::tests::power_menu_matches_the_system_session_sections ... ok
+test components::shell::tests::overlay_never_covers_a_top_or_bottom_taskbar ... ok
+test components::shell::tests::taskbar_has_search_apps_and_status_hit_regions ... ok
+test components::shell::tests::taskbar_overflow_never_draws_past_available_space ... ok
+test components::task_view::tests::layout_keeps_every_card_on_screen ... ok
+test components::taskbar::tests::battery_slot_is_removed_when_the_machine_has_no_battery ... ok
+test components::taskbar::tests::default_pins_are_extended_by_running_apps_without_a_cap ... ok
+test components::taskbar::tests::full_taskbar_shrinks_then_overflows ... ok
+test components::taskbar::tests::launcher_ring_and_avatar_are_hand_drawn_artwork ... ok
+test components::taskbar::tests::overflow_pages_fit_the_panel ... ok
+test components::taskbar::tests::reference_width_taskview_and_apps_are_centred ... ok
+test components::shell::tests::wallpaper_fills_requested_size_and_is_opaque ... ok
+test components::shell::tests::window_preview_cards_sit_above_the_app_icon_with_thumbnail_holes ... ok
+test components::taskbar::tests::only_launcher_buttons_open_the_launcher_and_only_status_opens_control_center ... ok
+test controls::icons::tests::loads_png_and_svg_icons ... ok
+test components::taskbar::tests::tray_controls_have_specific_actions_and_hover_material ... ok
+test components::taskbar::tests::system_controls_render_visible_art ... ok
+test controls::icons::tests::embedded_first_party_icons_load_without_an_xdg_theme ... ok
+test controls::interact::tests::brand_colour_is_readable_with_white ... ok
+test controls::interact::tests::keyboard_skips_disabled_and_wraps ... ok
+test controls::interact::tests::release_outside_cancels_click ... ok
+test controls::layout::tests::layouts_stay_inside_their_bounds ... ok
+test navigation::tests::grid_navigation_keeps_columns_and_handles_short_last_row ... ok
+test navigation::tests::step_clamps_at_ends ... ok
+test symbols::tests::catalog_uses_unique_official_names_and_symbol_plane ... ok
+test symbols::tests::file_manager_uses_official_filled_and_quick_tile_outline_glyphs ... ok
+test themes::tests::monogram_colors_are_deterministic ... ok
+test themes::tests::palettes_have_contrasting_text_and_surfaces ... ok
+test themes::tests::parses_valid_hex ... ok
+test tokens::tests::spacing_follows_a_four_pixel_grid ... ok
+test controls::icons::tests::monogram_is_opaque_and_nonempty ... ok
+test controls::icons::tests::missing_icon_uses_monogram_and_is_cached ... ok
+test symbols::tests::every_catalog_symbol_renders_visible_pixels ... ok
+test typography::tests::cjk_fallback_measures_and_draws_mixed_strings ... ok
+test typography::tests::drawing_is_clipped_at_edges ... ok
+test window::geometry::tests::reference_width_matches_measured_rectangles ... ok
+test window::geometry::tests::tab_overflow_shrinks_then_hides_without_losing_active_tab ... ok
+test window::header::tests::toolbar_placement_matches_reference_item_order ... ok
+test window::icons::tests::every_chrome_glyph_has_an_official_symbol_name_and_codepoint ... ok
+test typography::tests::embedded_fonts_load_and_measure ... ok
+test window::icons::tests::official_symbols_are_available_in_the_embedded_font ... ok
+test typography::tests::fit_adds_ellipsis_when_needed ... ok
+test typography::tests::text_actually_changes_pixels ... ok
+test window::render::tests::active_tab_connects_to_the_header ... ok
+test window::render::tests::chrome_hits_cover_tabs_controls_fields_and_enabled_toolbar ... ok
+test window::render::tests::dark_mode_changes_surfaces_without_changing_layout ... ok
+test window::render::tests::contour_repaints_over_opaque_application_content ... ok
+test window::render::tests::hit_test_uses_topmost_region ... ok
+test window::render::tests::focused_field_renders_caret_and_accent_border ... ok
+test window::tests::chrome_tokens_are_sane ... ok
+test window::tests::server_side_is_only_offered_when_available ... ok
+test window::tests::unsupported_server_side_falls_back_to_client_side ... ok
+test window::theme::tests::light_and_dark_text_contrast_remains_readable ... ok
+test window::theme::tests::reference_samples_match_measured_surfaces ... ok
+test window::tokens::tests::chrome_material_is_opaque_by_default ... ok
+test window::tokens::tests::measured_window_geometry_is_consistent ... ok
+test window::render::tests::maximized_windows_paint_square_corners ... ok
+test window::render::tests::render_matches_reference_surface_samples ... ok
+test window::render::tests::rounded_contour_is_visible_on_every_corner_arc ... ok
+
+test result: ok. 84 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.74s
+
+     Running tests/qml_tokens.rs (target/debug/build/jiuxiao-ui/adae33bb24357aec/out/qml_tokens-adae33bb24357aec)
+
+running 1 test
+test qml_colours_match_rust ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/jiuxiao-viewer/ca5cf1395ca6b002/out/jiuxiao_gallery-ca5cf1395ca6b002)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/jiuxiao-viewer/c51a78ef50f00b69/out/jiuxiao_music-c51a78ef50f00b69)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/jiuxiao-viewer/bf6a3f587fef6119/out/jiuxiao_viewer-bf6a3f587fef6119)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests jiuxiao_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests jiuxiao_gfx
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests jiuxiao_gpu
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests jiuxiao_runtime
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests jiuxiao_sdk
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests jiuxiao_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

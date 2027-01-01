@@ -11,6 +11,7 @@ use jiuxiao_core::config::{
 use jiuxiao_core::ime::{ImeConfig, ImeInputMethod, ImeShortcut, ImeToneStyle};
 use jiuxiao_gfx::{Color, Pixmap, PixmapPaint, Transform};
 
+use crate::window::RectF;
 use crate::window::tokens::{
     WINDOW_CONTROL_HEIGHT, WINDOW_CONTROL_RIGHT_INSET, WINDOW_CONTROL_TOP, WINDOW_CONTROL_WIDTH,
 };
@@ -1409,6 +1410,12 @@ impl Canvas<'_> {
         });
     }
 
+    fn harmony_switch(&mut self, x: f32, y: f32, on: bool, t: &Theme, accent: Color) {
+        let mut colors = crate::themes::palette(false, crate::themes::rgb(accent));
+        colors.track = t.control;
+        crate::controls::harmony::switch(self.pixmap, &colors, x, y, on);
+    }
+
     fn row(&mut self, row: &Row, x: f32, y: f32, w: f32, t: &Theme, accent: Color, hover: Option<SettingsAction>) {
         let (left, right) = (x + 18.0, x + w - 18.0);
         let mid = y + row.height() * 0.5;
@@ -1460,9 +1467,7 @@ impl Canvas<'_> {
                 }
                 self.text(FontWeight::Medium, &item.label, left, mid, 13.5, t.text, TextAlign::Left, w * 0.55);
                 if let Some(on) = item.on {
-                    let tx = right - 40.0;
-                    self.rect(tx, mid - 11.0, 40.0, 22.0, 11.0, if on { accent } else { t.control });
-                    paint::fill_circle(self.pixmap, if on { tx + 29.0 } else { tx + 11.0 }, mid, 8.5, rgba([255, 255, 255], 255));
+                    self.harmony_switch(right - 36.0, mid - 10.0, on, t, accent);
                 } else {
                     self.text(FontWeight::Regular, &item.value, right, mid, 13.0, t.muted, TextAlign::Right, w * 0.38);
                 }
@@ -1568,10 +1573,10 @@ impl Canvas<'_> {
                 self.text(FontWeight::Regular, &format!("{percent}%"), right, y + 22.0, 13.0, t.muted, TextAlign::Right, 60.0);
                 let (track_y, track_w) = (y + 52.0, w - 36.0);
                 let filled = track_w * (*percent).min(100) as f32 / 100.0;
-                self.rect(left, track_y - 3.0, track_w, 6.0, 3.0, t.control);
-                self.rect(left, track_y - 3.0, filled, 6.0, 3.0, accent);
-                paint::fill_circle(self.pixmap, left + filled, track_y, 9.0, rgba([255, 255, 255], 255));
-                paint::stroke_circle(self.pixmap, left + filled, track_y, 9.0, accent, 2.0);
+                let mut colors = crate::themes::palette(false, crate::themes::rgb(accent));
+                colors.track = t.control;
+                let track = RectF::new(left, track_y - 10.0, track_w, 20.0);
+                crate::controls::harmony::slider(self.pixmap, &colors, track, filled / track_w);
                 for step in 0..=20u32 {
                     let cx = left + track_w * step as f32 / 20.0;
                     self.hit(cx - track_w / 40.0, track_y - 14.0, track_w / 20.0, 28.0, SettingsAction::SetVolume(step * 5));
@@ -1595,11 +1600,7 @@ impl Canvas<'_> {
             }
             Row::Toggle(label, on, action) => {
                 self.text(FontWeight::Medium, label, left, mid, 13.5, t.text, TextAlign::Left, w - 100.0);
-                let (tw, th) = (40.0, 22.0);
-                let tx = right - tw;
-                self.rect(tx, mid - th * 0.5, tw, th, th * 0.5, if *on { accent } else { t.control });
-                let knob = if *on { tx + tw - 11.0 } else { tx + 11.0 };
-                paint::fill_circle(self.pixmap, knob, mid, 8.5, rgba([255, 255, 255], 255));
+                self.harmony_switch(right - 36.0, mid - 10.0, *on, t, accent);
                 self.hit(x, y, w, row.height(), *action);
             }
             Row::Choice(label, options) => {

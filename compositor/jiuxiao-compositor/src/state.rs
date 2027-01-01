@@ -178,7 +178,7 @@ pub struct JiuXiaoState {
     pub effects: Option<RenderEffects>,
     /// GL textures for unchanged shell pixmaps, reused across scene builds and
     /// cleared whenever the backend's GL context is recreated.
-    pub shell_textures: crate::backend::render::ShellTextureCache,
+    pub(crate) shell_textures: crate::backend::render::ShellTextureCache,
     /// True when `GL_RENDERER` reports llvmpipe, softpipe or swrast. The shared
     /// renderer then avoids multi-pass backdrop blur and heavy post effects.
     pub software_gl: bool,

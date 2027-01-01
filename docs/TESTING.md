@@ -977,6 +977,29 @@ Additional template smoke tests:
   [log](test-reports/2027-01-01-jiuxiao-startup-icon-tests.log)); GitHub
   Actions run 53083052876 on `main` for commit `8ea9958` passed
   (`linux-build`, 1m 45s).
+- **1.4.0 design-language update merged into the repo (2027-01-01):** the
+  supplied `JiuXiao_OS_1.4.0` archive was diffed against git. It was commit
+  `67aa2c0` plus 15 new files and edits to five shared files, with no overlap
+  with the later cache/icon-sync commits. The 20 files were imported into the
+  working tree: `controls::{data,extras,files,harmony,interact,layout,media,overlay,settings_kit}`,
+  `tokens::harmony`, the revised light/dark palette and `#0A59F7` default
+  accent, `components/settings.rs`, `config.rs`, QML tokens, the `dls_showcase`
+  example, the `qml_tokens` test, and `docs/design/DESIGN_LANGUAGE.md` /
+  `COMPONENT_STATUS.md`. Building the extracted archive tree (same sources as
+  the merged working tree) ran `cargo build --locked -p jiuxiao-compositor`:
+  **BUILD_RC=0**, 9m25s
+  ([build log](test-reports/2027-01-01-merged-140-build.log)). Session
+  `jiuxiao-drm-170` ran on SVGA3D with the merged build: both desktop icons
+  were visible at startup and the shell rendered with the 1.4.0 palette
+  ([screenshot](test-reports/2027-01-01-merged-140-startup.png),
+  [runtime log](test-reports/2027-01-01-gpu-shell-170-runtime.log)).
+  Workspace test on the merged repo: **192 passed, 0 failed** (22 result
+  lines, `TEST_RC=0`; five new tests in `layout`, `interact` and
+  `qml_tokens`, [log](test-reports/2027-01-01-merged-140-tests.log)).
+  Making `JiuXiaoState::shell_textures` crate-private removed the
+  `private_interfaces` warning; the final incremental compositor build
+  (`BUILD_RC=0`, 7m13s) and workspace test rerun still passed **192 tests,
+  0 failed**.
 
 ### Not smoke-tested
 

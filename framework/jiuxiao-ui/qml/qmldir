@@ -1,0 +1,2 @@
+module JiuXiao.Design
+singleton JiuXiaoTokens 1.0 JiuXiaoTokens.qml

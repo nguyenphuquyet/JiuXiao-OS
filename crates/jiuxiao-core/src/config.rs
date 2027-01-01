@@ -59,7 +59,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
-            accent: "#3B82F6".into(),
+            accent: "#0A59F7".into(),
             wallpaper: String::new(),
             reduce_motion: false,
             high_contrast: false,

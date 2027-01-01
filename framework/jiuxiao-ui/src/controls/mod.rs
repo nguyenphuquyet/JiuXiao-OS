@@ -1,5 +1,14 @@
 //! Reusable drawing primitives, vector glyphs, and icon resolution.
 
+pub mod harmony;
+pub mod interact;
+pub mod layout;
+pub mod data;
+pub mod files;
+pub mod settings_kit;
+pub mod media;
+pub mod extras;
+pub mod overlay;
 pub mod icons;
 pub mod menu;
 pub mod paint;

@@ -68,37 +68,37 @@ pub fn palette(dark: bool, accent: [u8; 3]) -> Palette {
             dark,
             accent,
             accent_soft: with_alpha(accent, 56),
-            text: rgba([244, 246, 251], 255),
-            text_muted: rgba([176, 181, 194], 255),
-            text_subtle: rgba([128, 134, 148], 255),
-            panel: rgba([27, 29, 36], 255),
-            panel_border: rgba([255, 255, 255], 24),
-            tile: rgba([255, 255, 255], 14),
-            tile_hover: rgba([255, 255, 255], 28),
-            tile_selected: rgba([255, 255, 255], 38),
-            control_bg: rgba([255, 255, 255], 18),
-            control_bg_hover: rgba([255, 255, 255], 34),
-            shadow: rgba([0, 0, 0], 120),
-            track: rgba([255, 255, 255], 30),
+            text: rgba([255, 255, 255], 229),
+            text_muted: rgba([255, 255, 255], 153),
+            text_subtle: rgba([255, 255, 255], 102),
+            panel: rgba([32, 34, 36], 255),
+            panel_border: rgba([255, 255, 255], 26),
+            tile: rgba([255, 255, 255], 20),
+            tile_hover: rgba([255, 255, 255], 31),
+            tile_selected: rgba([255, 255, 255], 41),
+            control_bg: rgba([255, 255, 255], 25),
+            control_bg_hover: rgba([255, 255, 255], 38),
+            shadow: rgba([0, 0, 0], 128),
+            track: rgba([255, 255, 255], 38),
             on_accent: rgba([255, 255, 255], 255),
         }
     } else {
         Palette {
             dark,
             accent,
-            accent_soft: with_alpha(accent, 42),
-            text: rgba([24, 28, 38], 255),
-            text_muted: rgba([88, 94, 110], 255),
-            text_subtle: rgba([126, 132, 146], 255),
-            panel: rgba([248, 249, 252], 255),
-            panel_border: rgba([255, 255, 255], 190),
-            tile: rgba([255, 255, 255], 160),
-            tile_hover: rgba([255, 255, 255], 230),
-            tile_selected: rgba([255, 255, 255], 245),
-            control_bg: rgba([255, 255, 255], 170),
-            control_bg_hover: rgba([255, 255, 255], 240),
-            shadow: rgba([20, 24, 40], 48),
-            track: rgba([20, 24, 40], 28),
+            accent_soft: with_alpha(accent, 26),
+            text: rgba([0, 0, 0], 229),
+            text_muted: rgba([0, 0, 0], 153),
+            text_subtle: rgba([0, 0, 0], 102),
+            panel: rgba([241, 243, 245], 255),
+            panel_border: rgba([255, 255, 255], 204),
+            tile: rgba([255, 255, 255], 204),
+            tile_hover: rgba([255, 255, 255], 242),
+            tile_selected: rgba([255, 255, 255], 255),
+            control_bg: rgba([0, 0, 0], 13),
+            control_bg_hover: rgba([0, 0, 0], 26),
+            shadow: rgba([0, 0, 0], 40),
+            track: rgba([0, 0, 0], 25),
             on_accent: rgba([255, 255, 255], 255),
         }
     }
@@ -166,3 +166,26 @@ mod tests {
     }
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    System,
+}
+
+/// Resolve the user's choice; high contrast removes translucent text.
+pub fn resolve(mode: ThemeMode, system_dark: bool, high_contrast: bool, accent: [u8; 3]) -> Palette {
+    let dark = match mode {
+        ThemeMode::Light => false,
+        ThemeMode::Dark => true,
+        ThemeMode::System => system_dark,
+    };
+    let mut p = palette(dark, accent);
+    if high_contrast {
+        p.text = with_alpha(p.text, 255);
+        p.text_muted = p.text;
+        p.text_subtle = p.text;
+    }
+    p
+}

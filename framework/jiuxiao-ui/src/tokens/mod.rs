@@ -47,6 +47,29 @@ pub const WINDOW_SHADOW_ALPHA_UNFOCUSED: f32 = 0.24;
 pub const TASKBAR_DEFAULT_HEIGHT: i32 = 56;
 pub const TASKBAR_SEARCH_WIDTH: f32 = 148.0;
 
+/// HarmonyOS NEXT inspired tokens used by `controls::harmony`.
+pub mod harmony {
+    pub const BRAND: [u8; 3] = [10, 89, 247];
+    pub const SUCCESS: [u8; 3] = [100, 187, 92];
+    pub const WARNING: [u8; 3] = [237, 111, 33];
+    pub const DANGER: [u8; 3] = [232, 64, 38];
+
+    pub const RADIUS_CHECK: f32 = 6.0;
+    pub const RADIUS_FIELD: f32 = 16.0;
+    pub const RADIUS_CARD: f32 = 20.0;
+
+    pub const CONTROL_SMALL: f32 = 28.0;
+    pub const CONTROL: f32 = 40.0;
+
+    pub const TEXT_CAPTION: f32 = 12.0;
+    pub const TEXT_BODY: f32 = 14.0;
+    pub const TEXT_BODY_LARGE: f32 = 16.0;
+    pub const TEXT_TITLE: f32 = 20.0;
+    pub const TEXT_HEADLINE: f32 = 30.0;
+
+    pub const PRESSED_SCALE: f32 = 0.95;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
