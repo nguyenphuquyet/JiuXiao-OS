@@ -23,6 +23,12 @@ use xkbcommon::xkb::keysyms as xkb;
 
 const CELL: (f32, f32) = (96.0, 104.0);
 const DRAG_DISTANCE: f32 = 5.0;
+/// File name of the virtual Trash icon. Hidden, so no listed file can collide.
+const TRASH_ICON: &str = ".jiuxiao-trash";
+
+fn is_trash_icon(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == TRASH_ICON)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
@@ -38,6 +44,8 @@ enum MenuAction {
     Paste,
     Rename,
     Trash,
+    EmptyTrash,
+    ConfirmEmptyTrash,
     NewFolder,
     NewFile,
     Refresh,
@@ -176,6 +184,12 @@ impl Desktop {
         self.rename.is_some()
     }
 
+    /// Whether the point is on the Trash icon (and it is not the one dragged).
+    pub fn over_trash_icon(&self, x: f32, y: f32) -> bool {
+        self.item_at(x, y).is_some_and(|i| is_trash_icon(&self.items[i])
+            && !self.drag.as_ref().is_some_and(|d| d.moved && d.index == i))
+    }
+
     /// A folder that would receive a drop at this point.
     fn folder_under(&self, x: f32, y: f32) -> Option<usize> {
         self.item_at(x, y).filter(|i| !self.selected.contains(i) && self.items[*i].is_dir())
@@ -200,7 +214,7 @@ impl Desktop {
         if self.selected.contains(&drag.index) {
             self.selected_paths().into_iter().collect()
         } else {
-            self.items.get(drag.index).cloned().into_iter().collect()
+            self.items.get(drag.index).filter(|p| !is_trash_icon(p)).cloned().into_iter().collect()
         }
     }
 
@@ -368,6 +382,7 @@ impl Desktop {
             .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
             .collect();
         items.sort_by_key(|p| (!p.is_dir(), p.file_name().map(|n| n.to_ascii_lowercase())));
+        items.insert(0, self.dir.join(TRASH_ICON));
         self.items = items;
         self.band = None;
         self.drag = None;
@@ -459,6 +474,7 @@ impl Desktop {
         self.selected
             .iter()
             .filter_map(|&i| self.items.get(i).cloned())
+            .filter(|p| !is_trash_icon(p))
             .collect()
     }
 
@@ -744,7 +760,7 @@ impl Desktop {
         let paths: Vec<PathBuf> = if self.selected.contains(&drag.index) {
             self.selected_paths().into_iter().collect()
         } else {
-            self.items.get(drag.index).cloned().into_iter().collect()
+            self.items.get(drag.index).filter(|p| !is_trash_icon(p)).cloned().into_iter().collect()
         };
         if paths.is_empty() {
             None
@@ -793,7 +809,9 @@ impl Desktop {
         self.menu_place = (item, (x, y));
         use MenuAction as A;
         let mut items = Vec::new();
-        if target.is_some() {
+        if target.as_ref().is_some_and(|p| is_trash_icon(p)) {
+            items.extend([A::Open, A::EmptyTrash]);
+        } else if target.is_some() {
             items.push(A::Open);
             if target.as_ref().is_some_and(|p| p.is_file()) {
                 items.push(A::OpenWith);
@@ -848,6 +866,23 @@ impl Desktop {
                 self.show_open_with();
                 return;
             }
+            MenuAction::Open if target.as_ref().is_some_and(|p| is_trash_icon(p)) => {
+                if let Some(path) = &target {
+                    self.open_path(path);
+                }
+                return;
+            }
+            MenuAction::EmptyTrash => {
+                // Deleting is permanent, so ask with a second menu.
+                let (icon, _) = menu_meta(MenuAction::ConfirmEmptyTrash);
+                let item = ui_menu::Item::new(menu_label(MenuAction::ConfirmEmptyTrash), icon, MenuAction::ConfirmEmptyTrash);
+                self.show_menu(vec![item], true);
+                return;
+            }
+            MenuAction::ConfirmEmptyTrash => {
+                let _ = Command::new("gio").args(["trash", "--empty"]).status();
+                return;
+            }
             _ => {}
         }
         use MenuAction as A;
@@ -866,7 +901,7 @@ impl Desktop {
             None => Vec::new(),
         };
         match action {
-            MenuAction::Remote(_) => {}
+            MenuAction::Remote(_) | A::EmptyTrash | A::ConfirmEmptyTrash => {}
             A::OpenWith => {
                 // The chooser is its own popup window, not a submenu.
                 if let Some(path) = picked.first() {
@@ -938,6 +973,14 @@ impl Desktop {
     }
 
     fn open_path(&self, path: &Path) {
+        if is_trash_icon(path) {
+            if let Ok(mut child) = self.tool("jiuxiao-file-manager").arg("trash:///").spawn() {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            return;
+        }
         let desktop_entry = path.extension().is_some_and(|e| e == "desktop");
         if path.is_dir() {
             if let Ok(mut child) = self.tool("jiuxiao-file-manager").arg(path).spawn() {
@@ -970,7 +1013,8 @@ impl Desktop {
     }
 
     pub fn open_selection(&mut self) {
-        for path in self.selected_paths() {
+        let picked: Vec<PathBuf> = self.selected.iter().filter_map(|&i| self.items.get(i).cloned()).collect();
+        for path in picked {
             self.open_path(&path);
         }
     }
@@ -1025,6 +1069,9 @@ impl Desktop {
     }
 
     fn begin_rename_path(&mut self, path: PathBuf) {
+        if is_trash_icon(&path) {
+            return;
+        }
         let text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let cursor = text.len();
         self.rename = Some(RenameState {
@@ -1156,7 +1203,10 @@ impl Desktop {
         let blue = |a| Color::from_rgba8(10, 110, 255, a);
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut label = name.clone();
-        if path.extension().is_some_and(|e| e == "desktop") {
+        if is_trash_icon(path) {
+            label = desktop_text("回收站", "Thùng rác", "Trash").to_string();
+            symbols::draw(pix, Symbol::Delete, x + 48.0, y + 38.0, 46.0, white, &self.fonts);
+        } else if path.extension().is_some_and(|e| e == "desktop") {
             let text = fs::read_to_string(path).unwrap_or_default();
             let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(str::to_string);
             label = field("Name=").unwrap_or(name);
@@ -1297,6 +1347,7 @@ fn menu_meta(action: MenuAction) -> (Symbol, Option<&'static str>) {
         A::Paste => (Symbol::Paste, Some("Ctrl+V")),
         A::Rename => (Symbol::Rename, Some("F2")),
         A::Trash => (Symbol::Delete, Some("Del")),
+        A::EmptyTrash | A::ConfirmEmptyTrash => (Symbol::Delete, None),
         A::NewFolder => (Symbol::Folder, None),
         A::NewFile => (Symbol::Document, None),
         A::Refresh => (Symbol::Refresh, Some("F5")),
@@ -1313,6 +1364,8 @@ fn menu_label(action: MenuAction) -> &'static str {
         MenuAction::Copy => tr("复制"),
         MenuAction::Paste => tr("粘贴"),
         MenuAction::Rename => tr("重命名"),
+        MenuAction::EmptyTrash => desktop_text("清空回收站…", "Dọn sạch thùng rác…", "Empty Trash…"),
+        MenuAction::ConfirmEmptyTrash => desktop_text("确认永久删除", "Xác nhận xoá vĩnh viễn", "Delete permanently"),
         MenuAction::Trash => desktop_text("移至回收站", "Chuyển vào Thùng rác", "Move to Trash"),
         MenuAction::NewFolder => tr("新建文件夹"),
         MenuAction::NewFile => tr("新建文本文档"),

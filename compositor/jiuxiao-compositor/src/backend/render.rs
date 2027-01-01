@@ -587,6 +587,13 @@ fn build_scene_inner(
         elements = task_view_elements(textures, state, view, buffers, effects, renderer)?;
     }
 
+    // Notification popups sit above windows and below drag feedback.
+    for (index, x, y) in state.popup_places() {
+        if let Some(popup) = state.shell.popups.get(index) {
+            elements.insert(0, shell_element_cached(textures, renderer, &popup.pixmap, (x, y))?);
+        }
+    }
+
     // Trash zone, then the drag icon, then the label, each above the last.
     if let (Some((x, y)), Some(pointer)) = (state.trash_zone(), state.seat.get_pointer()) {
         let hot = state.in_trash_zone(pointer.current_location());

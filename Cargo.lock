@@ -1276,6 +1276,7 @@ dependencies = [
  "jiuxiao-gfx",
  "jiuxiao-gpu",
  "jiuxiao-runtime",
+ "jiuxiao-system",
  "jiuxiao-ui",
  "libc",
  "smithay",

@@ -1894,6 +1894,13 @@ impl JiuXiaoState {
             }
             ShellAction::ToggleDarkMode => self.shell.toggle_dark_mode(),
             ShellAction::ToggleDoNotDisturb => self.shell.toggle_dnd(),
+            ShellAction::Screenshot => {
+                self.shell.close_overlays();
+                self.shell.screenshot_unavailable();
+            }
+            ShellAction::OpenNotice(id) => self.shell.open_notice(id),
+            ShellAction::DismissNotice(id) => self.shell.dismiss_notice(id),
+            ShellAction::ClearNotices => self.shell.clear_notices(),
             ShellAction::ToggleTaskbarPosition => self.shell.toggle_taskbar_position(),
             ShellAction::ToggleTaskbarOverflow => self.shell.toggle_taskbar_overflow(),
             ShellAction::TaskbarOverflowPage(delta) => {

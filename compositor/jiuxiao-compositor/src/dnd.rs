@@ -197,6 +197,31 @@ impl JiuXiaoState {
         })
     }
 
+    /// Top-left corner of every visible popup, as `(index, x, y)`.
+    pub fn popup_places(&self) -> Vec<(usize, f64, f64)> {
+        use crate::popup::{GAP, MARGIN, SIZE};
+        if self.lock.is_some() || self.fullscreen.is_some() || self.task_view_open
+            || self.shell.any_overlay_open()
+        {
+            return Vec::new();
+        }
+        let Some(buffers) = self.shell.buffers.as_ref() else { return Vec::new() };
+        let (width, height) = (f64::from(buffers.width), f64::from(buffers.height));
+        let bar = f64::from(buffers.taskbar_y);
+        let bottom = if bar > height * 0.5 { bar.min(height) } else { height };
+        (0..self.shell.popups.len())
+            .map(|i| (i, width - SIZE.0 - MARGIN, bottom - MARGIN - SIZE.1 - (SIZE.1 + GAP) * i as f64))
+            .collect()
+    }
+
+    /// The popup under the pointer: `(notification id, on its close button)`.
+    pub fn popup_at(&self, pos: Point<f64, Logical>) -> Option<(u32, bool)> {
+        use crate::popup::{CLOSE, SIZE};
+        self.popup_places().into_iter()
+            .find(|&(_, x, y)| pos.x >= x && pos.x < x + SIZE.0 && pos.y >= y && pos.y < y + SIZE.1)
+            .and_then(|(i, x, _)| Some((self.shell.popups.get(i)?.id, pos.x >= x + SIZE.0 - CLOSE)))
+    }
+
     /// Top-left of the Trash zone, shown in the bottom-right corner while
     /// files are being dragged.
     pub fn trash_zone(&self) -> Option<(f64, f64)> {
@@ -254,6 +279,9 @@ impl JiuXiaoState {
         }
         if self.over_window(pos) {
             return Zone::Blocked;
+        }
+        if self.desktop.over_trash_icon(pos.x as f32, pos.y as f32) {
+            return Zone::Trash;
         }
         let (target, name) = self.desktop.drop_target(pos.x as f32, pos.y as f32);
         Zone::Desktop { folder: (target != self.desktop.dir()).then_some(name) }

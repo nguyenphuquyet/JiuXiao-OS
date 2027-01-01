@@ -2,6 +2,8 @@
 
 pub(super) const STRINGS: &[(&str, &str, &str)] = &[
     ("通知中心", "Trung tâm", "Center"),
+    ("截屏", "Chụp ảnh", "Screenshot"),
+    ("锁屏键", "Khóa máy", "Lock screen"),
     ("最近使用", "Gần đây", "Recent"),
     ("全部清除", "Xoá tất cả", "Clear all"),
     ("没有通知", "Không có thông báo", "No notifications"),

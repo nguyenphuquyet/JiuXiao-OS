@@ -1429,6 +1429,10 @@ impl FileManagerApp {
 
     /// Command-line / deep-link target: a path, `file://` URI or `jiuxiao-files:///path`.
     pub fn open_argument(&mut self, argument: &str) {
+        if argument == "trash:///" {
+            self.open_location(Location::Trash);
+            return;
+        }
         let raw = argument.strip_prefix("file://").or_else(|| argument.strip_prefix("jiuxiao-files://"));
         let path = match raw {
             Some(encoded) => std::path::PathBuf::from(percent_decode(encoded)),

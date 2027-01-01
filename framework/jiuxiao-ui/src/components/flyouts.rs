@@ -358,7 +358,23 @@ fn draw_calendar(canvas: &mut Canvas, snapshot: &ShellSnapshot, offset: i32, wid
     canvas.button(x + w - 44.0, top + 11.0, 30.0, 30.0, snapshot.dnd, ShellAction::ToggleDoNotDisturb);
     let color = if snapshot.dnd { rgba([255, 255, 255], 255) } else { canvas.ink };
     canvas.icon(bell, x + w - 29.0, top + 26.0, 16.0, color);
-    canvas.text(FontWeight::Regular, tr("暂无新通知"), x + w * 0.5, top + notices_h * 0.5 + 12.0, 13.0, canvas.muted, TextAlign::Center);
+    if snapshot.notices.is_empty() {
+        canvas.text(FontWeight::Regular, tr("暂无新通知"), x + w * 0.5, top + notices_h * 0.5 + 12.0, 13.0, canvas.muted, TextAlign::Center);
+    } else {
+        canvas.button(x + w - 150.0, top + 13.0, 98.0, 26.0, false, ShellAction::ClearNotices);
+        canvas.text(FontWeight::Medium, tr("全部清除"), x + w - 101.0, top + 26.0, 12.0, canvas.muted, TextAlign::Center);
+        let rows = ((notices_h - 48.0) / 44.0).max(1.0) as usize;
+        for (i, (id, title, body)) in snapshot.notices.iter().take(rows).enumerate() {
+            let ry = top + 48.0 + 44.0 * i as f32;
+            canvas.button(x + 10.0, ry, w - 56.0, 42.0, false, ShellAction::OpenNotice(*id));
+            let title = canvas.fonts.fit(FontWeight::SemiBold, title, 13.0, w - 80.0);
+            canvas.text(FontWeight::SemiBold, &title, x + 18.0, ry + 13.0, 13.0, canvas.ink, TextAlign::Left);
+            let body = canvas.fonts.fit(FontWeight::Regular, body, 12.0, w - 80.0);
+            canvas.text(FontWeight::Regular, &body, x + 18.0, ry + 31.0, 12.0, canvas.muted, TextAlign::Left);
+            canvas.button(x + w - 42.0, ry + 6.0, 30.0, 30.0, false, ShellAction::DismissNotice(*id));
+            canvas.icon(Symbol::Close, x + w - 27.0, ry + 21.0, 12.0, canvas.ink);
+        }
+    }
 
     let y = top + notices_h + gap;
     canvas.panel(x, y, w, date_h);
@@ -421,82 +437,90 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
     };
     c.hit(0.0, 0.0, width as f32, height as f32, ShellAction::CloseOverlay);
     let w = 344.0;
-    let h = match s.cc_page { CcPage::Main => 360.0, CcPage::Sound => 250.0, CcPage::Wlan => 170.0 };
+    let h = match s.cc_page { CcPage::Main => 384.0, CcPage::Wlan => 170.0 };
     let (x, y) = ((width as f32 - w - 8.0).max(4.0), panel_top(s, height as f32, h));
-    c.panel(x, y, w, h);
+    // Frosted panel: translucent, with a thin light edge.
+    let (fill, border, tile, circle, round, track) = if s.dark {
+        (rgba([36, 38, 44], 246), rgba([255, 255, 255], 30), rgba([255, 255, 255], 20),
+            rgba([255, 255, 255], 24), rgba([255, 255, 255], 44), rgba([255, 255, 255], 36))
+    } else {
+        (rgba([214, 215, 219], 246), rgba([255, 255, 255], 150), rgba([255, 255, 255], 80),
+            rgba([0, 0, 0], 18), rgba([255, 255, 255], 255), rgba([0, 0, 0], 40))
+    };
+    paint::fill_rounded_rect(&mut c.pixmap, x, y, w, h, 18.0, fill);
+    paint::stroke_rounded_rect(&mut c.pixmap, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 17.5, border, 1.0);
     c.hit(x, y, w, h, ShellAction::Consume);
-    let card = if s.dark { rgba([255, 255, 255], 28) } else { rgba([255, 255, 255], 255) };
     let white = rgba([255, 255, 255], 255);
-    let title = match s.cc_page { CcPage::Main => tr("控制中心"), CcPage::Sound => tr("声音"), CcPage::Wlan => "WLAN" };
-    c.text(FontWeight::SemiBold, title, x + 24.0, y + 32.0, 18.0, c.ink, TextAlign::Left);
-    // Round icon, filled with the accent colour when on.
-    let dot = |c: &mut Canvas, cx: f32, cy: f32, icon: Symbol, on: bool| {
-        paint::fill_circle(&mut c.pixmap, cx, cy, 22.0, if on { c.accent } else { card });
-        c.icon(icon, cx, cy, 22.0, if on { white } else { c.ink });
-    };
-    // A capsule slider made of 20 click targets.
-    let slider = |c: &mut Canvas, left: f32, top: f32, len: f32, value: u8, icon: Symbol, action: fn(u8) -> ShellAction| {
-        paint::fill_rounded_rect(&mut c.pixmap, left, top, len, 40.0, 20.0, rgba([150, 156, 168], 90));
-        let fill = (len * f32::from(value.min(100)) / 100.0).max(40.0);
-        paint::fill_rounded_rect(&mut c.pixmap, left, top, fill, 40.0, 20.0, white);
-        c.icon(icon, left + 26.0, top + 20.0, 20.0, rgba([20, 24, 32], 255));
-        for i in 0..20u8 {
-            c.hit(left + len * f32::from(i) / 20.0, top, len / 20.0, 40.0, action((i + 1) * 5));
-        }
-    };
+    let black = rgba([20, 20, 22], 255);
     let state = s.control;
-    let page = if s.cc_page == CcPage::Sound { "sound" } else { "wlan" };
-    let settings_row = |c: &mut Canvas, label: &str| {
-        c.text(FontWeight::Medium, label, x + 24.0, y + h - 28.0, 14.0, c.ink, TextAlign::Left);
-        c.icon(Symbol::Settings, x + w - 34.0, y + h - 28.0, 18.0, c.ink);
-        c.hit(x + 12.0, y + h - 46.0, w - 24.0, 36.0, ShellAction::OpenSettingsPage(page));
-    };
-    if s.cc_page != CcPage::Main {
-        c.button(x + w - 46.0, y + 17.0, 30.0, 30.0, false, ShellAction::ControlPage(CcPage::Main));
-        c.icon(Symbol::Close, x + w - 31.0, y + 32.0, 14.0, c.ink);
-    }
+    let title = match s.cc_page { CcPage::Main => tr("控制中心"), CcPage::Wlan => "WLAN" };
+    c.text(FontWeight::SemiBold, title, x + 25.0, y + 33.0, 18.0, c.ink, TextAlign::Left);
     match s.cc_page {
         CcPage::Main => {
-            c.button(x + w - 46.0, y + 17.0, 30.0, 30.0, false, ShellAction::OpenSettings);
-            c.icon(Symbol::Settings, x + w - 31.0, y + 32.0, 20.0, c.ink);
-            // Two columns of equal tiles, then two sliders of equal length,
-            // all inside the same 16px margin with 12px gaps.
+            // Editing the layout is not supported yet, so the pencil is only drawn.
+            c.icon(Symbol::Rename, x + 267.0, y + 33.0, 20.0, c.ink);
+            c.button(x + 292.0, y + 18.0, 30.0, 30.0, false, ShellAction::OpenSettings);
+            c.icon(Symbol::Settings, x + 307.0, y + 33.0, 20.0, c.ink);
+
             let tiles = [
-                ("WLAN", Symbol::Wifi, state.wlan, ShellAction::ToggleWlan),
-                (tr("蓝牙"), Symbol::Bluetooth, state.bluetooth, ShellAction::ToggleBluetooth),
-                (tr("飞行模式"), Symbol::Airplane, state.airplane, ShellAction::ToggleAirplane),
-                (tr("锁屏"), Symbol::Lock, false, ShellAction::LockScreen),
+                (25.0, "WLAN", Symbol::Wifi, state.wlan, ShellAction::ToggleWlan, ShellAction::ControlPage(CcPage::Wlan)),
+                (178.0, tr("蓝牙"), Symbol::Bluetooth, state.bluetooth, ShellAction::ToggleBluetooth, ShellAction::OpenSettingsPage("bluetooth")),
             ];
-            let tile_w = (w - 32.0 - 12.0) * 0.5;
-            for (i, (label, icon, on, action)) in tiles.into_iter().enumerate() {
-                let left = x + 16.0 + (i % 2) as f32 * (tile_w + 12.0);
-                let top = y + 56.0 + (i / 2) as f32 * 96.0;
-                paint::fill_rounded_rect(&mut c.pixmap, left, top, tile_w, 84.0, 18.0, card);
-                dot(&mut c, left + tile_w * 0.5, top + 32.0, icon, on);
-                let label = c.fonts.fit(FontWeight::Medium, label, 13.0, tile_w - 16.0);
-                c.text(FontWeight::Medium, &label, left + tile_w * 0.5, top + 68.0, 13.0, c.ink, TextAlign::Center);
-                c.hit(left, top, tile_w, 84.0, action);
+            for (dx, label, icon, on, toggle, more) in tiles {
+                let (left, top) = (x + dx, y + 73.0);
+                paint::fill_rounded_rect(&mut c.pixmap, left, top, 142.0, 64.0, 18.0, tile);
+                paint::fill_circle(&mut c.pixmap, left + 32.0, top + 32.0, 22.0, if on { c.accent } else { circle });
+                c.icon(icon, left + 32.0, top + 32.0, 22.0, if on { white } else { c.ink });
+                let label = c.fonts.fit(FontWeight::Medium, label, 13.0, 74.0);
+                c.text(FontWeight::Medium, &label, left + 60.0, top + 32.0, 13.0, c.ink, TextAlign::Left);
+                c.hit(left, top, 142.0, 64.0, toggle);
+                // Small triangle in the corner opens the details.
+                for row in 0..7 {
+                    let len = row as f32 + 1.0;
+                    paint::fill_rounded_rect(&mut c.pixmap, left + 134.0 - len, top + 49.0 + row as f32, len, 1.0, 0.0, c.muted);
+                }
+                c.hit(left + 114.0, top + 40.0, 28.0, 24.0, more);
             }
-            // The corner of the WLAN tile opens its page.
-            c.icon(Symbol::ArrowRight, x + 16.0 + tile_w - 16.0, y + 72.0, 12.0, c.muted);
-            c.hit(x + 16.0 + tile_w - 32.0, y + 56.0, 32.0, 32.0, ShellAction::ControlPage(CcPage::Wlan));
-            let len = w - 32.0 - 48.0;
-            slider(&mut c, x + 16.0, y + 252.0, len, state.brightness, Symbol::Sun, ShellAction::SetBrightness);
-            slider(&mut c, x + 16.0, y + 304.0, len, if state.muted { 0 } else { state.volume }, volume_symbol(state), ShellAction::SetVolume);
-            paint::fill_circle(&mut c.pixmap, x + w - 36.0, y + 324.0, 20.0, card);
-            c.icon(Symbol::ArrowRight, x + w - 36.0, y + 324.0, 14.0, c.ink);
-            c.hit(x + w - 56.0, y + 304.0, 40.0, 40.0, ShellAction::ControlPage(CcPage::Sound));
-        }
-        CcPage::Sound => {
-            slider(&mut c, x + 22.0, y + 62.0, w - 44.0, if state.muted { 0 } else { state.volume }, volume_symbol(state), ShellAction::SetVolume);
-            c.hit(x + 22.0, y + 62.0, 44.0, 40.0, ShellAction::ToggleMute);
-            c.text(FontWeight::Medium, tr("输出设备"), x + 24.0, y + 128.0, 13.0, c.muted, TextAlign::Left);
-            c.icon(Symbol::Monitor, x + 34.0, y + 164.0, 20.0, c.ink);
-            c.text(FontWeight::Medium, tr("默认输出"), x + 58.0, y + 164.0, 14.0, c.ink, TextAlign::Left);
-            c.icon(Symbol::Check, x + w - 34.0, y + 164.0, 18.0, c.accent);
-            settings_row(&mut c, tr("声音设置"));
+
+            // Capsule sliders made of 20 click targets.
+            let volume = if state.muted { 0 } else { state.volume };
+            let sliders: [(f32, u8, Symbol, fn(u8) -> ShellAction); 2] = [
+                (153.0, state.brightness, Symbol::SunFill, ShellAction::SetBrightness),
+                (209.0, volume, volume_symbol(state), ShellAction::SetVolume),
+            ];
+            for (dy, value, icon, action) in sliders {
+                let (left, top, len) = (x + 24.0, y + dy, 296.0);
+                paint::fill_rounded_rect(&mut c.pixmap, left, top, len, 40.0, 20.0, track);
+                let filled = (len * f32::from(value.min(100)) / 100.0).max(40.0);
+                paint::fill_rounded_rect(&mut c.pixmap, left, top, filled, 40.0, 20.0, white);
+                // A partly filled slider ends in a straight edge.
+                if filled < len - 20.0 {
+                    paint::fill_rounded_rect(&mut c.pixmap, left + 20.0, top, filled - 20.0, 40.0, 0.0, white);
+                }
+                c.icon(icon, left + 26.0, top + 20.0, 20.0, black);
+                for i in 0..20u8 {
+                    c.hit(left + len * f32::from(i) / 20.0, top, len / 20.0, 40.0, action((i + 1) * 5));
+                }
+            }
+            c.hit(x + 30.0, y + 209.0, 40.0, 40.0, ShellAction::ToggleMute);
+
+            let buttons = [
+                (58.0, tr("截屏"), Symbol::Scissors, false, ShellAction::Screenshot),
+                (134.0, tr("锁屏键"), Symbol::Lock, false, ShellAction::LockScreen),
+                (211.0, tr("飞行模式"), Symbol::Airplane, state.airplane, ShellAction::ToggleAirplane),
+            ];
+            for (dx, label, icon, on, action) in buttons {
+                let (cx, cy) = (x + dx, y + 297.0);
+                paint::fill_circle(&mut c.pixmap, cx, cy, 24.0, if on { c.accent } else { round });
+                c.icon(icon, cx, cy, 22.0, if on || s.dark { white } else { black });
+                let label = c.fonts.fit(FontWeight::Medium, label, 12.5, 76.0);
+                c.text(FontWeight::Medium, &label, cx, y + 338.0, 12.5, c.ink, TextAlign::Center);
+                c.hit(cx - 28.0, cy - 28.0, 56.0, 84.0, action);
+            }
         }
         CcPage::Wlan => {
+            c.button(x + w - 46.0, y + 17.0, 30.0, 30.0, false, ShellAction::ControlPage(CcPage::Main));
+            c.icon(Symbol::Close, x + w - 31.0, y + 32.0, 14.0, c.ink);
             let left = x + w - 100.0;
             paint::fill_rounded_rect(&mut c.pixmap, left, y + 22.0, 40.0, 22.0, 11.0, if state.wlan { c.accent } else { rgba([130, 134, 144], 255) });
             paint::fill_circle(&mut c.pixmap, left + if state.wlan { 29.0 } else { 11.0 }, y + 33.0, 9.0, white);
@@ -504,14 +528,15 @@ pub(super) fn control_center(s: &ShellSnapshot, width: i32, height: i32, fonts: 
             c.text(FontWeight::Medium, tr("其他网络"), x + 24.0, y + 86.0, 14.0, c.muted, TextAlign::Left);
             c.icon(Symbol::ArrowRight, x + w - 34.0, y + 86.0, 14.0, c.muted);
             c.hit(x + 12.0, y + 68.0, w - 24.0, 36.0, ShellAction::OpenSettingsPage("wlan"));
-            settings_row(&mut c, tr("WLAN设置"));
+            c.text(FontWeight::Medium, tr("WLAN设置"), x + 24.0, y + h - 28.0, 14.0, c.ink, TextAlign::Left);
+            c.icon(Symbol::Settings, x + w - 34.0, y + h - 28.0, 18.0, c.ink);
+            c.hit(x + 12.0, y + h - 46.0, w - 24.0, 36.0, ShellAction::OpenSettingsPage("wlan"));
         }
     }
-    // Highlight the tile or row under the pointer (sliders excluded).
+    // Highlight what is under the pointer (sliders excluded).
     let hovered = s.flyout_hover.as_ref().filter(|a| {
         !matches!(a, ShellAction::CloseOverlay | ShellAction::Consume | ShellAction::OpenSettings
-            | ShellAction::SetVolume(_) | ShellAction::SetBrightness(_))
-            || (s.cc_page != CcPage::Main && matches!(a, ShellAction::OpenSettingsPage(_)))
+            | ShellAction::ToggleMute | ShellAction::SetVolume(_) | ShellAction::SetBrightness(_))
     });
     if let Some(hit) = hovered.and_then(|a| c.hits.iter().rev().find(|h| h.action == *a)) {
         let (hx, hy, hw, hh) = (hit.x as f32, hit.y as f32, hit.width as f32, hit.height as f32);
