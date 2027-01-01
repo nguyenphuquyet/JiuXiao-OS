@@ -29,6 +29,7 @@ use jiuxiao_ui::{
     PreviewThumbnail, QuickView, ShellAction, ShellSnapshot, ShellUi,
 };
 use jiuxiao_gfx::Pixmap;
+use jiuxiao_system::notifications;
 use tracing::{info, warn};
 
     pub struct ShellBuffers {
@@ -61,6 +62,10 @@ pub struct ShellHost {
     pub buffers: Option<ShellBuffers>,
     revision: u64,
     network_checked: std::time::Instant,
+    notice_server: Option<notifications::Server>,
+    notice_revision: u64,
+    pub popups: Vec<crate::popup::Popup>,
+    popup_fonts: jiuxiao_ui::typography::Fonts,
     /// Wayland socket of this session, used to tell its processes apart.
     socket_name: OsString,
     /// Modification time of the configuration this host last read or wrote.
@@ -236,6 +241,7 @@ impl ShellHost {
             flyout_hover: None,
             input_layout: Default::default(),
             calendar_expanded: false,
+            notices: Vec::new(),
             today: (now.year(), now.month(), now.day()),
             battery_percent: battery_percent(),
             osk_shift: false,
@@ -260,6 +266,12 @@ impl ShellHost {
             buffers: None,
             revision: 0,
             network_checked: std::time::Instant::now(),
+            notice_server: notifications::Server::start()
+                .map_err(|error| warn!(%error, "notifications unavailable"))
+                .ok(),
+            notice_revision: 0,
+            popups: Vec::new(),
+            popup_fonts: jiuxiao_ui::typography::Fonts::new(),
             transient: HashSet::new(),
             revealed: false,
         }
@@ -333,10 +345,73 @@ impl ShellHost {
         save_atomic(&self.config_path, &self.config)
     }
 
+    /// Copy new notifications into the flyout.
+    fn refresh_notices(&mut self) -> bool {
+        let Some(server) = &self.notice_server else { return false };
+        let mut store = server.lock();
+        store.do_not_disturb = self.snapshot.dnd;
+        // Popups also go away with time, so compare them on every tick.
+        let live: Vec<(u32, String, String)> = store.popups(std::time::Instant::now())
+            .take(crate::popup::MAX)
+            .map(|n| (n.id, format!("{} · {}", n.app, n.title), n.body.clone()))
+            .collect();
+        let popups_changed = live.len() != self.popups.len()
+            || live.iter().zip(&self.popups).any(|(n, p)| n.0 != p.id || n.1 != p.title || n.2 != p.body);
+        if popups_changed {
+            let (dark, fonts) = (self.snapshot.dark, &self.popup_fonts);
+            self.popups = live.into_iter()
+                .filter_map(|(id, title, body)| crate::popup::Popup::new(id, title, body, dark, fonts))
+                .collect();
+        }
+        if store.revision == self.notice_revision {
+            drop(store);
+            if popups_changed {
+                self.invalidate();
+            }
+            return popups_changed;
+        }
+        self.notice_revision = store.revision;
+        self.snapshot.notices = store.items.iter()
+            .map(|n| (n.id, format!("{} · {}", n.app, n.title), n.body.clone()))
+            .collect();
+        drop(store);
+        self.invalidate();
+        true
+    }
+
+    /// There is no screen capture yet; say so instead of doing nothing.
+    pub fn screenshot_unavailable(&mut self) {
+        if let Some(server) = &self.notice_server {
+            server.lock().add(0, "JiuXiao", tr("截屏"), "Chưa hỗ trợ chụp màn hình", &[], -1, std::time::Instant::now());
+        }
+        self.refresh_notices();
+    }
+
+    pub fn open_notice(&mut self, id: u32) {
+        if let Some(server) = &self.notice_server {
+            server.invoke(id, "default");
+        }
+        self.refresh_notices();
+    }
+
+    pub fn dismiss_notice(&mut self, id: u32) {
+        if let Some(server) = &self.notice_server {
+            server.dismiss(id);
+        }
+        self.refresh_notices();
+    }
+
+    pub fn clear_notices(&mut self) {
+        if let Some(server) = &self.notice_server {
+            server.dismiss_all();
+        }
+        self.refresh_notices();
+    }
+
     /// Refresh the clock text and invalidate only when the visible text changes.
     pub fn refresh_clock(&mut self) -> bool {
         // Cheap file reads, but this runs on every frame.
-        let mut network_changed = false;
+        let mut network_changed = self.refresh_notices();
         if self.network_checked.elapsed() >= std::time::Duration::from_secs(2) {
             self.network_checked = std::time::Instant::now();
             let network = crate::network::status();

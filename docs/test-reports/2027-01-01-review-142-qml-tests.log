@@ -1,0 +1,9 @@
+********* Start testing of qmltestrunner *********
+Config: Using QtTest library 6.12.1, Qt 6.12.1 (x86_64-little_endian-lp64 shared (dynamic) release build; by GCC 16.2.1 20260810), arch unknown
+PASS   : qmltestrunner::Controls::initTestCase()
+PASS   : qmltestrunner::Controls::test_accessible_names()
+PASS   : qmltestrunner::Controls::test_keyboard()
+PASS   : qmltestrunner::Controls::test_pointer()
+PASS   : qmltestrunner::Controls::cleanupTestCase()
+Totals: 5 passed, 0 failed, 0 skipped, 0 blacklisted, 2533ms
+********* Finished testing of qmltestrunner *********

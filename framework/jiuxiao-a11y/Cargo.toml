@@ -1,0 +1,14 @@
+[package]
+name = "jiuxiao-a11y"
+description = "Publishes JiuXiao widget nodes to screen readers over AT-SPI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+accesskit = "0.25"
+jiuxiao-ui = { path = "../jiuxiao-ui" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit_unix = "0.24"

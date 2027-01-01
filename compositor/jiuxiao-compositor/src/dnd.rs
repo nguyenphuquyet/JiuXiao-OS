@@ -28,9 +28,6 @@ pub const OWN_DRAG: &str = "application/x-jiuxiao-file-drag";
 const URI_LIST: &str = "text/uri-list";
 const MAX_LIST: u64 = 4 * 1024 * 1024;
 
-pub const TRASH_SIZE: (f64, f64) = (112.0, 96.0);
-const TRASH_MARGIN: f64 = 16.0;
-
 /// Local files named by a client's drag, filled in once the client has sent them.
 pub type Payload = Arc<Mutex<Vec<PathBuf>>>;
 
@@ -197,25 +194,41 @@ impl JiuXiaoState {
         })
     }
 
-    /// Top-left of the Trash zone, shown in the bottom-right corner while
-    /// files are being dragged.
-    pub fn trash_zone(&self) -> Option<(f64, f64)> {
+    /// Top-left corner of every visible popup, as `(index, x, y)`.
+    pub fn popup_places(&self) -> Vec<(usize, f64, f64)> {
+        use crate::popup::{GAP, MARGIN, SIZE};
         if self.lock.is_some() || self.fullscreen.is_some() || self.task_view_open
-            || self.shell.any_overlay_open() || self.drag_files().is_empty()
+            || self.shell.any_overlay_open()
         {
-            return None;
+            return Vec::new();
         }
-        let buffers = self.shell.buffers.as_ref()?;
+        let Some(buffers) = self.shell.buffers.as_ref() else { return Vec::new() };
         let (width, height) = (f64::from(buffers.width), f64::from(buffers.height));
         let bar = f64::from(buffers.taskbar_y);
         let bottom = if bar > height * 0.5 { bar.min(height) } else { height };
-        Some((width - TRASH_SIZE.0 - TRASH_MARGIN, bottom - TRASH_SIZE.1 - TRASH_MARGIN))
+        (0..self.shell.popups.len())
+            .map(|i| (i, width - SIZE.0 - MARGIN, bottom - MARGIN - SIZE.1 - (SIZE.1 + GAP) * i as f64))
+            .collect()
     }
 
+    /// The popup under the pointer: `(notification id, on its close button)`.
+    pub fn popup_at(&self, pos: Point<f64, Logical>) -> Option<(u32, bool)> {
+        use crate::popup::{CLOSE, SIZE};
+        self.popup_places().into_iter()
+            .find(|&(_, x, y)| pos.x >= x && pos.x < x + SIZE.0 && pos.y >= y && pos.y < y + SIZE.1)
+            .and_then(|(i, x, _)| Some((self.shell.popups.get(i)?.id, pos.x >= x + SIZE.0 - CLOSE)))
+    }
+
+    /// A file drag is over the desktop's Trash icon.
     pub fn in_trash_zone(&self, pos: Point<f64, Logical>) -> bool {
-        self.trash_zone().is_some_and(|(x, y)| {
-            pos.x >= x && pos.x < x + TRASH_SIZE.0 && pos.y >= y && pos.y < y + TRASH_SIZE.1
-        })
+        self.lock.is_none()
+            && self.fullscreen.is_none()
+            && !self.task_view_open
+            && !self.shell.any_overlay_open()
+            && !self.shell.covers(pos.x, pos.y)
+            && !self.drag_files().is_empty()
+            && !self.over_window(pos)
+            && self.desktop.over_trash(pos.x as f32, pos.y as f32)
     }
 
     /// True over a window, including the titlebar the compositor draws for it.
@@ -282,6 +295,7 @@ impl JiuXiaoState {
             Zone::Trash => {
                 trash(files);
                 self.desktop.refresh();
+                self.shell.invalidate();
                 true
             }
             Zone::App { id, opens, .. } => {
@@ -298,7 +312,7 @@ impl JiuXiaoState {
     }
 }
 
-fn trash(files: &[PathBuf]) {
+pub(crate) fn trash(files: &[PathBuf]) {
     let trash_dir = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")))

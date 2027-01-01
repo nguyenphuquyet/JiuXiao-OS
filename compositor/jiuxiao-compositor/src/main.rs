@@ -16,6 +16,7 @@ mod ime;
 mod input;
 mod lock;
 mod network;
+mod popup;
 mod control;
 mod shell;
 mod state;

@@ -587,14 +587,14 @@ fn build_scene_inner(
         elements = task_view_elements(textures, state, view, buffers, effects, renderer)?;
     }
 
-    // Trash zone, then the drag icon, then the label, each above the last.
-    if let (Some((x, y)), Some(pointer)) = (state.trash_zone(), state.seat.get_pointer()) {
-        let hot = state.in_trash_zone(pointer.current_location());
-        if let Some(pixmap) = state.desktop.trash_tile(hot) {
-            elements.insert(0, shell_element_cached(textures, renderer, pixmap, (x, y))?);
+    // Notification popups sit above windows and below drag feedback.
+    for (index, x, y) in state.popup_places() {
+        if let Some(popup) = state.shell.popups.get(index) {
+            elements.insert(0, shell_element_cached(textures, renderer, &popup.pixmap, (x, y))?);
         }
     }
 
+    // The drag icon, then the label above it.
     // A drag image is always the original of what was grabbed: the app's own
     // icon when it gives one, the desktop icon for desktop drags.
     if let (Some(icon), Some(pointer)) = (&state.dnd_icon, state.seat.get_pointer()) {

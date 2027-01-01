@@ -1,0 +1,80 @@
+warning: applications/viewer/Cargo.toml: file `/home/arch/review-141/applications/viewer/src/main.rs` found to be present in multiple build targets:
+  * `bin` target `jiuxiao-gallery`
+  * `bin` target `jiuxiao-music`
+  * `bin` target `jiuxiao-viewer`
+warning: `jiuxiao-viewer` (manifest) generated 1 warning
+   Compiling jiuxiao-core v0.1.0 (/home/arch/review-141/crates/jiuxiao-core)
+warning: use of deprecated associated function `skia_safe::surface::<impl skia_safe::RCHandle<skia_bindings::SkSurface>>::new_raster_direct`: use surfaces::wrap_pixels()
+   --> framework/jiuxiao-gfx/src/lib.rs:657:44
+    |
+657 |                 let mut surface = Surface::new_raster_direct(
+    |                                            ^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated associated function `skia_safe::image::<impl skia_safe::RCHandle<skia_bindings::SkImage>>::from_raster_data`: use images::raster_from_data()
+   --> framework/jiuxiao-gfx/src/lib.rs:687:36
+    |
+687 |                 let image = Image::from_raster_data(
+    |                                    ^^^^^^^^^^^^^^^^
+
+warning: use of deprecated associated function `skia_safe::image::<impl skia_safe::RCHandle<skia_bindings::SkImage>>::from_raster_data`: use images::raster_from_data()
+   --> framework/jiuxiao-gfx/src/lib.rs:893:20
+    |
+893 |             Image::from_raster_data(&info, skia_safe::Data::new_copy(pixels), width * 4)
+    |                    ^^^^^^^^^^^^^^^^
+
+warning: use of deprecated associated function `skia_safe::image::<impl skia_safe::RCHandle<skia_bindings::SkImage>>::from_raster_data`: use images::raster_from_data()
+    --> framework/jiuxiao-gfx/src/lib.rs:1153:12
+     |
+1153 |     Image::from_raster_data(&info, skia_safe::Data::new_copy(coverage), width)
+     |            ^^^^^^^^^^^^^^^^
+
+warning: field `end` is never read
+   --> framework/jiuxiao-gfx/src/lib.rs:160:5
+    |
+158 | pub struct RadialGradient {
+    |            -------------- field in this struct
+159 |     start: Point,
+160 |     end: Point,
+    |     ^^^
+    |
+    = note: `RadialGradient` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `jiuxiao-gfx` (lib) generated 5 warnings
+   Compiling jiuxiao-system v0.1.0 (/home/arch/review-141/framework/jiuxiao-system)
+   Compiling jiuxiao-ui v0.1.0 (/home/arch/review-141/framework/jiuxiao-ui)
+   Compiling jiuxiao-sdk v0.1.0 (/home/arch/review-141/sdk/jiuxiao-sdk)
+   Compiling jiuxiao-runtime v0.1.0 (/home/arch/review-141/runtime/jiuxiao-runtime)
+warning: unused import: `fill`
+ --> framework/jiuxiao-ui/src/controls/extras.rs:7:22
+  |
+7 | use super::harmony::{fill, text};
+  |                      ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `shrink_to_fit` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1254:4
+     |
+1254 | fn shrink_to_fit(fonts: &Fonts, weight: FontWeight, text: &str, size: f32, room: f32) -> f32 {
+     |    ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `label_lines` is never used
+    --> framework/jiuxiao-ui/src/components/shell.rs:1264:4
+     |
+1264 | fn label_lines<'a>(fonts: &Fonts, label: &'a str, size: f32, room: f32) -> Vec<&'a str> {
+     |    ^^^^^^^^^^^
+
+   Compiling jiuxiao-cli v0.1.0 (/home/arch/review-141/tools/jiuxiao-cli)
+   Compiling jiuxiao-a11y v0.1.0 (/home/arch/review-141/framework/jiuxiao-a11y)
+warning: `jiuxiao-ui` (lib) generated 3 warnings (run `cargo fix --lib -p jiuxiao-ui` to apply 1 suggestion)
+   Compiling jiuxiao-viewer v0.1.0 (/home/arch/review-141/applications/viewer)
+   Compiling jiuxiao-file-manager v0.1.0 (/home/arch/review-141/applications/file-manager)
+   Compiling jiuxiao-compositor v0.1.0 (/home/arch/review-141/compositor/jiuxiao-compositor)
+   Compiling jiuxiao-terminal v0.1.0 (/home/arch/review-141/applications/terminal)
+   Compiling jiuxiao-settings v0.1.0 (/home/arch/review-141/applications/settings)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 4m 20s

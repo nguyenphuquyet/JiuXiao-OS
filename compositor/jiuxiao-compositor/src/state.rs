@@ -657,6 +657,9 @@ impl JiuXiaoState {
     /// Focus a mapped window, updating xdg activation state and keyboard focus.
     /// Collect finished desktop drops and rescan the desktop when one arrived.
     pub fn poll_desktop_drops(&mut self) -> bool {
+        if let Some(job) = self.desktop.take_job() {
+            self.desktop_drops.push(job);
+        }
         if self.desktop_drops.is_empty() {
             return false;
         }
@@ -1894,6 +1897,13 @@ impl JiuXiaoState {
             }
             ShellAction::ToggleDarkMode => self.shell.toggle_dark_mode(),
             ShellAction::ToggleDoNotDisturb => self.shell.toggle_dnd(),
+            ShellAction::Screenshot => {
+                self.shell.close_overlays();
+                self.shell.screenshot_unavailable();
+            }
+            ShellAction::OpenNotice(id) => self.shell.open_notice(id),
+            ShellAction::DismissNotice(id) => self.shell.dismiss_notice(id),
+            ShellAction::ClearNotices => self.shell.clear_notices(),
             ShellAction::ToggleTaskbarPosition => self.shell.toggle_taskbar_position(),
             ShellAction::ToggleTaskbarOverflow => self.shell.toggle_taskbar_overflow(),
             ShellAction::TaskbarOverflowPage(delta) => {

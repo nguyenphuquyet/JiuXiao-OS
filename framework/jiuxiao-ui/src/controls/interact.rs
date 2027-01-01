@@ -6,7 +6,7 @@ use super::paint::{fill_rounded_rect, stroke_rounded_rect};
 use crate::themes::{rgb, with_alpha, Palette};
 use crate::window::geometry::RectF;
 
-/// Screen-reader roles. No AT-SPI bridge exists yet.
+/// Screen-reader roles, published over AT-SPI by `jiuxiao-a11y`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Button,
@@ -16,6 +16,10 @@ pub enum Role {
     Tab,
     MenuItem,
     TextField,
+    Radio,
+    ListItem,
+    /// Static text: read out, never focused or hit.
+    Text,
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +29,16 @@ pub struct Node {
     pub role: Role,
     pub label: String,
     pub disabled: bool,
+    /// On/selected state of switches, checkboxes, radios and tabs.
+    pub checked: Option<bool>,
+    /// Slider position or text-field contents.
+    pub value: Option<String>,
+}
+
+impl Node {
+    pub fn new(id: u32, rect: RectF, role: Role, label: impl Into<String>) -> Self {
+        Self { id, rect, role, label: label.into(), disabled: false, checked: None, value: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,12 +50,22 @@ pub enum Key {
     Escape,
     Left,
     Right,
+    Up,
+    Down,
+    Home,
+    End,
+    Backspace,
+    Char(char),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     Activate(u32),
+    /// Slider step. `i8::MIN` and `i8::MAX` mean the start and end.
     Step(u32, i8),
+    /// Text typed into a focused field.
+    Insert(u32, char),
+    DeleteBack(u32),
     Dismiss,
 }
 
@@ -56,7 +80,7 @@ fn hit(nodes: &[Node], x: f32, y: f32) -> Option<u32> {
     // Later nodes are drawn on top.
     nodes.iter().rev().find(|n| {
         let r = n.rect;
-        !n.disabled && x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+        !n.disabled && n.role != Role::Text && x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
     }).map(|n| n.id)
 }
 
@@ -78,30 +102,60 @@ impl Interaction {
     }
 
     pub fn key(&mut self, nodes: &[Node], key: Key) -> Option<Event> {
-        let enabled: Vec<&Node> = nodes.iter().filter(|n| !n.disabled).collect();
+        let enabled: Vec<&Node> = nodes.iter().filter(|n| !n.disabled && n.role != Role::Text).collect();
         let at = self.focus.and_then(|id| enabled.iter().position(|n| n.id == id));
         match key {
             Key::Tab | Key::BackTab => {
-                let len = enabled.len();
-                if len > 0 {
-                    let next = match (at, key) {
-                        (None, Key::BackTab) => len - 1,
-                        (None, _) => 0,
-                        (Some(i), Key::BackTab) => (i + len - 1) % len,
-                        (Some(i), _) => (i + 1) % len,
-                    };
-                    self.focus = Some(enabled[next].id);
-                }
+                self.cycle(&enabled, at, key == Key::BackTab);
                 None
             }
             Key::Escape => Some(Event::Dismiss),
-            Key::Enter | Key::Space => at.map(|i| Event::Activate(enabled[i].id)),
-            Key::Left | Key::Right => {
-                let node = enabled[at?];
-                let step = if key == Key::Left { -1 } else { 1 };
-                (node.role == Role::Slider).then_some(Event::Step(node.id, step))
+            _ => {
+                let node = at.map(|i| enabled[i]);
+                match (node.map(|n| n.role), key) {
+                    (Some(Role::TextField), Key::Char(c)) => node.map(|n| Event::Insert(n.id, c)),
+                    (Some(Role::TextField), Key::Space) => node.map(|n| Event::Insert(n.id, ' ')),
+                    (Some(Role::TextField), Key::Backspace) => node.map(|n| Event::DeleteBack(n.id)),
+                    (_, Key::Enter | Key::Space) => node.map(|n| Event::Activate(n.id)),
+                    (Some(Role::Slider), Key::Left | Key::Down) => node.map(|n| Event::Step(n.id, -1)),
+                    (Some(Role::Slider), Key::Right | Key::Up) => node.map(|n| Event::Step(n.id, 1)),
+                    (Some(Role::Slider), Key::Home) => node.map(|n| Event::Step(n.id, i8::MIN)),
+                    (Some(Role::Slider), Key::End) => node.map(|n| Event::Step(n.id, i8::MAX)),
+                    // Arrows walk the focus everywhere else.
+                    (Some(_), Key::Left | Key::Up) => {
+                        self.cycle(&enabled, at, true);
+                        None
+                    }
+                    (Some(_), Key::Right | Key::Down) => {
+                        self.cycle(&enabled, at, false);
+                        None
+                    }
+                    (Some(_), Key::Home) => {
+                        self.focus = enabled.first().map(|n| n.id);
+                        None
+                    }
+                    (Some(_), Key::End) => {
+                        self.focus = enabled.last().map(|n| n.id);
+                        None
+                    }
+                    _ => None,
+                }
             }
         }
+    }
+
+    fn cycle(&mut self, enabled: &[&Node], at: Option<usize>, back: bool) {
+        let len = enabled.len();
+        if len == 0 {
+            return;
+        }
+        let next = match at {
+            None if back => len - 1,
+            None => 0,
+            Some(i) if back => (i + len - 1) % len,
+            Some(i) => (i + 1) % len,
+        };
+        self.focus = Some(enabled[next].id);
     }
 
     /// Hover/press wash and focus ring, drawn after the component.
@@ -146,7 +200,7 @@ mod tests {
     use super::*;
 
     fn node(id: u32, x: f32, disabled: bool) -> Node {
-        Node { id, rect: RectF::new(x, 0.0, 10.0, 10.0), role: Role::Button, label: "b".into(), disabled }
+        Node { disabled, ..Node::new(id, RectF::new(x, 0.0, 10.0, 10.0), Role::Button, "b") }
     }
 
     #[test]

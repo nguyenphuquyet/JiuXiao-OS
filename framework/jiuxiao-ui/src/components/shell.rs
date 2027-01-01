@@ -40,6 +40,7 @@ pub enum ShellAction {
     ToggleWlan,
     ToggleBluetooth,
     ToggleAirplane,
+    Screenshot,
     /// The chevron that expands the system tray.
     OpenTrayChevron,
     /// The input-language indicator ("中").
@@ -68,6 +69,9 @@ pub enum ShellAction {
     CloseOverlay,
     ToggleDarkMode,
     ToggleDoNotDisturb,
+    OpenNotice(u32),
+    DismissNotice(u32),
+    ClearNotices,
     ToggleTaskbarPosition,
     ToggleTaskbarOverflow,
     TaskbarOverflowPage(i32),
@@ -107,7 +111,7 @@ pub enum NetworkStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CcPage { #[default] Main, Wlan, Sound }
+pub enum CcPage { #[default] Main, Wlan }
 
 /// System state shown by Control Center and the volume icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -273,6 +277,8 @@ fn power_hover_for(action: &ShellAction) -> PowerHover {
 
 #[derive(Debug, Clone)]
 pub struct ShellSnapshot {
+    /// Newest first: `(id, "app · title", body)`.
+    pub notices: Vec<(u32, String, String)>,
     pub apps: Vec<AppView>,
     pub pinned: Vec<String>,
     pub active_app: Option<String>,
@@ -410,6 +416,7 @@ impl ShellSnapshot {
             flyout_hover: None,
             input_layout: InputLayout::English,
             calendar_expanded: false,
+            notices: Vec::new(),
             today: (2026, 5, 19),
             battery_percent: Some(80),
             osk_shift: false,

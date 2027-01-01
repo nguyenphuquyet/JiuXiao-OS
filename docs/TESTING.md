@@ -1001,6 +1001,76 @@ Additional template smoke tests:
   (`BUILD_RC=0`, 7m13s) and workspace test rerun still passed **192 tests,
   0 failed**. GitHub Actions run 53088468503 on `main` for commit `51b1541`
   passed (`linux-build`, 1m 52s).
+- **1.4.1/1.4.2/1.4.3 review candidates (2027-01-01):** the three supplied
+  archives were prepared on review branches only; `main` stayed at `8ed86df`
+  until the owner approved the merge (see the final two bullets).
+  `JiuXiao_OS_1.4.1.patch` (33 files) added
+  AccessKit a11y (`framework/jiuxiao-a11y`), `framework/jiuxiao-system`
+  (files, MPRIS, notifications), notification/media/files tabs in Center,
+  stateful `jiuxiao-ui` widgets plus QML components/tests and the
+  `dls_showcase` example — branch `review/1.4.1` (`b3a0690`, CI run
+  53093362792 passed). `JiuXiao_OS_1.4.2.zip` (full snapshot) added
+  compositor-owned notification popups (`popup.rs`), the redesigned Control
+  Center, and a virtual desktop Trash icon with `trash:///` and DnD support —
+  branch `review/1.4.2` (`51ab4ef`, CI 53095864272 passed).
+  `JiuXiao_OS_1.4.3.zip` is built from `main`, not 1.4.2: it replaces the
+  virtual Trash with a real `~/.local/share/Trash` folder icon (embedded
+  `user-trash*.png`), a saved `::trash` position, a modal `controls/dialog.rs`
+  confirmation, the File Manager Trash sidebar/Empty Trash menu and a new
+  Settings icon; its six mojibake-named duplicate files under
+  `docs/references` and `.cache-fetch.log` were ignored.
+  `review/1.4.3` (`4c3fc36`) merges 1.4.3's changes on top of
+  `review/1.4.2` (3-way merge, base `main`); `desktop.rs` takes 1.4.3's real
+  Trash, `dnd.rs` keeps 1.4.2's popup hit-testing, `render.rs` keeps popups
+  and drops the drag-time trash tile, and the File Manager accepts any
+  `trash:` argument. CI run 53104102646 passed in 2m 51s. VM build
+  `cargo build --locked --workspace` on the merged tree: **BUILD_RC=0**,
+  6m 36s ([build log](test-reports/2027-01-01-review-143-build.log)). Session
+  `jiuxiao-drm-172` ran on SVGA3D; the real Trash icon was visible at
+  startup
+  ([screenshot](test-reports/2027-01-01-review-143-desktop.png)), a `gdbus`
+  notification showed the 1.4.2 bottom-right popup
+  ([screenshot](test-reports/2027-01-01-review-143-notification.png)), the
+  Trash context menu listed "Mở"/"Dọn sạch thùng rác"
+  ([screenshot](test-reports/2027-01-01-review-143-trash-menu.png)), "Dọn
+  sạch thùng rác" opened the 1.4.3 modal confirmation with "Hủy" focused
+  ([screenshot](test-reports/2027-01-01-review-143-trash-dialog.png)), and
+  Esc dismissed it without deleting the eight entries in
+  `~/.local/share/Trash/files`
+  ([screenshot](test-reports/2027-01-01-review-143-trash-dialog-dismissed.png),
+  [runtime log](test-reports/2027-01-01-review-143-runtime.log)). QML
+  `tst_controls.qml` via `qmltestrunner -platform offscreen`: **5 passed, 0
+  failed** ([log](test-reports/2027-01-01-review-142-qml-tests.log)).
+  Workspace test on the merged tree: **209 passed, 0 failed**, 1 ignored,
+  27 result lines, `TEST_RC=0`
+  ([log](test-reports/2027-01-01-review-143-tests.log)). **Center
+  notification conflict (resolved below):** at this point `jiuxiao-center`
+  started its own `org.freedesktop.Notifications` server while the 1.4.2
+  compositor already owned that name; Center logged `name already taken on
+  the bus` and its Notifications tab showed "Đã có dịch vụ thông báo khác
+  đang chạy"
+  ([screenshot](test-reports/2027-01-01-review-142-center-notification-conflict.png)).
+  Stale app processes from earlier sessions slowed the session-172 start;
+  not a merged-tree regression.
+- **Standalone Center app removed; review merged (2027-01-01):** the owner
+  chose to remove the app entirely instead of fixing the clash. Deleted
+  `applications/center` (5 files), its workspace member and `Cargo.lock`
+  entry, the launcher's first-party entry and name override, and its
+  `PKGBUILD` build/install lines; the remaining design-language notes were
+  updated. `jiuxiao-a11y` and `jiuxiao-system` are kept, and the interim
+  D-Bus control interface added only for Center was reverted, so
+  notifications are owned solely by the compositor (popups, Control Center
+  and the calendar flyout). VM `cargo build --locked --workspace` on the
+  cleaned tree: **BUILD_RC=0**, 4m 20s
+  ([log](test-reports/2027-01-01-review-143-remove-center-build.log)).
+  Session `jiuxiao-drm-174` ran on SVGA3D and the launcher showed no
+  "Trung tâm" entry
+  ([screenshot](test-reports/2027-01-01-review-143-launcher-without-center.png),
+  [desktop](test-reports/2027-01-01-review-143-remove-center-desktop.png);
+  the earlier conflict screenshot is kept as history). Workspace test after
+  removal: **205 passed, 0 failed**, 1 ignored, 26 result lines, `TEST_RC=0`
+  ([log](test-reports/2027-01-01-review-143-remove-center-tests.log)).
+  After this the `review/1.4.3` branch was merged into `main` and pushed.
 
 ### Not smoke-tested
 

@@ -5,6 +5,8 @@ members = [
     "framework/jiuxiao-gfx",
     "framework/jiuxiao-gpu",
     "framework/jiuxiao-ui",
+    "framework/jiuxiao-system",
+    "framework/jiuxiao-a11y",
     "sdk/jiuxiao-sdk",
     "runtime/jiuxiao-runtime",
     "tools/jiuxiao-cli",

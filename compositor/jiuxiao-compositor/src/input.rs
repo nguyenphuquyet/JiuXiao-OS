@@ -242,6 +242,18 @@ impl JiuXiaoState {
                     && !pointer.is_grabbed()
                     && self.taskbar_drag.is_none()
                 {
+                    if let Some((id, close)) = self.popup_at(pos) {
+                        // The popup takes the press and its release.
+                        self.desktop.swallow_release = true;
+                        if button == BTN_LEFT {
+                            if close {
+                                self.shell.dismiss_notice(id);
+                            } else {
+                                self.shell.open_notice(id);
+                            }
+                        }
+                        return;
+                    }
                     if self.task_view_open && !self.shell.covers(pos.x, pos.y) {
                         self.shell_pointer_capture = true;
                         if button == BTN_LEFT {
@@ -377,7 +389,7 @@ impl JiuXiaoState {
                 if button_state == ButtonState::Released {
                     if self.desktop.dragging().is_some() {
                         let files = self.desktop.dragged_paths();
-                        if self.drop_on_shell(pos, &files) {
+                        if !files.is_empty() && self.drop_on_shell(pos, &files) {
                             self.desktop.cancel_drag();
                             self.shell.invalidate();
                         }
@@ -560,6 +572,7 @@ impl JiuXiaoState {
         let under = if self.task_view_open
             || (self.fullscreen.is_none() && self.shell.covers(pos.x, pos.y))
             || self.in_trash_zone(pos)
+            || self.popup_at(pos).is_some()
         {
             None
         } else {
@@ -663,6 +676,15 @@ impl JiuXiaoState {
                 if pressed && modifiers.logo && matches!(keysym.raw(), xkb::KEY_l | xkb::KEY_L) {
                     state.super_chord_used = true;
                     state.lock_session();
+                    return FilterResult::Intercept(());
+                }
+
+                // The modal popup takes every key.
+                if state.desktop.dialog_open() {
+                    if pressed {
+                        state.desktop.dialog_key(keysym.raw());
+                        state.shell.invalidate();
+                    }
                     return FilterResult::Intercept(());
                 }
 

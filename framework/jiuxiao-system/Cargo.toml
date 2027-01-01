@@ -1,0 +1,14 @@
+[package]
+name = "jiuxiao-system"
+description = "Live notifications, media players and files for JiuXiao surfaces"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = "0.2"
+zbus = "5"
+
+[dev-dependencies]
+tempfile.workspace = true
