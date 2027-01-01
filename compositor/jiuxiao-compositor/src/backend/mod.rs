@@ -112,6 +112,7 @@ pub fn periodic_tick(data: &mut CalloopData) {
         changed |= was_open && !data.state.shell.snapshot.preview.open;
     }
     changed |= data.state.check_idle();
+    changed |= data.state.expire_launches();
     #[cfg(target_os = "linux")]
     if let Some(Backend::Drm(drm)) = data.backend.as_mut() {
         drm.apply_display_config(&mut data.state);

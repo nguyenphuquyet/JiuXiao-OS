@@ -1071,6 +1071,20 @@ Additional template smoke tests:
   removal: **205 passed, 0 failed**, 1 ignored, 26 result lines, `TEST_RC=0`
   ([log](test-reports/2027-01-01-review-143-remove-center-tests.log)).
   After this the `review/1.4.3` branch was merged into `main` and pushed.
+- **1.4.6 review candidate (2027-01-01):** `JiuXiao_OS_1.4.6.zip` is an overlay
+  of 6 compositor source files applied on `main` at `60c8476`; it is not based
+  on the 1.4.4 review branch. It replaces the 1.4.4 splash/cascade/outline/
+  single-window direction with skeleton launch placeholders (`launch.rs`): a
+  rounded loading frame is drawn for `launch_app` launches, the new toplevel
+  adopts the frame's size on its first commit and lands there on its first
+  buffer, and placeholders expire after 10 s or when a crashed child is reaped.
+  The `60c8476` File Manager launch warning is preserved. GitHub Actions
+  `linux-build` run 53155639019 passed the workspace build and tests: **205
+  passed, 0 failed**, 1 ignored, 26 result lines
+  ([test log](test-reports/2027-01-01-review-146-ci-tests.log),
+  [build log](test-reports/2027-01-01-review-146-ci-build.log)). No VM runtime
+  smoke check was run for this candidate. It is not merged into `main` and
+  remains on side branch `review/1.4.6`.
 
 ### Not smoke-tested
 
