@@ -1071,6 +1071,25 @@ Additional template smoke tests:
   removal: **205 passed, 0 failed**, 1 ignored, 26 result lines, `TEST_RC=0`
   ([log](test-reports/2027-01-01-review-143-remove-center-tests.log)).
   After this the `review/1.4.3` branch was merged into `main` and pushed.
+- **1.4.4 review candidate (2027-01-01):** `JiuXiao_OS_1.4.4.zip` is an overlay
+  of 9 source files (8 under `compositor/jiuxiao-compositor/src`, plus
+  `crates/jiuxiao-core/src/apps.rs`). It adds launch splash frames
+  (`splash.rs`), cascade placement for new windows, a 1 px SSD window outline,
+  and desktop-entry parsing for `SingleMainWindow`/`X-GNOME-SingleWindow` so a
+  single-window app can raise its existing window. Applied on side branch
+  `review/1.4.4` from `main` at `60c8476`; the File Manager launch warning from
+  `60c8476` is preserved. No `.desktop` file in this tree sets the
+  single-window flag, so launcher/taskbar activation uses the new-window path
+  for all current entries. VM `cargo build --locked --workspace`:
+  **BUILD_RC=0**, 24m 48s
+  ([log](test-reports/2027-01-01-review-144-build.log)). Workspace test:
+  **208 passed, 0 failed**, 1 ignored, 26 result lines, `TEST_RC=0`
+  ([log](test-reports/2027-01-01-review-144-tests.log)); the three new tests
+  cover cascade placement (two) and the SSD outline (one). Session
+  `jiuxiao-drm-176` started on SVGA3D and rendered the desktop
+  ([screenshot](test-reports/2027-01-01-review-144-desktop.png)); interactive
+  splash/cascade checks were stopped early because the VM was under heavy
+  load. 1.4.4 is **not merged into `main`**; it remains on the side branch.
 
 ### Not smoke-tested
 
