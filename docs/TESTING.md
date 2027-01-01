@@ -1083,8 +1083,15 @@ Additional template smoke tests:
   passed, 0 failed**, 1 ignored, 26 result lines
   ([test log](test-reports/2027-01-01-review-146-ci-tests.log),
   [build log](test-reports/2027-01-01-review-146-ci-build.log)). No VM runtime
-  smoke check was run for this candidate. It is not merged into `main` and
-  remains on side branch `review/1.4.6`.
+  smoke check was run for this candidate. Merged into `main` at `7dcbe8d`.
+- **1.4.6 fix overlay (2027-01-01):** `JiuXiao_OS_1_4_6_fix.zip` refines the
+  launch placeholders: caches each app's outer window size across sessions
+  (`$XDG_CACHE_HOME/jiuxiao/window-sizes`), clamps the placeholder to the
+  client's min/max size, retargets the frame for maximized/fullscreen states,
+  draws fullscreen placeholders above the taskbar, and only shows a placeholder
+  for `launch_with_args` when no window exists yet. Code commit `ee23152` passed
+  CI run 53157422583 (build + workspace tests); merged into `main` at
+  `5cde6e6`. Still no VM runtime smoke check for 1.4.6.
 
 ### Not smoke-tested
 
