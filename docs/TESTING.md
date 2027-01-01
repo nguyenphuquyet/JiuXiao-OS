@@ -974,7 +974,9 @@ Additional template smoke tests:
   ([screenshot](test-reports/2027-01-01-startup-icons-without-pointer.png),
   [runtime log](test-reports/2027-01-01-gpu-shell-169-runtime.log)). Workspace
   test after the fix: **187 passed, 0 failed** (`TEST_RC=0`,
-  [log](test-reports/2027-01-01-jiuxiao-startup-icon-tests.log)).
+  [log](test-reports/2027-01-01-jiuxiao-startup-icon-tests.log)); GitHub
+  Actions run 53083052876 on `main` for commit `8ea9958` passed
+  (`linux-build`, 1m 45s).
 
 ### Not smoke-tested
 

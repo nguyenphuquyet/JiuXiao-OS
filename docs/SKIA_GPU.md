@@ -219,7 +219,8 @@ There is still no display-list/SDF GPU widget-toolkit redesign (see
   successfully (run 53077046622, **1m 48s**; build, workspace tests and
   artifact upload). Earlier `feat/skia-gpu` runs 52997242634 (4m 58s) and
   52999649880 (9m 59s) also succeeded. The texture-cache commit `9c966c1`
-  passed as run 53081653126 (`linux-build`, **1m 59s**).
+  passed as run 53081653126 (`linux-build`, **1m 59s**), and the desktop
+  icon-sync commit `8ea9958` passed as run 53083052876 (**1m 45s**).
 
 ## Not done yet
 
