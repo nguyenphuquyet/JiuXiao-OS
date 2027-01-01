@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Center
+Name[vi]=Trung tâm
+Name[zh_CN]=通知中心
+Comment=Notifications, media and files
+Comment[vi]=Thông báo, media và tệp
+Exec=jiuxiao-center
+Icon=org.jiuxiao.settings
+Categories=System;Utility;
+StartupNotify=false

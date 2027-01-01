@@ -1,0 +1,19 @@
+[package]
+name = "jiuxiao-center"
+description = "Notification, media and file center built on the JiuXiao widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jiuxiao-a11y = { path = "../../framework/jiuxiao-a11y" }
+jiuxiao-core = { path = "../../crates/jiuxiao-core" }
+jiuxiao-gfx = { path = "../../framework/jiuxiao-gfx" }
+jiuxiao-system = { path = "../../framework/jiuxiao-system" }
+jiuxiao-ui = { path = "../../framework/jiuxiao-ui" }
+libc = "0.2"
+tempfile.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+zbus = "5"

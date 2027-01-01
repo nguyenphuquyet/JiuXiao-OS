@@ -1,2 +1,9 @@
 module JiuXiao.Design
 singleton JiuXiaoTokens 1.0 JiuXiaoTokens.qml
+JxButton 1.0 JxButton.qml
+JxSwitch 1.0 JxSwitch.qml
+JxCheckBox 1.0 JxCheckBox.qml
+JxSlider 1.0 JxSlider.qml
+JxTextField 1.0 JxTextField.qml
+JxCard 1.0 JxCard.qml
+FocusRing 1.0 FocusRing.qml

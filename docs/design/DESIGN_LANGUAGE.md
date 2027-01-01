@@ -23,6 +23,23 @@ Button (Emphasized, Normal, Text, Danger, disabled), Switch, Checkbox, Radio,
 Slider, Progress, Segmented, Text field, Card, Toast và toàn bộ nhóm cơ bản.
 Xem `COMPONENT_STATUS.md`.
 
+## Tương tác, chuyển động, material, trợ năng
+| Phần | Mã nguồn | Ghi chú |
+|---|---|---|
+| Widget có hover/nhấn/focus/bàn phím | `controls::widgets` | Button, glyph button, switch, checkbox, radio, slider, text field, segmented, tab bar, list item, playback, hộp thoại xác nhận |
+| Animation | `controls::anim` | Tween theo `MotionTokens`, tôn trọng giảm chuyển động |
+| Material (CPU) | `controls::material` | Đổ bóng, blur nền, saturation, tint, noise |
+| AT-SPI | `framework/jiuxiao-a11y` | AccessKit |
+| Dữ liệu hệ thống | `framework/jiuxiao-system` | Notifications, MPRIS, file gần đây, thùng rác, dung lượng đĩa |
+| QML | `framework/jiuxiao-ui/qml` | `JxButton`, `JxSwitch`, `JxCheckBox`, `JxSlider`, `JxTextField`, `JxCard` |
+
+App dùng các phần trên: `applications/center` (`jiuxiao-center`).
+
 ## Chưa có
-Dialog, Sheet, Tabs đáy, List item, trạng thái hover/nhấn cho component mới.
-Các màn hình hiện tại chưa chuyển sang dùng component này.
+- Phần lớn hàm vẽ trong `controls` chưa có bản widget và chưa được app nào dùng.
+- Shell, Settings, File Manager, Viewer, Terminal chưa chuyển sang widget mới và chưa có AT-SPI.
+- Server thông báo chỉ chạy khi cửa sổ Center đang mở: đóng cửa sổ là mất lịch sử,
+  và không có popup ngoài cửa sổ.
+- Material chỉ làm mờ nội dung của chính cửa sổ, không mờ được cửa sổ phía sau.
+- Screen reader chưa đặt được giá trị slider hay gõ vào ô nhập; toạ độ node là toạ độ trong cửa sổ.
+- `jiuxiao-center` chưa nhập chữ, chưa dùng GPU.
