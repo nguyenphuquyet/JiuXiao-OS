@@ -1002,8 +1002,9 @@ Additional template smoke tests:
   0 failed**. GitHub Actions run 53088468503 on `main` for commit `51b1541`
   passed (`linux-build`, 1m 52s).
 - **1.4.1/1.4.2/1.4.3 review candidates (2027-01-01):** the three supplied
-  archives were prepared on review branches only; `main` stays at `8ed86df`
-  until the owner approves. `JiuXiao_OS_1.4.1.patch` (33 files) added
+  archives were prepared on review branches only; `main` stayed at `8ed86df`
+  until the owner approved the merge (see the final two bullets).
+  `JiuXiao_OS_1.4.1.patch` (33 files) added
   AccessKit a11y (`framework/jiuxiao-a11y`), `framework/jiuxiao-system`
   (files, MPRIS, notifications), notification/media/files tabs in Center,
   stateful `jiuxiao-ui` widgets plus QML components/tests and the
@@ -1042,15 +1043,34 @@ Additional template smoke tests:
   failed** ([log](test-reports/2027-01-01-review-142-qml-tests.log)).
   Workspace test on the merged tree: **209 passed, 0 failed**, 1 ignored,
   27 result lines, `TEST_RC=0`
-  ([log](test-reports/2027-01-01-review-143-tests.log)). **Open issue:**
-  `jiuxiao-center` still starts its own `org.freedesktop.Notifications`
-  server, but the 1.4.2 compositor now owns that name; Center logs `name
-  already taken on the bus` and its Notifications tab shows "Đã có dịch vụ
-  thông báo khác đang chạy"
+  ([log](test-reports/2027-01-01-review-143-tests.log)). **Center
+  notification conflict (resolved below):** at this point `jiuxiao-center`
+  started its own `org.freedesktop.Notifications` server while the 1.4.2
+  compositor already owned that name; Center logged `name already taken on
+  the bus` and its Notifications tab showed "Đã có dịch vụ thông báo khác
+  đang chạy"
   ([screenshot](test-reports/2027-01-01-review-142-center-notification-conflict.png)).
   Stale app processes from earlier sessions slowed the session-172 start;
-  not a merged-tree regression. Not merged into `main`; awaiting owner
-  approval.
+  not a merged-tree regression.
+- **Standalone Center app removed; review merged (2027-01-01):** the owner
+  chose to remove the app entirely instead of fixing the clash. Deleted
+  `applications/center` (5 files), its workspace member and `Cargo.lock`
+  entry, the launcher's first-party entry and name override, and its
+  `PKGBUILD` build/install lines; the remaining design-language notes were
+  updated. `jiuxiao-a11y` and `jiuxiao-system` are kept, and the interim
+  D-Bus control interface added only for Center was reverted, so
+  notifications are owned solely by the compositor (popups, Control Center
+  and the calendar flyout). VM `cargo build --locked --workspace` on the
+  cleaned tree: **BUILD_RC=0**, 4m 20s
+  ([log](test-reports/2027-01-01-review-143-remove-center-build.log)).
+  Session `jiuxiao-drm-174` ran on SVGA3D and the launcher showed no
+  "Trung tâm" entry
+  ([screenshot](test-reports/2027-01-01-review-143-launcher-without-center.png),
+  [desktop](test-reports/2027-01-01-review-143-remove-center-desktop.png);
+  the earlier conflict screenshot is kept as history). Workspace test after
+  removal: **205 passed, 0 failed**, 1 ignored, 26 result lines, `TEST_RC=0`
+  ([log](test-reports/2027-01-01-review-143-remove-center-tests.log)).
+  After this the `review/1.4.3` branch was merged into `main` and pushed.
 
 ### Not smoke-tested
 
