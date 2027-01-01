@@ -99,9 +99,6 @@ impl CompositorHandler for JiuXiaoState {
             }
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
-                // The app id is known by the first commit, so the window
-                // can be given the size of its placeholder.
-                self.adopt_launch(&window);
                 if !window
                     .toplevel()
                     .map(ToplevelSurface::is_initial_configure_sent)
@@ -359,7 +356,7 @@ impl XdgShellHandler for JiuXiaoState {
         let area = self.usable_geometry().unwrap_or_else(|| {
             Rectangle::new(Point::from((0, 0)), smithay::utils::Size::from((1280, 720)))
         });
-        let frame = crate::launch::initial_window_frame(area, self.next_cascade);
+        let frame = crate::state::initial_window_frame(area, self.next_cascade);
         self.next_cascade = self.next_cascade.wrapping_add(1);
 
         self.space.map_element(window.clone(), frame.loc, true);

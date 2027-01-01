@@ -13,7 +13,6 @@ mod effects;
 mod grabs;
 mod handlers;
 mod ime;
-mod launch;
 mod input;
 mod lock;
 mod network;

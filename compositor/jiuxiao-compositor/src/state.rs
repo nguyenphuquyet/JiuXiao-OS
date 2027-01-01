@@ -197,10 +197,7 @@ pub struct JiuXiaoState {
     /// window (for example the 1200 x 804 File Manager) is not left with its
     /// right edge outside the output.
     pending_center: Vec<Window>,
-    /// Loading placeholders of applications that have not drawn yet.
-    pub(crate) launches: Vec<crate::launch::Launch>,
     pub(crate) next_cascade: i32,
-    pub(crate) window_sizes: crate::launch::WindowSizes,
 
     pub children: Vec<Child>,
     /// True between a pointer press on shell chrome and its release. Both
@@ -365,9 +362,7 @@ impl JiuXiaoState {
             desktop_hidden: Vec::new(),
             previous_geometry: Vec::new(),
             pending_center: Vec::new(),
-            launches: Vec::new(),
             next_cascade: 0,
-            window_sizes: crate::launch::WindowSizes::load(),
             children: Vec::new(),
             shell_pointer_capture: false,
             desktop: {
@@ -592,6 +587,39 @@ impl JiuXiaoState {
         ))
     }
 
+    /// Put a maximized or fullscreen window where its state says. False for
+    /// an ordinary window.
+    pub(crate) fn place_stateful_window(&mut self, window: &Window) -> bool {
+        let Some(toplevel) = window.toplevel() else {
+            return false;
+        };
+        let (fullscreen, maximized) = toplevel.with_pending_state(|state| {
+            (
+                state.states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen),
+                state.states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Maximized),
+            )
+        });
+        if fullscreen {
+            let Some(screen) = self.output_geometry() else {
+                return false;
+            };
+            self.space.map_element(window.clone(), screen.loc, true);
+            self.fullscreen = Some(window.clone());
+            self.sync_shell_windows();
+        } else if maximized {
+            let Some(area) = self.usable_geometry() else {
+                return false;
+            };
+            let titlebar = self.system_decoration_height(window);
+            self.space.map_element(
+                window.clone(),
+                (area.loc.x, area.loc.y + titlebar),
+                true,
+            );
+        }
+        fullscreen || maximized
+    }
+
     /// Re-center a newly mapped window once its first buffer reveals its real
     /// size. This runs exactly once per window and clamps a window that is
     /// taller than the usable area to the top edge instead of pushing it off
@@ -607,25 +635,44 @@ impl JiuXiaoState {
         if geometry.size.w <= 0 || geometry.size.h <= 0 {
             return;
         }
-        // A launched app lands exactly where its placeholder was.
-        if self.finish_launch(window) {
-            self.pending_center.retain(|entry| entry != window);
-            return;
-        }
         if self.place_stateful_window(window) {
             self.pending_center.remove(index);
             return;
         }
         let titlebar = self.system_decoration_height(window);
         let total_height = geometry.size.h + titlebar;
-        let x = area.loc.x + (area.size.w - geometry.size.w).max(0) / 2;
-        let y = area.loc.y + (area.size.h - total_height).max(0) / 2;
+        // Dialogs stay centred; top-level windows cascade.
+        let dialog = window.toplevel().is_some_and(|t| t.parent().is_some());
+        let (x, y) = if dialog {
+            (
+                area.loc.x + (area.size.w - geometry.size.w).max(0) / 2,
+                area.loc.y + (area.size.h - total_height).max(0) / 2,
+            )
+        } else {
+            let step = self.ssd_titlebar_height().max(32);
+            let occupied = self.occupied_corners(window);
+            cascade_position(area, (geometry.size.w, total_height), step, &occupied).into()
+        };
         self.space.map_element(
             window.clone(),
             (x, y + titlebar),
             true,
         );
         self.pending_center.remove(index);
+    }
+
+    /// Outer top-left corners of the other windows already on the desktop,
+    /// minimized ones included so they are not covered when restored.
+    fn occupied_corners(&self, new: &Window) -> Vec<Point<i32, Logical>> {
+        self.space
+            .elements()
+            .filter(|window| *window != new && !self.pending_center.contains(window))
+            .filter_map(|window| Some((window, self.space.element_location(window)?)))
+            .chain(self.minimized.iter().map(|entry| (&entry.window, entry.location)))
+            .map(|(window, loc)| {
+                Point::from((loc.x, loc.y - self.system_decoration_height(window)))
+            })
+            .collect()
     }
 
     pub fn track_pending_center(&mut self, window: &Window) {
@@ -740,7 +787,6 @@ impl JiuXiaoState {
 
     pub fn remove_window(&mut self, window: &Window) {
         self.space.unmap_elem(window);
-        self.launches.retain(|launch| !launch.belongs_to(window));
         self.minimized.retain(|entry| &entry.window != window);
         self.previous_geometry
             .retain(|(candidate, _)| candidate != window);
@@ -829,7 +875,6 @@ impl JiuXiaoState {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
-        self.retarget_launch(window);
     }
 
     pub fn unmaximize_window(&mut self, window: &Window) {
@@ -849,7 +894,6 @@ impl JiuXiaoState {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
-        self.retarget_launch(window);
     }
 
     /// Toggle a window between maximized and restored states.
@@ -895,7 +939,6 @@ impl JiuXiaoState {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
-        self.retarget_launch(window);
         self.sync_shell_windows();
     }
 
@@ -921,7 +964,6 @@ impl JiuXiaoState {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
-        self.retarget_launch(window);
         self.sync_shell_windows();
     }
 
@@ -931,7 +973,6 @@ impl JiuXiaoState {
         match self.shell.runtime.launch(id) {
             Ok(child) => {
                 info!(%id, pid = child.id(), "launched application");
-                self.begin_launch(id, child.id());
                 self.children.push(child);
             }
             Err(error) => warn!(%id, %error, "application launch failed"),
@@ -964,11 +1005,6 @@ impl JiuXiaoState {
                 match self.shell.runtime.launch_with_args(id, args) {
                     Ok(child) => {
                         info!(%id, ?args, pid = child.id(), "launched application with arguments");
-                        // A running instance may just switch pages without
-                        // opening a window, so only a cold start gets one.
-                        if self.preview_windows_for_app(id).is_empty() {
-                            self.begin_launch(id, child.id());
-                        }
                         self.children.push(child);
                         return true;
                     }
@@ -2056,13 +2092,8 @@ impl JiuXiaoState {
     }
 
     pub fn reap_children(&mut self) {
-        let launches = &mut self.launches;
         self.children.retain_mut(|child| match child.try_wait() {
             Ok(Some(status)) => {
-                // A crashed app never draws: take its placeholder away.
-                if !status.success() {
-                    launches.retain(|launch| launch.pid != child.id());
-                }
                 info!(status = %status, "application process exited");
                 false
             }
@@ -2072,6 +2103,77 @@ impl JiuXiaoState {
                 false
             }
         });
+    }
+}
+
+/// Outer rectangle given to a new window before its first buffer.
+pub(crate) fn initial_window_frame(
+    area: Rectangle<i32, Logical>,
+    cascade: i32,
+) -> Rectangle<i32, Logical> {
+    let width = area.size.w.min(960).max(320);
+    let height = area.size.h.min(640).max(240);
+    let offset = (cascade % 6) * 24;
+    let free_w = (area.size.w - width).max(0);
+    let free_h = (area.size.h - height).max(0);
+    let x = area.loc.x + (free_w / 2 + offset).min(free_w);
+    let y = area.loc.y + (free_h / 2 + offset).min(free_h);
+    Rectangle::new(Point::from((x, y)), Size::from((width, height)))
+}
+
+/// First free slot on a diagonal running from the top-left of the work area.
+/// Each axis wraps on its own, so a window as tall as the screen still steps
+/// sideways. With every slot taken, the slots are reused in order.
+fn cascade_position(
+    area: Rectangle<i32, Logical>,
+    (width, height): (i32, i32),
+    step: i32,
+    occupied: &[Point<i32, Logical>],
+) -> Point<i32, Logical> {
+    let columns = (area.size.w - width).max(0) / step + 1;
+    let rows = (area.size.h - height).max(0) / step + 1;
+    let slot = |k: i32| {
+        Point::from((
+            area.loc.x + (k % columns) * step,
+            area.loc.y + (k % rows) * step,
+        ))
+    };
+    (0..64)
+        .map(slot)
+        .find(|point| !occupied.contains(point))
+        .unwrap_or_else(|| slot(occupied.len() as i32))
+}
+
+#[cfg(test)]
+mod cascade_tests {
+    use super::*;
+
+    fn area() -> Rectangle<i32, Logical> {
+        Rectangle::new(Point::from((0, 0)), Size::from((1920, 1040)))
+    }
+
+    #[test]
+    fn windows_step_down_and_right() {
+        let mut taken = Vec::new();
+        for k in 0..4 {
+            let at = cascade_position(area(), (960, 640), 40, &taken);
+            assert_eq!(at, Point::from((k * 40, k * 40)));
+            taken.push(at);
+        }
+    }
+
+    #[test]
+    fn a_closed_slot_is_used_again() {
+        let taken = [Point::from((0, 0)), Point::from((80, 80))];
+        let at = cascade_position(area(), (960, 640), 40, &taken);
+        assert_eq!(at, Point::from((40, 40)));
+    }
+
+    #[test]
+    fn a_full_height_window_still_steps_sideways() {
+        let taken = [Point::from((0, 0))];
+        let at = cascade_position(area(), (960, 1040), 40, &taken);
+        assert_eq!(at, Point::from((40, 0)));
     }
 }
 
