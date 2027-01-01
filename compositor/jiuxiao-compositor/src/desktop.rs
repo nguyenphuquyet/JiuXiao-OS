@@ -1057,11 +1057,14 @@ impl Desktop {
         let is_trash = path == self.trash;
         if is_trash || path.is_dir() {
             let argument: &std::ffi::OsStr = if is_trash { "trash:///".as_ref() } else { path.as_os_str() };
-            if let Ok(mut child) = self.tool("jiuxiao-file-manager").arg(argument).spawn() {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return;
+            match self.tool("jiuxiao-file-manager").arg(argument).spawn() {
+                Ok(mut child) => {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                    return;
+                }
+                Err(error) => tracing::warn!(%error, "cannot start jiuxiao-file-manager"),
             }
         }
         let mut command = if desktop_entry {
