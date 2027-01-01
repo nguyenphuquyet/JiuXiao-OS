@@ -941,8 +941,7 @@ Additional template smoke tests:
   [chooser](test-reports/2027-01-01-open-with-chooser.png),
   [Gallery SSD](test-reports/2027-01-01-open-with-gallery-ssd.png).
   Still open: the intermittent Mesa `GL_INVALID_OPERATION` warning from the
-  shared GL context, the desktop-icon rescan only after the first pointer
-  event, and the display-list/SDF/Dual Kawase redesign.
+  shared GL context and the display-list/SDF/Dual Kawase redesign.
 - **Shell texture cache (2027-01-01):** `Pixmap` now carries a process-unique
   `cache_id` and a `revision` bumped by `data_mut()`/`with_canvas()`;
   `ShellTextureCache` in `JiuXiaoState::shell_textures` keys `GlesTexture`s on
@@ -963,7 +962,19 @@ Additional template smoke tests:
   [close hover](test-reports/2027-01-01-shell-texture-cache-titlebar-hover.png),
   [runtime log](test-reports/2027-01-01-gpu-shell-168-runtime.log).
   No hit-rate or frame-time numbers were measured, so the cache is not yet a
-  claimed performance win.
+  claimed performance win. GitHub Actions run 53081653126 on `main` for commit
+  `9c966c1` passed (`linux-build`, 1m 59s).
+- **Desktop icon startup sync (2027-01-01):** `prepare_frame` now calls
+  `sync_desktop()` after `ensure_buffers`, so the icon layer no longer waits
+  for the first pointer event. Rebuild `cargo build --locked -p
+  jiuxiao-compositor`: **BUILD_RC=0**, 2m34s
+  ([build log](test-reports/2027-01-01-gpu-shell-169-build.log)). A fresh
+  session `jiuxiao-drm-169` showed both desktop icons on the wallpaper before
+  any pointer input
+  ([screenshot](test-reports/2027-01-01-startup-icons-without-pointer.png),
+  [runtime log](test-reports/2027-01-01-gpu-shell-169-runtime.log)). Workspace
+  test after the fix: **187 passed, 0 failed** (`TEST_RC=0`,
+  [log](test-reports/2027-01-01-jiuxiao-startup-icon-tests.log)).
 
 ### Not smoke-tested
 

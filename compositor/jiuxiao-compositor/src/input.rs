@@ -497,7 +497,10 @@ impl JiuXiaoState {
 
     /// Move the pointer to an absolute logical position and run the hover,
     /// drag and cursor updates shared by absolute and relative devices.
-    fn sync_desktop(&mut self) {
+    /// Rescan the desktop folder and repaint the icon layer when the folder,
+    /// usable area or language changed. Called from pointer handling and from
+    /// `prepare_frame`, so a fresh session shows icons before any input.
+    pub(crate) fn sync_desktop(&mut self) {
         if let Some((w, h)) = self.shell.buffers.as_ref().map(|b| (b.width, b.taskbar_y)) {
             if self.desktop.sync(w, h) {
                 self.shell.invalidate();

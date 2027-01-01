@@ -86,6 +86,10 @@ There is still no display-list/SDF GPU widget-toolkit redesign (see
   backend tears down the GL context. The revision bump is deliberately
   conservative (every canvas access invalidates), so a repainted pixmap is
   always re-uploaded.
+- **Desktop icon startup sync.** `prepare_frame` now calls the same
+  `sync_desktop()` used by pointer handling right after `ensure_buffers`, so a
+  fresh session scans `~/Desktop` and paints the icon layer on its first frame
+  instead of waiting for the first pointer move.
 - Static art that is drawn or pixel-edited before being uploaded into a GPU
   shell surface (the Launchpad/Task View tiles, monogram fallbacks, the
   hand-drawn taskbar avatar and the Wi-Fi level cutout) starts from
@@ -203,10 +207,19 @@ There is still no display-list/SDF GPU widget-toolkit redesign (see
   [titlebar close hover](test-reports/2027-01-01-shell-texture-cache-titlebar-hover.png);
   runtime log
   [`2027-01-01-gpu-shell-168-runtime.log`](test-reports/2027-01-01-gpu-shell-168-runtime.log).
+- **Desktop icon startup sync (session `jiuxiao-drm-169`).** Rebuilt
+  `jiuxiao-compositor` in **2m 34s** (`BUILD_RC=0`) with the icon-sync change
+  in `prepare_frame`; a fresh DRM session then showed both desktop icons on the
+  wallpaper before any pointer event
+  ([screenshot](test-reports/2027-01-01-startup-icons-without-pointer.png),
+  [runtime log](test-reports/2027-01-01-gpu-shell-169-runtime.log)). Workspace
+  test after the fix: **187 passed, 0 failed**
+  ([log](test-reports/2027-01-01-jiuxiao-startup-icon-tests.log)).
 - **GitHub Actions.** The `main` push of commit `67aa2c0` ran `linux-build`
   successfully (run 53077046622, **1m 48s**; build, workspace tests and
   artifact upload). Earlier `feat/skia-gpu` runs 52997242634 (4m 58s) and
-  52999649880 (9m 59s) also succeeded.
+  52999649880 (9m 59s) also succeeded. The texture-cache commit `9c966c1`
+  passed as run 53081653126 (`linux-build`, **1m 59s**).
 
 ## Not done yet
 
@@ -216,11 +229,6 @@ There is still no display-list/SDF GPU widget-toolkit redesign (see
   Every canvas access bumps the revision and the whole pixmap is re-uploaded;
   shell pixmaps are still fully re-rasterized when invalidated (no
   damage-aware partial upload).
-- **Desktop icon rescan.** `Desktop::sync` is currently called from pointer
-  input, so a fresh DRM session can show wallpaper and taskbar without desktop
-  icons until the pointer first moves in the session; after that the icons
-  appear and stay in sync. This behavior predates the GPU-shell change and is
-  still present.
 - **Shared GL context.** Some VM starts print one
   `GL_INVALID_OPERATION in glBufferData(no buffer bound)` line from Mesa during
   the first seconds, even after the FBO and state resets. Rendering is visibly

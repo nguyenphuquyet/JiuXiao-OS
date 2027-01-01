@@ -236,6 +236,9 @@ pub fn prepare_frame(state: &mut JiuXiaoState, size: Size<i32, Physical>) {
     state.shell.reload_config_if_changed();
     state.sync_system_decorations();
     state.shell.ensure_buffers(size.w, size.h);
+    // Icon sync must not depend on pointer input: a fresh DRM session has to
+    // show the desktop folder before the first mouse move.
+    state.sync_desktop();
     state.sync_task_view(size.w, size.h);
     // The pointer shape follows the drag, including when only Ctrl changes.
     if let Some(feedback) = state.drag_feedback() {
