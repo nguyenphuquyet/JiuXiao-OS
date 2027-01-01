@@ -929,7 +929,9 @@ Additional template smoke tests:
   sources also passed **187 tests, 0 failed**
   ([log](test-reports/2026-12-31-jiuxiao-all-gpu-tests.log)).
   Final workspace test: **187 passed, 0 failed** (`TEST_RC=0`)
-  ([log](test-reports/2027-01-01-jiuxiao-workspace-tests.log)). Screenshots:
+  ([log](test-reports/2027-01-01-jiuxiao-workspace-tests.log)); GitHub Actions
+  run 53077046622 on `main` for commit `67aa2c0` passed (`linux-build`,
+  1m 48s). Screenshots:
   [desktop](test-reports/2027-01-01-all-gpu-desktop.png),
   [lock](test-reports/2027-01-01-lock-screen-gpu.png),
   [Task View](test-reports/2027-01-01-task-view-gpu.png),

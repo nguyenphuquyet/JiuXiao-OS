@@ -177,9 +177,10 @@ There is still no display-list/SDF GPU widget-toolkit redesign (see
 - **Final workspace test.** `cargo test --locked --workspace --no-fail-fast`
   on the final tree: **187 passed, 0 failed** (21 test-result lines, `TEST_RC=0`).
   Log: [`test-reports/2027-01-01-jiuxiao-workspace-tests.log`](test-reports/2027-01-01-jiuxiao-workspace-tests.log).
-- **GitHub Actions.** Earlier `feat/skia-gpu` runs: 52997242634 (4m 58s) and
-  52999649880 (9m 59s) succeeded. The 1.3.9 menu and all-GPU follow-up runs
-  are listed in [TESTING.md](TESTING.md).
+- **GitHub Actions.** The `main` push of commit `67aa2c0` ran `linux-build`
+  successfully (run 53077046622, **1m 48s**; build, workspace tests and
+  artifact upload). Earlier `feat/skia-gpu` runs 52997242634 (4m 58s) and
+  52999649880 (9m 59s) also succeeded.
 
 ## Not done yet
 
