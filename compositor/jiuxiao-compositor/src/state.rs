@@ -190,7 +190,7 @@ pub struct JiuXiaoState {
     pub minimized: Vec<MinimizedWindow>,
     /// Windows hidden by "show desktop", restored by the next call.
     desktop_hidden: Vec<Window>,
-    previous_geometry: Vec<(Window, Rectangle<i32, Logical>)>,
+    pub(crate) previous_geometry: Vec<(Window, Rectangle<i32, Logical>)>,
     /// Newly mapped windows whose first client-chosen size is not yet known.
     /// The initial configure estimates a size; after the first commit we center
     /// again using the real surface size so a client that prefers a larger
@@ -200,6 +200,7 @@ pub struct JiuXiaoState {
     /// Loading placeholders of applications that have not drawn yet.
     pub(crate) launches: Vec<crate::launch::Launch>,
     pub(crate) next_cascade: i32,
+    pub(crate) window_sizes: crate::launch::WindowSizes,
 
     pub children: Vec<Child>,
     /// True between a pointer press on shell chrome and its release. Both
@@ -366,6 +367,7 @@ impl JiuXiaoState {
             pending_center: Vec::new(),
             launches: Vec::new(),
             next_cascade: 0,
+            window_sizes: crate::launch::WindowSizes::load(),
             children: Vec::new(),
             shell_pointer_capture: false,
             desktop: {
@@ -610,13 +612,17 @@ impl JiuXiaoState {
             self.pending_center.retain(|entry| entry != window);
             return;
         }
+        if self.place_stateful_window(window) {
+            self.pending_center.remove(index);
+            return;
+        }
         let titlebar = self.system_decoration_height(window);
         let total_height = geometry.size.h + titlebar;
         let x = area.loc.x + (area.size.w - geometry.size.w).max(0) / 2;
         let y = area.loc.y + (area.size.h - total_height).max(0) / 2;
         self.space.map_element(
             window.clone(),
-            (x + geometry.loc.x, y + titlebar + geometry.loc.y),
+            (x, y + titlebar),
             true,
         );
         self.pending_center.remove(index);
@@ -806,13 +812,6 @@ impl JiuXiaoState {
         let Some(toplevel) = window.toplevel() else {
             return;
         };
-        if !toplevel
-            .current_state()
-            .capabilities
-            .contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities::Maximize)
-        {
-            return;
-        }
         self.save_previous_geometry(window);
         // Server-decorated windows spend the titlebar height at the top of
         // the work area; the client receives only the content height.
@@ -827,7 +826,10 @@ impl JiuXiaoState {
         });
         self.space
             .map_element(window.clone(), content_location, true);
-        toplevel.send_pending_configure();
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+        self.retarget_launch(window);
     }
 
     pub fn unmaximize_window(&mut self, window: &Window) {
@@ -844,7 +846,10 @@ impl JiuXiaoState {
             state.size = Some(old.size);
         });
         self.space.map_element(window.clone(), old.loc, true);
-        toplevel.send_pending_configure();
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+        self.retarget_launch(window);
     }
 
     /// Toggle a window between maximized and restored states.
@@ -877,13 +882,6 @@ impl JiuXiaoState {
         let Some(toplevel) = window.toplevel() else {
             return;
         };
-        if !toplevel
-            .current_state()
-            .capabilities
-            .contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities::Fullscreen)
-        {
-            return;
-        }
         self.save_previous_geometry(window);
         toplevel.with_pending_state(|state| {
             state.states.set(
@@ -894,7 +892,10 @@ impl JiuXiaoState {
         });
         self.space.map_element(window.clone(), geometry.loc, true);
         self.fullscreen = Some(window.clone());
-        toplevel.send_pending_configure();
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+        self.retarget_launch(window);
         self.sync_shell_windows();
     }
 
@@ -917,7 +918,10 @@ impl JiuXiaoState {
         if self.fullscreen.as_ref() == Some(window) {
             self.fullscreen = None;
         }
-        toplevel.send_pending_configure();
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+        self.retarget_launch(window);
         self.sync_shell_windows();
     }
 
@@ -960,6 +964,11 @@ impl JiuXiaoState {
                 match self.shell.runtime.launch_with_args(id, args) {
                     Ok(child) => {
                         info!(%id, ?args, pid = child.id(), "launched application with arguments");
+                        // A running instance may just switch pages without
+                        // opening a window, so only a cold start gets one.
+                        if self.preview_windows_for_app(id).is_empty() {
+                            self.begin_launch(id, child.id());
+                        }
                         self.children.push(child);
                         return true;
                     }

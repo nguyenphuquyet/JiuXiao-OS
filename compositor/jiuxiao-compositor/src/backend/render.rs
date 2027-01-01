@@ -397,7 +397,7 @@ fn build_scene_inner(
         .ok_or_else(|| anyhow::anyhow!("window effects are not compiled"))?;
     // Launch placeholders sit above the windows, where the new one will be.
     if state.fullscreen.is_none() {
-        for (pixmap, at) in state.launch_placeholders() {
+        for (pixmap, at) in state.launch_placeholders(false) {
             background_elements.push(shell_element_cached(textures, renderer, pixmap, at)?);
         }
     }
@@ -592,6 +592,13 @@ fn build_scene_inner(
     // Task View replaces the desktop scene.
     if let (Some(view), Some(buffers)) = (&state.task_view, &state.shell.buffers) {
         elements = task_view_elements(textures, state, view, buffers, effects, renderer)?;
+    }
+
+    // A fullscreen app's placeholder covers the taskbar, like the app will.
+    if state.task_view.is_none() {
+        for (pixmap, at) in state.launch_placeholders(true) {
+            elements.insert(0, shell_element_cached(textures, renderer, pixmap, at)?);
+        }
     }
 
     // Notification popups sit above windows and below drag feedback.
