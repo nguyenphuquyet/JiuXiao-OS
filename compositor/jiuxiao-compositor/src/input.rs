@@ -16,7 +16,10 @@ use smithay::{
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
     reexports::wayland_server::protocol::wl_data_device_manager::DndAction,
     utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
-    wayland::selection::data_device::{start_dnd, SourceMetadata},
+    wayland::{
+        compositor::with_states, selection::data_device::{start_dnd, SourceMetadata},
+        shell::xdg::SurfaceCachedState,
+    },
 };
 use std::time::{Duration, Instant};
 
@@ -71,7 +74,19 @@ fn hit_resize_edges(rect: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> 
     (!edges.is_empty()).then_some(edges)
 }
 
-fn cursor_icon_for_edges(edges: ResizeEdge) -> CursorIcon {
+/// Drop the edges of an axis whose size is fixed (min == max, both non-zero).
+fn resizable_edges(edges: ResizeEdge, min: (i32, i32), max: (i32, i32)) -> Option<ResizeEdge> {
+    let mut edges = edges;
+    if min.0 > 0 && min.0 == max.0 {
+        edges.remove(ResizeEdge::LEFT | ResizeEdge::RIGHT);
+    }
+    if min.1 > 0 && min.1 == max.1 {
+        edges.remove(ResizeEdge::TOP | ResizeEdge::BOTTOM);
+    }
+    (!edges.is_empty()).then_some(edges)
+}
+
+pub(crate) fn cursor_icon_for_edges(edges: ResizeEdge) -> CursorIcon {
     match edges {
         ResizeEdge::TOP_LEFT | ResizeEdge::BOTTOM_RIGHT => CursorIcon::NwseResize,
         ResizeEdge::TOP_RIGHT | ResizeEdge::BOTTOM_LEFT => CursorIcon::NeswResize,
@@ -85,6 +100,16 @@ impl JiuXiaoState {
     /// Topmost window whose resize frame is at `pos`. A window covering the
     /// point hides the frames of the windows below it.
     fn edge_resize_target(&self, pos: Point<f64, Logical>) -> Option<(Window, ResizeEdge)> {
+        // A menu or popup lying over a frame takes the pointer.
+        let over_popup = self
+            .surface_under(pos)
+            .is_some_and(|(surface, _)| self.popups.find_popup(&surface).is_some());
+        if over_popup
+            || self.popup_at(pos).is_some()
+            || self.desktop.menu_contains(pos.x as f32, pos.y as f32)
+        {
+            return None;
+        }
         for window in self.space.elements().rev() {
             // Decorated rectangle: includes the server-side titlebar.
             let Some(rect) = self.decorated_rect(window) else {
@@ -99,7 +124,13 @@ impl JiuXiaoState {
                 {
                     return None;
                 }
-                return Some((window.clone(), edges));
+                let (min, max) = with_states(toplevel.wl_surface(), |states| {
+                    let mut guard = states.cached_state.get::<SurfaceCachedState>();
+                    let data = guard.current();
+                    (data.min_size, data.max_size)
+                });
+                return resizable_edges(edges, (min.w, min.h), (max.w, max.h))
+                    .map(|edges| (window.clone(), edges));
             }
             if rect.contains(pos.to_i32_round()) {
                 return None;
@@ -143,6 +174,7 @@ impl JiuXiaoState {
             location: pos,
         };
         let grab = ResizeSurfaceGrab::start(start_data, window, edges, initial_rect);
+        self.cursor_icon = cursor_icon_for_edges(edges);
         if let Some(pointer) = self.seat.get_pointer() {
             pointer.set_grab(self, grab, serial, Focus::Clear);
         }
@@ -157,7 +189,8 @@ impl JiuXiaoState {
         if pointer.is_grabbed() || self.taskbar_drag.as_ref().is_some_and(|drag| drag.active) {
             return;
         }
-        self.cursor_icon = if self.task_view_open
+        self.cursor_icon = if self.lock.is_some()
+            || self.task_view_open
             || self.fullscreen.is_some()
             || self.shell.covers(pos.x, pos.y)
         {
@@ -233,8 +266,46 @@ impl JiuXiaoState {
 
                 if let Some(lock) = self.lock.as_mut() {
                     if button_state == ButtonState::Pressed && button == BTN_LEFT {
-                        lock.click(pos.x, pos.y);
+                        if let Some(choice) = lock.click(pos.x, pos.y) {
+                            self.lock_power(choice);
+                        }
                     }
+                    return;
+                }
+
+                // The launchpad owns presses outside the taskbar, so an app
+                // only starts on release, after a press that was not a drag.
+                if self.shell.launcher_pressed() {
+                    if button_state == ButtonState::Released && button == BTN_LEFT {
+                        if let Some(action) = self.shell.launcher_release(pos.x, pos.y) {
+                            self.handle_shell_action(action);
+                        }
+                        self.refresh_shell_hover();
+                    }
+                    return;
+                }
+                if button_state == ButtonState::Pressed
+                    && self.shell.snapshot.launcher.open
+                    && !self.shell.on_taskbar(pos.y)
+                    && self.popup_at(pos).is_none()
+                {
+                    // The release belongs to the launcher too.
+                    self.desktop.swallow_release = true;
+                    let action = match button {
+                        BTN_LEFT => self.shell.launcher_press(pos.x, pos.y),
+                        BTN_RIGHT => {
+                            self.shell.launcher_context(pos.x, pos.y);
+                            None
+                        }
+                        _ => None,
+                    };
+                    if self.shell.launcher_pressed() {
+                        self.desktop.swallow_release = false;
+                    }
+                    if let Some(action) = action {
+                        self.handle_shell_action(action);
+                    }
+                    self.refresh_shell_hover();
                     return;
                 }
 
@@ -567,6 +638,11 @@ impl JiuXiaoState {
 
     fn pointer_motion_to(&mut self, pos: Point<f64, Logical>, time: u32) {
         self.pointer_pos = pos;
+        if let Some(lock) = self.lock.as_mut() {
+            lock.motion(pos.x, pos.y);
+        } else {
+            self.shell.launcher_motion(pos.x, pos.y);
+        }
         if self.lock.is_none() {
             self.sync_desktop();
             if self.desktop.motion(pos.x as f32, pos.y as f32) {
@@ -585,6 +661,7 @@ impl JiuXiaoState {
                 pointer.motion(self, None, &smithay::input::pointer::MotionEvent { location: pos, serial, time });
                 pointer.frame(self);
             }
+            self.update_pointer_cursor(pos);
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -683,13 +760,31 @@ impl JiuXiaoState {
                         return FilterResult::Forward;
                     }
                     let shortcut = modifiers.ctrl || modifiers.alt || modifiers.logo;
+                    let mut power = None;
                     if pressed {
+                        let step = match keysym.raw() {
+                            xkb::KEY_Up => -1,
+                            xkb::KEY_Down => 1,
+                            _ => 0,
+                        };
+                        let (used, choice) = lock.power_key(
+                            keysym.raw() == xkb::KEY_Tab,
+                            step,
+                            matches!(keysym.raw(), xkb::KEY_Return | xkb::KEY_KP_Enter),
+                            keysym.raw() == xkb::KEY_Escape,
+                        );
+                        power = choice;
+                        if !used {
                         lock.key(
                             matches!(keysym.raw(), xkb::KEY_Return | xkb::KEY_KP_Enter),
                             keysym.raw() == xkb::KEY_BackSpace,
                             keysym.raw() == xkb::KEY_Escape,
                             keysym.key_char().filter(|_| !shortcut),
                         );
+                        }
+                    }
+                    if let Some(choice) = power {
+                        state.lock_power(choice);
                     }
                     return FilterResult::Intercept(());
                 }
@@ -785,6 +880,17 @@ impl JiuXiaoState {
                 }
 
                 if state.shell.snapshot.launcher.open {
+                    let editing_key = pressed && !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
+                    if editing_key {
+                        let text = xkbcommon::xkb::keysym_to_utf8(keysym);
+                        let (used, action) = state.shell.launcher_key(keysym.raw(), &text, &state.ime_config);
+                        if used {
+                            if let Some(action) = action {
+                                state.handle_shell_action(action);
+                            }
+                            return FilterResult::Intercept(());
+                        }
+                    }
                     if pressed {
                         match keysym.raw() {
                             xkb::KEY_Escape | xkb::KEY_Super_L | xkb::KEY_Super_R => {
@@ -792,10 +898,8 @@ impl JiuXiaoState {
                             }
                             xkb::KEY_Return | xkb::KEY_KP_Enter => {
                                 // Same path as a click, so a closed app starts.
-                                if let Some(id) = state.shell.take_launcher_selection() {
-                                    state.handle_shell_action(jiuxiao_ui::ShellAction::LaunchApp(
-                                        id,
-                                    ));
+                                if let Some(action) = state.shell.take_launcher_selection() {
+                                    state.handle_shell_action(action);
                                 }
                             }
                             xkb::KEY_BackSpace => state.shell.launcher_backspace(),
@@ -810,7 +914,7 @@ impl JiuXiaoState {
                             xkb::KEY_Tab => state.shell.launcher_move(1, 0),
                             _ if !modifiers.ctrl && !modifiers.alt && !modifiers.logo => {
                                 let text = xkbcommon::xkb::keysym_to_utf8(keysym);
-                                state.shell.launcher_type(&text);
+                                state.shell.launcher_type(&text, &state.ime_config);
                             }
                             _ => {}
                         }
@@ -921,6 +1025,17 @@ mod tests {
 
     fn window_rect() -> Rectangle<i32, Logical> {
         Rectangle::new(Point::from((100, 50)), Size::from((400, 300)))
+    }
+
+    #[test]
+    fn fixed_axes_have_no_resize_edges() {
+        let corner = ResizeEdge::BOTTOM_RIGHT;
+        assert_eq!(resizable_edges(corner, (0, 0), (0, 0)), Some(corner));
+        assert_eq!(
+            resizable_edges(corner, (400, 100), (400, 0)),
+            Some(ResizeEdge::BOTTOM)
+        );
+        assert_eq!(resizable_edges(corner, (400, 300), (400, 300)), None);
     }
 
     #[test]

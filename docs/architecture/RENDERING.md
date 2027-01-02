@@ -31,6 +31,11 @@ cache entries unused for 120 scene builds are dropped.
 The same helper uploads the pixmap through `MemoryRenderBuffer` when GPU Skia
 is unavailable.
 
+## Render policy
+
+CPU paths above are used only with `JIUXIAO_RENDERER=software`; see
+[GPU-first policy](../SKIA_GPU.md#gpu-first-policy).
+
 ## Element order
 
 The render list is constructed front-to-back: compositor context menu, taskbar

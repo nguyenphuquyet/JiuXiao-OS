@@ -22,7 +22,7 @@ use std::{
 
 use app::{FileManagerApp, Modifiers, UiHit, WindowCommand};
 use fs::home_dir;
-use jiuxiao_gpu::WaylandGpu;
+use jiuxiao_gpu::{GpuWindow, Presented};
 use jiuxiao_ui::window::{field_index_at, paint_frame_border, ChromeAction, ChromeFrame, WindowChrome};
 use view::ViewCache;
 use wayland_client::{
@@ -56,7 +56,7 @@ struct State {
     output_size: Option<(i32, i32)>,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
-    gpu: Option<WaylandGpu>,
+    gpu: GpuWindow,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -119,7 +119,7 @@ impl State {
             output_size: None,
             compositor: None,
             shm: None,
-            gpu: None,
+            gpu: GpuWindow::default(),
             wm_base: None,
             seat: None,
             pointer: None,
@@ -174,6 +174,9 @@ impl State {
             return;
         }
         self.last_theme_check = Instant::now();
+        if self.app.check_trash() {
+            self.needs_redraw = true;
+        }
         if self.app.check_devices() {
             self.needs_redraw = true;
         }
@@ -388,7 +391,12 @@ impl State {
                 self.app.cancel_prompt();
                 self.needs_redraw = true;
             } else if sym == xkb::keysyms::KEY_Return || sym == xkb::keysyms::KEY_KP_Enter {
-                self.app.confirm_prompt();
+                self.app.submit_prompt();
+                self.needs_redraw = true;
+            } else if self.app.prompt_is_deletion()
+                && matches!(sym, xkb::keysyms::KEY_Tab | xkb::keysyms::KEY_Left | xkb::keysyms::KEY_Right)
+            {
+                self.app.prompt_focus_confirm = !self.app.prompt_focus_confirm;
                 self.needs_redraw = true;
             } else if sym == xkb::keysyms::KEY_BackSpace {
                 self.app.prompt_backspace();
@@ -598,6 +606,10 @@ impl State {
         // Maximized/fullscreen windows fill the work area: no rounded window
         // corners are painted by the client-side chrome.
         self.app.chrome.square_corners = self.maximized;
+        if let Some(surface) = &self.surface {
+            let display = connection.display().id().as_ptr() as *mut std::ffi::c_void;
+            self.gpu.prepare("jiuxiao-file-manager", display, surface.id(), self.width, self.height);
+        }
         let mut frame = self
             .chrome
             .render(&self.app.chrome, self.width, self.height)
@@ -621,20 +633,8 @@ impl State {
         let height = frame.pixmap.height();
         let stride = width as i32 * 4;
 
-        if self.gpu.is_none() {
-            if let Some(surface) = &self.surface {
-                let display = connection.display().id().as_ptr() as *mut std::ffi::c_void;
-                match WaylandGpu::new(display, surface.id(), width as i32, height as i32) {
-                    Ok(gpu) => self.gpu = Some(gpu),
-                    Err(error) => eprintln!(
-                        "jiuxiao-file-manager: GPU presentation unavailable ({error}); using wl_shm"
-                    ),
-                }
-            }
-        }
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.resize(width as i32, height as i32);
-            if gpu.present(&mut frame.pixmap) {
+        match self.gpu.present("jiuxiao-file-manager", &mut frame.pixmap) {
+            Presented::Gpu => {
                 if let Some(toplevel) = &self.toplevel {
                     let title = self.app.window_title();
                     if title != self.title {
@@ -647,6 +647,12 @@ impl State {
                 self.needs_redraw = false;
                 return Ok(());
             }
+            Presented::Retry => {
+                drop(frame);
+                self.frame = None;
+                return self.draw(qh, connection);
+            }
+            Presented::Software => {}
         }
 
         let mut file = tempfile::tempfile()?;
@@ -918,7 +924,8 @@ fn resize_edge(
     width: f32,
     height: f32,
 ) -> Option<xdg_toplevel::ResizeEdge> {
-    let margin = 6.0;
+    // Same depth as the compositor's inner resize zone, which draws the cursor.
+    let margin = 2.0;
     let left = x <= margin;
     let right = x >= width - margin;
     let top = y <= margin;

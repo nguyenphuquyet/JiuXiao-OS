@@ -9,6 +9,7 @@ use jiuxiao_ui::{
     themes::{parse_hex, resolve, Palette, ThemeMode},
     tokens::harmony::BRAND,
     typography::Fonts,
+    window::RectF,
 };
 use jiuxiao_gfx::Pixmap;
 
@@ -51,6 +52,10 @@ extern "C" fn converse(count: c_int, messages: *mut *const Message, out: *mut *m
     0
 }
 
+fn inside(r: RectF, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
+}
+
 pub fn authenticate(user: &str, password: &str) -> bool {
     let service = ["jiuxiao-lock", "system-auth"]
         .into_iter()
@@ -77,7 +82,22 @@ pub fn authenticate(user: &str, password: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PowerChoice {
+    Sleep,
+    Reboot,
+    PowerOff,
+}
+
+const CHOICES: [PowerChoice; 3] = [PowerChoice::Sleep, PowerChoice::Reboot, PowerChoice::PowerOff];
+const FADE_SECONDS: f32 = 0.25;
+
 pub struct LockScreen {
+    power_open: bool,
+    power_hover: Option<usize>,
+    opened: Instant,
+    /// A full-opacity frame has been painted.
+    faded_in: bool,
     user: String,
     name: String,
     avatar: Option<Pixmap>,
@@ -103,6 +123,10 @@ impl LockScreen {
         let config = jiuxiao_core::config::load_or_default(&jiuxiao_core::default_config_path()).0;
         let appearance = &config.appearance;
         Self {
+            power_open: false,
+            power_hover: None,
+            opened: Instant::now(),
+            faded_in: false,
             user: account.user,
             name: account.display_name,
             avatar: Pixmap::load_png(account::avatar_path()).ok(),
@@ -123,12 +147,18 @@ impl LockScreen {
         }
     }
 
+    /// Forget the surface of a lost GL context; `prepare` repaints it.
+    pub fn reset_gpu_resources(&mut self) {
+        self.buffer = None;
+        self.size = (0, 0);
+    }
+
     /// Repaint when the output size or the clock changed, or the spinner moves.
     pub fn prepare(&mut self, width: i32, height: i32) {
         let spinning = self.pending.is_some()
             && !self.reduce_motion
             && self.painted.elapsed().as_millis() >= 50;
-        if spinning || self.size != (width, height) || self.minute != Local::now().minute() {
+        if spinning || !self.faded_in || self.size != (width, height) || self.minute != Local::now().minute() {
             self.size = (width, height);
             self.paint();
         }
@@ -150,7 +180,17 @@ impl LockScreen {
         } else {
             (LockStatus::Idle, "")
         };
+        let fade = if self.reduce_motion {
+            1.0
+        } else {
+            (self.opened.elapsed().as_secs_f32() / FADE_SECONDS).min(1.0)
+        };
+        self.faded_in = fade >= 1.0;
         let view = lock::LockView {
+            power_open: self.power_open,
+            power_hover: self.power_hover,
+            power_labels: [tr("睡眠"), tr("重启"), tr("关机")],
+            fade,
             time: &format!("{:02}:{:02}", hour, now.minute()),
             date: &date,
             name: &self.name,
@@ -163,9 +203,46 @@ impl LockScreen {
         self.buffer = lock::render(&view, &self.palette, self.size.0, self.size.1, &self.fonts);
     }
 
-    pub fn click(&mut self, x: f64, y: f64) {
-        if self.pending.is_some() {
+    pub fn animating(&self) -> bool {
+        !self.faded_in
+    }
+
+    pub fn toggle_power_menu(&mut self) {
+        self.power_open = !self.power_open;
+        self.power_hover = None;
+        self.paint();
+    }
+
+    pub fn motion(&mut self, x: f64, y: f64) {
+        if !self.power_open {
             return;
+        }
+        let hover = lock::power_menu().1.iter().position(|r| inside(*r, x as f32, y as f32));
+        if hover != self.power_hover {
+            self.power_hover = hover;
+            self.paint();
+        }
+    }
+
+    /// Returns a power request; the caller runs it. Power controls work even
+    /// while a password is being checked and never touch the password.
+    pub fn click(&mut self, x: f64, y: f64) -> Option<PowerChoice> {
+        let (px, py) = (x as f32, y as f32);
+        if inside(lock::power_button(), px, py) {
+            self.toggle_power_menu();
+            return None;
+        }
+        if self.power_open {
+            let (_, rows) = lock::power_menu();
+            let choice = rows.iter().position(|r| inside(*r, px, py)).map(|i| CHOICES[i]);
+            // A press outside only closes the menu.
+            if choice.is_some() || !inside(lock::power_menu().0, px, py) {
+                self.toggle_power_menu();
+            }
+            return choice;
+        }
+        if self.pending.is_some() {
+            return None;
         }
         let layout = lock::layout(self.size.0, self.size.1);
         let (x, y) = (x as f32, y as f32);
@@ -180,6 +257,32 @@ impl LockScreen {
             self.submit();
             self.paint();
         }
+        None
+    }
+
+    /// Tab opens the power menu; while it is open it owns the keyboard.
+    /// `step` is -1 or 1 for the Up and Down keys.
+    pub fn power_key(&mut self, tab: bool, step: i32, enter: bool, escape: bool)
+        -> (bool, Option<PowerChoice>) {
+        if tab || (self.power_open && escape) {
+            self.toggle_power_menu();
+            return (true, None);
+        }
+        if !self.power_open {
+            return (false, None);
+        }
+        let mut choice = None;
+        if step != 0 {
+            let from = self.power_hover.map_or(if step > 0 { -1 } else { 0 }, |i| i as i32);
+            self.power_hover = Some((from + step).rem_euclid(3) as usize);
+        } else if enter {
+            choice = self.power_hover.map(|i| CHOICES[i]);
+            if choice.is_some() {
+                self.power_open = false;
+            }
+        }
+        self.paint();
+        (true, choice)
     }
 
     /// `ch` is the typed character for printable keys.

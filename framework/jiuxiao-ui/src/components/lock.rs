@@ -39,6 +39,29 @@ pub struct LockView<'a> {
     pub placeholder: &'a str,
     /// Text shown for `Checking` and `Failed`.
     pub message: &'a str,
+    pub power_open: bool,
+    /// Highlighted power entry, by pointer or arrow keys.
+    pub power_hover: Option<usize>,
+    /// Labels for sleep, restart and shut down.
+    pub power_labels: [&'a str; 3],
+    /// Entrance transition, 0..1.
+    pub fade: f32,
+}
+
+/// The power button in the top-left corner.
+pub fn power_button() -> RectF {
+    RectF::new(SPACE_4, SPACE_4, CONTROL, CONTROL)
+}
+
+/// Panel and the three rows of the power menu.
+pub fn power_menu() -> (RectF, [RectF; 3]) {
+    let b = power_button();
+    let panel = RectF::new(b.x, b.bottom() + SPACE_2, CONTROL * 6.0, CONTROL * 3.0 + SPACE_2 * 2.0);
+    let rows = std::array::from_fn(|i| {
+        RectF::new(panel.x + SPACE_2, panel.y + SPACE_2 + i as f32 * CONTROL,
+            panel.width - SPACE_2 * 2.0, CONTROL)
+    });
+    (panel, rows)
 }
 
 /// Geometry shared by drawing and click handling.
@@ -89,11 +112,15 @@ pub fn render(
     let l = layout(width, height);
     let (ax, ay, r) = l.avatar;
 
-    let clock_y = height as f32 * 0.22;
+    // The clock scales with the screen and always stays above the card.
+    let clock = (TEXT_CLOCK * (height as f32 / 900.0).clamp(0.6, 1.6)).round();
+    let clock_y = (height as f32 * 0.22)
+        .min(l.card.y - clock * 0.5 - SPACE_8 * 2.0)
+        .max(clock * 0.5);
     fonts.draw_centered(&mut pm, FontWeight::SemiBold, view.time, ax, clock_y,
-        TEXT_CLOCK, p.text, TextAlign::Center);
+        clock, p.text, TextAlign::Center);
     fonts.draw_centered(&mut pm, FontWeight::Medium, view.date, ax,
-        clock_y + TEXT_CLOCK * 0.5 + SPACE_6, TEXT_TITLE, p.text_muted, TextAlign::Center);
+        clock_y + clock * 0.5 + SPACE_6, TEXT_TITLE, p.text_muted, TextAlign::Center);
 
     if view.password_len.is_some() {
         harmony::card(&mut pm, p, l.card);
@@ -148,6 +175,30 @@ pub fn render(
     for (i, symbol) in [Symbol::Battery, Symbol::Wifi, Symbol::Keyboard].into_iter().enumerate() {
         let x = width as f32 - SPACE_8 - i as f32 * SPACE_8;
         symbols::draw(&mut pm, symbol, x, SPACE_4, TEXT_TITLE, p.text, fonts);
+    }
+    let b = power_button();
+    let (bx, by) = b.center();
+    paint::fill_circle(&mut pm, bx, by, b.width * 0.5, p.control_bg);
+    symbols::draw(&mut pm, Symbol::Power, bx, by, TEXT_TITLE, p.text, fonts);
+    if view.power_open {
+        let (panel, rows) = power_menu();
+        harmony::card(&mut pm, p, panel);
+        let icons = [Symbol::MoonFill, Symbol::Refresh, Symbol::Power];
+        for (i, row) in rows.iter().enumerate() {
+            let (_, cy) = row.center();
+            if view.power_hover == Some(i) {
+                paint::fill_rounded_rect(&mut pm, row.x, row.y, row.width, row.height,
+                    SPACE_3, p.control_bg);
+            }
+            symbols::draw(&mut pm, icons[i], row.x + SPACE_6, cy, TEXT_TITLE, p.text, fonts);
+            fonts.draw_centered(&mut pm, FontWeight::Medium, view.power_labels[i],
+                row.x + SPACE_8 + SPACE_4, cy, TEXT_BODY_LARGE, p.text, TextAlign::Left);
+        }
+    }
+
+    // Premultiplied pixels: scaling every channel fades over the wallpaper.
+    if view.fade < 1.0 {
+        pm.fade(view.fade.max(0.0));
     }
     Some(pm)
 }

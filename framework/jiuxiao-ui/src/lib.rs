@@ -24,7 +24,9 @@ pub use components::flyouts::{Flyout, InputLayout};
 pub use components::task_view::{task_view_layout, TaskViewCard, TaskViewItem, TASK_VIEW_RADIUS};
 pub use themes::{palette, rgba, Palette};
 pub use tokens::{Easing, Material, MaterialTokens, MotionToken, MotionTokens};
-pub use components::launcher::{launcher_grid, LauncherGrid};
+pub use components::launcher::{
+    folder_grid, launcher_grid, FolderView, LauncherCmd, LauncherGrid,
+};
 
 /// Decode a PNG file, or `None` when it is missing or unreadable.
 pub fn load_png(path: &std::path::Path) -> Option<jiuxiao_gfx::Pixmap> {

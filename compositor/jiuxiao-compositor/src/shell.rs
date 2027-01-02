@@ -16,10 +16,13 @@ use std::{
 
 use chrono::{Datelike, Local, Timelike};
 use jiuxiao_core::{
+    ime::ImeConfig,
+    launcher_layout::paginate,
+    vietnamese,
     config::{
         load_or_default, save_atomic, ConfigError, JiuXiaoConfig, TaskbarPosition, ThemeMode,
     },
-    apps::{ApplicationCatalog, DesktopEntry},
+    apps::{fold, ApplicationCatalog, DesktopEntry},
     data_dirs, default_config_path,
     theme::apply_desktop_theme,
 };
@@ -65,7 +68,7 @@ pub struct ShellHost {
     notice_server: Option<notifications::Server>,
     notice_revision: u64,
     pub popups: Vec<crate::popup::Popup>,
-    popup_fonts: jiuxiao_ui::typography::Fonts,
+    pub(crate) popup_fonts: jiuxiao_ui::typography::Fonts,
     /// Wayland socket of this session, used to tell its processes apart.
     socket_name: OsString,
     /// Modification time of the configuration this host last read or wrote.
@@ -74,6 +77,10 @@ pub struct ShellHost {
     launcher_scroll: f64,
     /// Running windows without a desktop entry; listed while they are open.
     transient: HashSet<String>,
+    /// Launchpad arrangement and pointer interaction.
+    /// Keys as typed, so English names still match while Telex/VNI is on.
+    launcher_raw: String,
+    pub(crate) launcher_ctl: crate::launcher_ctl::LauncherCtl,
     /// Pointer is holding an auto-hidden taskbar open.
     revealed: bool,
 }
@@ -272,6 +279,8 @@ impl ShellHost {
             notice_revision: 0,
             popups: Vec::new(),
             popup_fonts: jiuxiao_ui::typography::Fonts::new(),
+            launcher_raw: String::new(),
+            launcher_ctl: crate::launcher_ctl::LauncherCtl::load(),
             transient: HashSet::new(),
             revealed: false,
         }
@@ -490,28 +499,102 @@ impl ShellHost {
         }
     }
 
-    fn recompute_results(&mut self) {
-        let query = self.snapshot.launcher.query.trim().to_lowercase();
+    pub(crate) fn recompute_results(&mut self) {
+        self.publish_layout();
+        let query = fold(self.snapshot.launcher.query.trim());
+        // Typing searches every app, so it leaves any open folder.
+        if !query.is_empty() && self.snapshot.launcher.open_folder.take().is_some() {
+            self.snapshot.launcher.rename = None;
+        }
         let results = if query.is_empty() {
-            self.snapshot
-                .apps
-                .iter()
-                .filter(|app| !self.transient.contains(&app.id))
-                .map(|app| app.id.clone())
-                .collect::<Vec<_>>()
+            self.launcher_raw.clear();
+            let mut keys = self.visible_keys();
+            keys.retain(|key| !key.starts_with(jiuxiao_core::launcher_layout::BREAK));
+            keys
         } else {
-            self.runtime
+            // Ranked catalog matches first, then matches on the shown
+            // (translated) name that the desktop entry does not contain.
+            let mut found: Vec<String> = self
+                .runtime
                 .catalog()
                 .search(&query)
                 .into_iter()
                 .map(|entry| entry.id.clone())
-                .collect::<Vec<_>>()
+                .collect();
+            for app in &self.snapshot.apps {
+                if !self.transient.contains(&app.id)
+                    && !found.contains(&app.id)
+                    && fold(&app.name).contains(&query)
+                {
+                    found.push(app.id.clone());
+                }
+            }
+            let raw = fold(self.launcher_raw.trim());
+            if raw != query && !raw.is_empty() {
+                for entry in self.runtime.catalog().search(&raw) {
+                    if !found.contains(&entry.id) {
+                        found.push(entry.id.clone());
+                    }
+                }
+            }
+            found
         };
         self.snapshot.launcher.results = results;
         self.snapshot.launcher.selected = 0;
         self.snapshot.launcher.page = 0;
         self.snapshot.launcher.keyboard_nav = false;
         self.invalidate();
+    }
+
+    pub(crate) fn installed_ids(&self) -> Vec<String> {
+        self.snapshot
+            .apps
+            .iter()
+            .filter(|app| !self.transient.contains(&app.id))
+            .map(|app| app.id.clone())
+            .collect()
+    }
+
+    /// Pick up applications installed or removed since the last scan.
+    fn refresh_catalog(&mut self) {
+        let stamps: Vec<Option<SystemTime>> = data_dirs()
+            .iter()
+            .map(|dir| modified_time(&dir.join("applications")))
+            .collect();
+        if stamps == self.launcher_ctl.stamps {
+            return;
+        }
+        self.launcher_ctl.stamps = stamps;
+        self.runtime = ApplicationRuntime::new(
+            discover_catalog(),
+            RuntimeEnvironment::for_compositor(self.socket_name.clone()),
+        );
+        let old = std::mem::take(&mut self.snapshot.apps);
+        let mut apps: Vec<AppView> = self
+            .runtime
+            .catalog()
+            .entries()
+            .iter()
+            .map(|entry| {
+                let previous = old.iter().find(|app| app.id == entry.id);
+                AppView {
+                    id: entry.id.clone(),
+                    name: display_name(&entry.id, &entry.name),
+                    icon: entry.icon.clone(),
+                    running: previous.map_or(0, |app| app.running),
+                    active: previous.is_some_and(|app| app.active),
+                }
+            })
+            .collect();
+        // Keep windows that have no desktop entry.
+        let kept: Vec<AppView> = old
+            .into_iter()
+            .filter(|app| {
+                self.transient.contains(&app.id) && !apps.iter().any(|new| new.id == app.id)
+            })
+            .collect();
+        apps.extend(kept);
+        self.snapshot.apps = apps;
     }
 
     pub fn open_launcher(&mut self) {
@@ -524,8 +607,11 @@ impl ShellHost {
         self.snapshot.launcher.hovered = None;
         self.launcher_scroll = 0.0;
         self.snapshot.launcher.query.clear();
+        self.launcher_raw.clear();
         self.snapshot.launcher.selected = 0;
         self.snapshot.launcher.page = 0;
+        self.refresh_catalog();
+        self.reset_launcher_state();
         self.recompute_results();
     }
 
@@ -806,7 +892,7 @@ impl ShellHost {
         self.invalidate();
     }
 
-    fn launcher_grid(&self) -> jiuxiao_ui::LauncherGrid {
+    pub(crate) fn launcher_grid(&self) -> jiuxiao_ui::LauncherGrid {
         let (width, height) = self
             .buffers
             .as_ref()
@@ -822,16 +908,31 @@ impl ShellHost {
         )
     }
 
+    /// Pages of what is on screen: home pages, search results or a folder.
+    pub(crate) fn launcher_pages(&self) -> Vec<Vec<String>> {
+        let view = &self.snapshot.launcher;
+        let home = view.query.trim().is_empty() && view.open_folder.is_none();
+        let keys = if home { &view.root_order } else { &view.results };
+        paginate(keys.iter().map(String::as_str), self.per_page())
+    }
+
+    /// Index in the results of the first item on `page`.
+    pub(crate) fn page_start(&self, page: usize) -> usize {
+        let before: usize = self.launcher_pages().iter().take(page).map(Vec::len).sum();
+        before.min(self.snapshot.launcher.results.len().saturating_sub(1))
+    }
+
     pub fn launcher_page_delta(&mut self, delta: i32) {
-        let per_page = self.launcher_grid().page_size().max(1);
-        let results = self.snapshot.launcher.results.len();
-        let max_page = (results.saturating_sub(1) / per_page) as i32;
+        let view = &self.snapshot.launcher;
+        // A drag on the home grid may also go to one new, blank page.
+        let extra = view.drag.is_some() && view.open_folder.is_none() && view.query.is_empty();
+        let max_page = (self.launcher_pages().len() + usize::from(extra)).saturating_sub(1) as i32;
         let current = (self.snapshot.launcher.page as i32).min(max_page);
         let page = (current + delta).clamp(0, max_page) as usize;
         if page != self.snapshot.launcher.page {
             self.snapshot.launcher.page = page;
             // The selection is an index into all results, not into the page.
-            self.snapshot.launcher.selected = page * per_page;
+            self.snapshot.launcher.selected = self.page_start(page);
             self.invalidate();
         }
     }
@@ -847,7 +948,7 @@ impl ShellHost {
     }
 
     /// Append typed text to the launcher query and refresh matching.
-    pub fn launcher_type(&mut self, text: &str) {
+    pub fn launcher_type(&mut self, text: &str, ime: &ImeConfig) {
         if !self.snapshot.launcher.open
             || text.is_empty()
             || text.chars().any(char::is_control)
@@ -855,7 +956,10 @@ impl ShellHost {
         {
             return;
         }
-        self.snapshot.launcher.query.push_str(text);
+        self.launcher_raw.push_str(text);
+        for ch in text.chars() {
+            vietnamese::type_char(&mut self.snapshot.launcher.query, ch, ime);
+        }
         self.recompute_results();
     }
 
@@ -864,6 +968,7 @@ impl ShellHost {
             return;
         }
         if self.snapshot.launcher.query.pop().is_some() {
+            self.launcher_raw = self.snapshot.launcher.query.clone();
             self.recompute_results();
         }
     }
@@ -871,6 +976,7 @@ impl ShellHost {
     pub fn launcher_clear(&mut self) {
         if self.snapshot.launcher.open && !self.snapshot.launcher.query.is_empty() {
             self.snapshot.launcher.query.clear();
+            self.launcher_raw.clear();
             self.recompute_results();
         }
     }
@@ -886,28 +992,36 @@ impl ShellHost {
             || !self.snapshot.launcher.query.is_empty();
         self.snapshot.launcher.keyboard_nav = true;
         if visible {
-            let step = i64::from(dx) + i64::from(dy) * grid.columns as i64;
+            let columns = if self.snapshot.launcher.open_folder.is_some() { 4 } else { grid.columns };
+            let step = i64::from(dx) + i64::from(dy) * columns as i64;
             let current = self.snapshot.launcher.selected.min(results - 1) as i64;
             let index = (current + step).clamp(0, results as i64 - 1) as usize;
             self.snapshot.launcher.selected = index;
-            self.snapshot.launcher.page = index / grid.page_size().max(1);
+            let mut end = 0;
+            self.snapshot.launcher.page = self
+                .launcher_pages()
+                .iter()
+                .position(|page| {
+                    end += page.len();
+                    index < end
+                })
+                .unwrap_or(0);
         }
         self.invalidate();
     }
 
-    /// Return the selected application ID and close the launcher.
-    pub fn take_launcher_selection(&mut self) -> Option<String> {
-        if !self.snapshot.launcher.open {
+    /// Action for Enter: launch the selected app or open the selected folder.
+    pub fn take_launcher_selection(&mut self) -> Option<ShellAction> {
+        let view = &self.snapshot.launcher;
+        if !view.open {
             return None;
         }
-        let selected = self
-            .snapshot
-            .launcher
-            .results
-            .get(self.snapshot.launcher.selected)
-            .cloned()?;
+        let key = view.results.get(view.selected)?.clone();
+        if view.folders.iter().any(|folder| folder.id == key) {
+            return Some(ShellAction::OpenFolder(key));
+        }
         self.close_overlays();
-        Some(selected)
+        Some(ShellAction::LaunchApp(key))
     }
 
     /// Absolute y coordinate of the taskbar within the output.

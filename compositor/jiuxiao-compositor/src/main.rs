@@ -14,10 +14,12 @@ mod grabs;
 mod handlers;
 mod ime;
 mod input;
+mod launcher_ctl;
 mod lock;
 mod network;
 mod popup;
 mod control;
+mod cursor;
 mod shell;
 mod state;
 mod task_view;
@@ -53,11 +55,29 @@ fn print_help() {
                                        otherwise DRM/KMS on the primary seat\n  \
          --command PROGRAM [ARGS...]  start a program after the socket is ready\n  \
          --desktop ID                 launch an XDG desktop ID (for example firefox.desktop)\n  \
+         --gpu-info                    show the running compositor's rendering backend\n  \
          --help                       show this message\n\n\
+         JIUXIAO_RENDERER=gpu (default) requires hardware GL; =software allows CPU rendering.\n\n\
          DRM/KMS runs directly on the active TTY or display-manager session using\n\
          libseat/udev/libinput. It needs a working EGL/GBM stack. winit runs nested\n\
          inside an existing Wayland or X11 session."
     );
+}
+
+/// Print what the running compositor verified about its rendering backend.
+fn print_gpu_info() -> Result<(), Box<dyn Error>> {
+    let path = backend::render::diagnostics_path().ok_or("XDG_RUNTIME_DIR is not set")?;
+    let report = std::fs::read_to_string(&path)
+        .map_err(|error| format!("no GPU diagnostics at {}: {error}", path.display()))?;
+    let running = report
+        .lines()
+        .find_map(|line| line.strip_prefix("pid="))
+        .is_some_and(|pid| std::path::Path::new("/proc").join(pid).exists());
+    if !running {
+        println!("stale=true (that compositor is no longer running)");
+    }
+    print!("{report}");
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -72,6 +92,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         print_help();
         return Ok(());
+    }
+
+    if args.iter().any(|arg| arg == "--gpu-info") {
+        return print_gpu_info();
     }
 
     let mut choice = BackendChoice::Auto;
@@ -143,5 +167,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     event_loop.run(None, &mut data, |_| {})?;
     data.state.remember_all_windows();
 
-    Ok(())
+    match data.state.fatal_gpu.take() {
+        Some(reason) => Err(reason.into()),
+        None => Ok(()),
+    }
 }

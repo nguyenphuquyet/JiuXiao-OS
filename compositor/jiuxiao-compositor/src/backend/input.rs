@@ -48,7 +48,59 @@ pub fn cursor_pixmap(icon: ::winit::window::CursorIcon) -> (Pixmap, (i32, i32)) 
     use ::winit::window::CursorIcon as Cursor;
 
     let mut pixmap = Pixmap::new(24, 24).expect("24x24 cursor pixmap");
+    // Names that share one of the drawn images.
+    let icon = match icon {
+        Cursor::EResize | Cursor::WResize | Cursor::ColResize => Cursor::EwResize,
+        Cursor::NResize | Cursor::SResize | Cursor::RowResize => Cursor::NsResize,
+        Cursor::NwResize | Cursor::SeResize => Cursor::NwseResize,
+        Cursor::NeResize | Cursor::SwResize => Cursor::NeswResize,
+        Cursor::AllScroll => Cursor::Move,
+        Cursor::NoDrop => Cursor::NotAllowed,
+        other => other,
+    };
     match icon {
+        Cursor::Text => {
+            paint_polygon(&mut pixmap, &I_BEAM, SkTransform::identity());
+            (pixmap, (12, 12))
+        }
+        Cursor::VerticalText => {
+            paint_polygon(&mut pixmap, &I_BEAM, SkTransform::from_rotate_at(90.0, 12.0, 12.0));
+            (pixmap, (12, 12))
+        }
+        Cursor::Pointer => {
+            paint_polygon(
+                &mut pixmap,
+                &[
+                    (8.0, 2.0), (11.0, 2.0), (11.0, 10.0), (20.0, 11.5), (20.0, 16.0),
+                    (17.0, 22.0), (9.0, 22.0), (3.0, 14.0), (5.0, 12.0), (8.0, 15.0),
+                ],
+                SkTransform::identity(),
+            );
+            (pixmap, (9, 2))
+        }
+        Cursor::Crosshair => {
+            paint_polygon(
+                &mut pixmap,
+                &[
+                    (11.0, 2.0), (13.0, 2.0), (13.0, 11.0), (22.0, 11.0), (22.0, 13.0),
+                    (13.0, 13.0), (13.0, 22.0), (11.0, 22.0), (11.0, 13.0), (2.0, 13.0),
+                    (2.0, 11.0), (11.0, 11.0),
+                ],
+                SkTransform::identity(),
+            );
+            (pixmap, (12, 12))
+        }
+        Cursor::Wait | Cursor::Progress => {
+            paint_polygon(
+                &mut pixmap,
+                &[
+                    (5.0, 3.0), (19.0, 3.0), (19.0, 6.0), (14.0, 12.0), (19.0, 18.0),
+                    (19.0, 21.0), (5.0, 21.0), (5.0, 18.0), (10.0, 12.0), (5.0, 6.0),
+                ],
+                SkTransform::identity(),
+            );
+            (pixmap, (12, 12))
+        }
         Cursor::EwResize => {
             paint_polygon(
                 &mut pixmap,
@@ -118,6 +170,11 @@ pub fn cursor_pixmap(icon: ::winit::window::CursorIcon) -> (Pixmap, (i32, i32)) 
         }
     }
 }
+
+const I_BEAM: [(f32, f32); 12] = [
+    (8.0, 3.0), (16.0, 3.0), (16.0, 5.0), (13.0, 5.0), (13.0, 19.0), (16.0, 19.0),
+    (16.0, 21.0), (8.0, 21.0), (8.0, 19.0), (11.0, 19.0), (11.0, 5.0), (8.0, 5.0),
+];
 
 enum Badge {
     Plus,
@@ -239,6 +296,11 @@ mod tests {
             Cursor::Copy,
             Cursor::Move,
             Cursor::NotAllowed,
+            Cursor::Text,
+            Cursor::VerticalText,
+            Cursor::Pointer,
+            Cursor::Crosshair,
+            Cursor::Wait,
         ] {
             let (pixmap, hotspot) = cursor_pixmap(icon);
             assert_eq!((pixmap.width(), pixmap.height()), (24, 24));

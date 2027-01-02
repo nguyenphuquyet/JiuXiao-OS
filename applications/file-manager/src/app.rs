@@ -31,7 +31,7 @@ use crate::fs::{
     address_label, create_folder, create_text_file, display_label, empty_trash, gallery_entries,
     home_dir, load_recent, location_directory, move_to_trash, open_path_target, paste,
     permanently_delete, read_directory, conflicts, drives, human_size, tree_size, Conflict, Job, restore_from_trash, record_recent, rename_entry, save_recent, search_recursive,
-    trash_dir, Entry, FileCategory, FileKind, Location,
+    read_trash, trash_dir, Entry, FileCategory, FileKind, Location,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -118,6 +118,9 @@ pub enum UiAction {
     PickFilter(usize),
     PreviewClose,
     OpenExternal,
+    TrashRestore,
+    TrashDelete,
+    TrashEmpty,
 }
 
 #[derive(Debug, Clone)]
@@ -204,6 +207,7 @@ pub enum PromptKind {
     Rename { path: PathBuf, edit: InlineEdit },
     ConfirmDelete { paths: Vec<PathBuf> },
     EmptyTrash,
+    ConfirmRestore { paths: Vec<PathBuf> },
     Conflict { sources: Vec<PathBuf>, directory: PathBuf, cut: bool },
     Info,
 }
@@ -218,6 +222,20 @@ pub struct Prompt {
     pub confirm_label: String,
     pub destructive: bool,
     pub select_all: bool,
+}
+
+type TrashStamp = [Option<std::time::SystemTime>; 2];
+
+fn trash_stamp() -> TrashStamp {
+    ["files", "info"].map(|part| std::fs::metadata(trash_dir().join(part)).and_then(|m| m.modified()).ok())
+}
+
+/// Folders inside the trash are not browsed: every path there is the trash.
+fn normalize_location(location: Location) -> Location {
+    match location {
+        Location::Directory(path) if path.starts_with(trash_dir().join("files")) => Location::Trash,
+        other => other,
+    }
 }
 
 pub struct Transfer {
@@ -266,6 +284,11 @@ pub struct FileManagerApp {
     /// Sidebar folder the open menu acts on.
     pin_target: Option<PathBuf>,
     pub prompt: Option<Prompt>,
+    /// Which button of a destructive confirmation the keyboard is on. Cancel
+    /// by default, so a stray Enter deletes nothing.
+    pub prompt_focus_confirm: bool,
+    /// When the trash last changed on disk, to keep an open view current.
+    trash_stamp: TrashStamp,
     pub toast: Option<String>,
     pub hover: Option<UiAction>,
     pub sidebar_storage_open: bool,
@@ -385,6 +408,8 @@ impl FileManagerApp {
             pins: load_pins(),
             pin_target: None,
             prompt: None,
+            prompt_focus_confirm: false,
+            trash_stamp: trash_stamp(),
             toast: None,
             hover: None,
             sidebar_storage_open: true,
@@ -523,7 +548,8 @@ impl FileManagerApp {
                 Location::Computer => Vec::new(),
             }
         };
-        if !self.show_hidden {
+        // The trash always lists everything that emptying it would destroy.
+        if !self.show_hidden && tab.location != Location::Trash {
             entries.retain(|entry| !entry.name.starts_with('.'));
         }
         if let Some(picker) = &self.picker {
@@ -546,14 +572,7 @@ impl FileManagerApp {
         let result = match &location {
             Location::Home | Location::Smart | Location::Computer => Ok(Vec::new()),
             Location::Gallery => Ok(gallery_entries()),
-            Location::Trash => {
-                let directory = trash_dir().join("files");
-                if directory.is_dir() {
-                    read_directory(&directory)
-                } else {
-                    Ok(Vec::new())
-                }
-            }
+            Location::Trash => read_trash(),
             Location::Directory(path) => read_directory(path),
         };
         let tab = &mut self.tabs[index];
@@ -658,7 +677,7 @@ impl FileManagerApp {
                 ToolbarAction::NewFolder => can_write,
                 ToolbarAction::Cut | ToolbarAction::Copy => selected_visible > 0,
                 ToolbarAction::Paste => can_paste,
-                ToolbarAction::Rename => selected_visible == 1,
+                ToolbarAction::Rename => selected_visible == 1 && tab.location != Location::Trash,
                 ToolbarAction::Share => can_share,
                 ToolbarAction::Delete => selected_visible > 0,
                 ToolbarAction::Select => can_select,
@@ -686,6 +705,7 @@ impl FileManagerApp {
     }
 
     fn navigate(&mut self, location: Location) {
+        let location = normalize_location(location);
         let tab = self.active_tab_mut();
         tab.history.truncate(tab.history_index + 1);
         tab.history.push(location.clone());
@@ -816,6 +836,9 @@ impl FileManagerApp {
 
     /// Folders are entered; files open in their default application.
     fn open_entry(&mut self, entry: Entry) {
+        if self.active_tab().location == Location::Trash {
+            return self.offer_restore(entry.path);
+        }
         if entry.is_dir {
             self.navigate(Location::Directory(entry.path));
             return;
@@ -1035,7 +1058,7 @@ impl FileManagerApp {
                     shortcut: None,
                     action: MenuAction::EmptyTrash,
                     checked: false,
-                    enabled: is_trash,
+                    enabled: is_trash && !self.active_tab().entries.is_empty(),
                 },
             ],
             MenuKind::Pinned | MenuKind::OpenWith => Vec::new(),
@@ -1125,6 +1148,22 @@ impl FileManagerApp {
                     action: MenuAction::Delete,
                     checked: false,
                     enabled: !selected.is_empty(),
+                },
+            ],
+            MenuKind::Background if is_trash => vec![
+                MenuItem {
+                    label: tr("清空回收站").into(),
+                    shortcut: None,
+                    action: MenuAction::EmptyTrash,
+                    checked: false,
+                    enabled: !self.active_tab().entries.is_empty(),
+                },
+                MenuItem {
+                    label: tr("刷新").into(),
+                    shortcut: Some("F5"),
+                    action: MenuAction::Refresh,
+                    checked: false,
+                    enabled: true,
                 },
             ],
             MenuKind::Background => vec![
@@ -1302,11 +1341,7 @@ impl FileManagerApp {
             MenuAction::Properties => self.show_properties(),
             MenuAction::Restore => {
                 let selected = self.selection_paths(&self.visible_entries());
-                self.toast = Some(match restore_from_trash(&selected) {
-                    Ok(count) => trf("已还原 {0} 个项目", &[&count]),
-                    Err(error) => error,
-                });
-                self.reload_active();
+                self.restore(&selected);
             }
             MenuAction::Rename => self.begin_rename(),
             MenuAction::Cut => self.clipboard_from_selection(true),
@@ -1324,6 +1359,69 @@ impl FileManagerApp {
             }
         }
         self.refresh_chrome();
+    }
+
+    fn restore(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        self.toast = Some(match restore_from_trash(paths) {
+            Ok(count) => trf("已还原 {0} 个项目", &[&count]),
+            Err(error) => error,
+        });
+        self.reload_active();
+        self.refresh_chrome();
+    }
+
+    /// Opening something in the trash offers to bring it back first.
+    fn offer_restore(&mut self, path: PathBuf) {
+        let original = jiuxiao_core::trash::Trash::home()
+            .info(&path)
+            .map(|info| info.original.display().to_string())
+            .unwrap_or_default();
+        self.prompt = Some(Prompt {
+            kind: PromptKind::ConfirmRestore { paths: vec![path] },
+            title: tr("要还原此项目吗？").into(),
+            body: trf("回收站中的项目需还原后才能打开。原始位置：{0}", &[&original]),
+            value: String::new(),
+            hint: None,
+            confirm_label: tr("还原").into(),
+            destructive: false,
+            select_all: false,
+        });
+        self.menu = None;
+    }
+
+    /// Reload an open trash view when something else changed the trash.
+    pub fn check_trash(&mut self) -> bool {
+        let stamp = trash_stamp();
+        if stamp == self.trash_stamp {
+            return false;
+        }
+        self.trash_stamp = stamp;
+        if self.active_tab().location != Location::Trash {
+            return false;
+        }
+        self.reload_active();
+        self.refresh_chrome();
+        true
+    }
+
+    /// Whether the open prompt asks to destroy files.
+    pub fn prompt_is_deletion(&self) -> bool {
+        matches!(
+            self.prompt.as_ref().map(|prompt| &prompt.kind),
+            Some(PromptKind::ConfirmDelete { .. } | PromptKind::EmptyTrash)
+        )
+    }
+
+    /// Enter presses the focused button of a deletion prompt.
+    pub fn submit_prompt(&mut self) {
+        if self.prompt_is_deletion() && !self.prompt_focus_confirm {
+            self.cancel_prompt();
+        } else {
+            self.confirm_prompt();
+        }
     }
 
     fn single_selected_entry(&self) -> Option<Entry> {
@@ -1413,6 +1511,7 @@ impl FileManagerApp {
     }
 
     fn open_empty_trash_prompt(&mut self) {
+        self.prompt_focus_confirm = false;
         self.prompt = Some(Prompt {
             kind: PromptKind::EmptyTrash,
             title: tr("清空回收站").into(),
@@ -1457,6 +1556,9 @@ impl FileManagerApp {
     /// "Show in folder": open the parent of the first item and select every
     /// requested item that lives there.
     pub fn show_items(&mut self, arguments: &[String]) {
+        if arguments.first().is_some_and(|argument| argument.starts_with("trash:")) {
+            return self.open_location(Location::Trash);
+        }
         let paths: Vec<PathBuf> = arguments.iter().map(|argument| {
             let path = match argument.strip_prefix("file://") {
                 Some(encoded) => PathBuf::from(percent_decode(encoded)),
@@ -1529,6 +1631,10 @@ impl FileManagerApp {
                     new_path
                 })
             }
+            PromptKind::ConfirmRestore { paths } => {
+                self.restore(paths);
+                Ok(PathBuf::new())
+            }
             PromptKind::ConfirmDelete { paths } => {
                 permanently_delete(paths).map(|()| {
                     self.active_tab_mut().selected.clear();
@@ -1556,7 +1662,13 @@ impl FileManagerApp {
             }
             Err(error) => {
                 self.toast = Some(error);
-                self.prompt = Some(prompt);
+                // Some items may be gone already, so show what is left. A
+                // rename keeps its box open; a deletion must be asked again.
+                if matches!(prompt.kind, PromptKind::Rename { .. }) {
+                    self.prompt = Some(prompt);
+                } else {
+                    self.reload_active();
+                }
             }
         }
         self.refresh_chrome();
@@ -1655,6 +1767,16 @@ impl FileManagerApp {
     }
 
     fn paste_into(&mut self, sources: Vec<PathBuf>, directory: PathBuf, cut: bool) {
+        if directory.starts_with(trash_dir()) {
+            match move_to_trash(&sources) {
+                Ok(moved) => self.toast = Some(trf("已将 {0} 个项目移到回收站", &[&moved.len()])),
+                Err(error) => self.write_failure(error),
+            }
+            self.active_tab_mut().selected.clear();
+            self.reload_active();
+            self.refresh_chrome();
+            return;
+        }
         let count = conflicts(&sources, &directory);
         if count == 0 {
             self.start_transfer(sources, directory, cut, Conflict::KeepBoth);
@@ -1876,6 +1998,7 @@ impl FileManagerApp {
         }
         if matches!(self.active_tab().location, Location::Trash) {
             let count = selected.len();
+            self.prompt_focus_confirm = false;
             self.prompt = Some(Prompt {
                 kind: PromptKind::ConfirmDelete { paths: selected },
                 title: tr("永久删除").into(),
@@ -1928,7 +2051,9 @@ impl FileManagerApp {
 
     pub fn commit_address(&mut self) {
         let input = self.address_edit.trim().to_string();
-        let location = if input.is_empty() || input == "主页" || input == tr("主页") {
+        let location = if input.starts_with("trash:") {
+            Some(Location::Trash)
+        } else if input.is_empty() || input == "主页" || input == tr("主页") {
             Some(Location::Home)
         } else if input == "回收站" || input == tr("回收站") {
             Some(Location::Trash)
@@ -2508,6 +2633,14 @@ impl FileManagerApp {
             Some(UiAction::PreviewClose) => {
                 self.preview_open = false;
                 self.refresh_chrome();
+            }
+            Some(UiAction::TrashRestore) => self.apply_menu_action(MenuAction::Restore),
+            Some(UiAction::TrashDelete) => self.delete_selection(),
+            Some(UiAction::TrashEmpty) => self.open_empty_trash_prompt(),
+            Some(UiAction::OpenExternal) if self.active_tab().location == Location::Trash => {
+                if let Some(entry) = self.single_selected_entry() {
+                    self.offer_restore(entry.path);
+                }
             }
             Some(UiAction::OpenExternal) => {
                 if let Some(entry) = self.single_selected_entry() {

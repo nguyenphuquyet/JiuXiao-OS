@@ -11,6 +11,28 @@ Smithay scene as `GlesTexture` / `TextureRenderElement`. A CPU fallback
 There is still no display-list/SDF GPU widget-toolkit redesign (see
 [Not done yet](#not-done-yet)).
 
+## GPU-first policy
+
+`JIUXIAO_RENDERER=gpu` is the default for the compositor and the four native
+applications. The `GL_RENDERER` of the context in use must not be a software
+rasterizer, and Skia must initialize on it; otherwise the DRM device is
+rejected (others are tried) or the application exits with status 70.
+`JIUXIAO_RENDERER=software` is the explicit opt-in for machines without 3D
+support (llvmpipe, CPU upload, `wl_shm`). For the systemd service set it with
+`Environment=JIUXIAO_RENDERER=software`.
+
+- Lost or failing context: after three failed frames the DRM backend rebuilds
+  the renderer, shaders, Skia context and shell surfaces (at most twice without
+  a good frame), then exits with an error. The nested winit backend exits.
+  Applications recreate their context and redraw.
+- Diagnostics: `jiuxiao-compositor --gpu-info` prints the verified vendor,
+  renderer, version, policy and the CPU upload, readback, allocation failure
+  and rebuild counters. Applications log one `backend=skia-gl-egl` line.
+
+This policy layer has not been built or run yet; the verification records
+below describe earlier builds. Statements below about a silent CPU fallback
+apply only to `JIUXIAO_RENDERER=software`.
+
 ## What changed
 
 - **`framework/jiuxiao-gfx`** replaces `tiny-skia` rasterization with

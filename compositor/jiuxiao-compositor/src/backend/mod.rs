@@ -111,7 +111,9 @@ pub fn periodic_tick(data: &mut CalloopData) {
         data.state.tick_window_preview();
         changed |= was_open && !data.state.shell.snapshot.preview.open;
     }
+    render::refresh_diagnostics();
     changed |= data.state.check_idle();
+    changed |= data.state.shell.launcher_tick();
     #[cfg(target_os = "linux")]
     if let Some(Backend::Drm(drm)) = data.backend.as_mut() {
         drm.apply_display_config(&mut data.state);
@@ -134,7 +136,8 @@ pub fn periodic_tick(data: &mut CalloopData) {
 /// enough to need frame-rate ticks while it is counting down.
 pub fn idle_interval(data: &CalloopData) -> Duration {
     if data.state.window_preview.hide_at.is_some()
-        || data.state.lock.as_ref().is_some_and(|lock| lock.waiting())
+        || data.state.lock.as_ref().is_some_and(|lock| lock.waiting() || lock.animating())
+        || data.state.shell.launcher_busy()
     {
         Duration::from_millis(16)
     } else {

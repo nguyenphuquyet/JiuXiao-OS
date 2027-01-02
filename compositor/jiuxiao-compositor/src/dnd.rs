@@ -18,6 +18,7 @@ use smithay::{
     utils::{Logical, Point},
 };
 use tracing::warn;
+use jiuxiao_core::trash::Trash;
 use winit::window::CursorIcon;
 
 use crate::{desktop::desktop_text, state::JiuXiaoState};
@@ -313,22 +314,17 @@ impl JiuXiaoState {
 }
 
 pub(crate) fn trash(files: &[PathBuf]) {
-    let trash_dir = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")))
-        .map(|data| data.join("Trash"));
-    // Files already in the Trash stay where they are.
-    let files: Vec<&PathBuf> = files
-        .iter()
-        .filter(|f| !trash_dir.as_ref().is_some_and(|t| f.starts_with(t)))
-        .collect();
-    if files.is_empty() {
-        return;
-    }
-    match std::process::Command::new("gio").arg("trash").arg("--").args(files).status() {
-        Ok(status) if status.success() => {}
-        Ok(status) => warn!(%status, "gio trash failed"),
-        Err(error) => warn!(%error, "gio is unavailable"),
+    put_in_trash(&Trash::home(), files);
+}
+
+/// The same trash the File Manager lists, so every deletion can be restored.
+pub(crate) fn put_in_trash(trash: &Trash, files: &[PathBuf]) {
+    let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+    // One failure must not keep the other files from being moved.
+    for file in files {
+        if let Err(error) = trash.put(std::slice::from_ref(file), &now) {
+            warn!(%error, "could not move to the Trash");
+        }
     }
 }
 

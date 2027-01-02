@@ -355,7 +355,7 @@ pub fn render_content(
         draw_menu(&mut frame.pixmap, app, menu, &theme, fonts, &mut hits);
     }
     if let Some(prompt) = &app.prompt {
-        draw_prompt(&mut frame.pixmap, prompt, app.view_mode, &theme, fonts, &mut hits);
+        draw_prompt(&mut frame.pixmap, prompt, app.view_mode, app.prompt_focus_confirm, &theme, fonts, &mut hits);
     }
     hits
 }
@@ -1534,6 +1534,12 @@ fn draw_directory(
         );
         main.y + 58.0
     };
+    // Everything the trash can do, without having to find a context menu.
+    let top = if is_trash {
+        draw_trash_bar(pixmap, app, main.x + LIST_ROW_INSET, top.max(main.y) + 6.0, theme, fonts, hits)
+    } else {
+        top
+    };
     let area = RectF::new(
         main.x,
         top,
@@ -1561,8 +1567,57 @@ fn draw_directory(
     } else {
         trf("共 {0} 个文件，{1} 个文件夹", &[&files, &folders])
     };
+    // A selected trash item says where it will be restored to.
+    let origin = (is_trash && tab.selected.len() == 1)
+        .then(|| jiuxiao_core::trash::Trash::home().info(tab.selected.iter().next()?))
+        .flatten()
+        .map(|info| trf("原始位置：{0}", &[&info.original.display()]));
+    let status = origin.map_or(status, |origin| {
+        fonts.fit(FontWeight::Regular, &origin, 12.5, (main.width - 32.0).max(60.0))
+    });
     draw_status_bar(pixmap, main, &status, theme, fonts);
     main
+}
+
+/// Restore, delete and empty buttons; returns where the list starts.
+fn draw_trash_bar(
+    pixmap: &mut Pixmap,
+    app: &FileManagerApp,
+    mut x: f32,
+    y: f32,
+    theme: &ChromeTheme,
+    fonts: &Fonts,
+    hits: &mut Vec<UiHit>,
+) -> f32 {
+    let tab = app.active_tab();
+    let selected = !tab.selected.is_empty();
+    let buttons = [
+        (tr("还原"), UiAction::TrashRestore, selected),
+        (tr("永久删除"), UiAction::TrashDelete, selected),
+        (tr("清空回收站"), UiAction::TrashEmpty, !tab.entries.is_empty()),
+    ];
+    for (label, action, enabled) in buttons {
+        let rect = RectF::new(x, y, fonts.measure(FontWeight::Medium, label, 12.5) + 28.0, 30.0);
+        if enabled && app.hover.as_ref() == Some(&action) {
+            paint::fill_rounded_rect(pixmap, rect.x, rect.y, rect.width, rect.height, 15.0, theme.divider);
+        }
+        paint::stroke_rounded_rect(pixmap, rect.x + 0.5, rect.y + 0.5, rect.width - 1.0, rect.height - 1.0, 14.5, theme.field_border, 1.0);
+        fonts.draw_centered(
+            pixmap,
+            FontWeight::Medium,
+            label,
+            rect.x + rect.width * 0.5,
+            rect.y + rect.height * 0.5,
+            12.5,
+            if enabled { theme.text } else { theme.field_border },
+            TextAlign::Center,
+        );
+        if enabled {
+            hits.push(UiHit { rect, action });
+        }
+        x = rect.right() + 10.0;
+    }
+    y + 40.0
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1808,7 +1863,7 @@ fn draw_list_header(
             ),
             columns.modified_x,
             columns.modified_x + LIST_MODIFIED_WIDTH - 14.0,
-            tr("修改日期"),
+            if app.active_tab().location == Location::Trash { tr("删除日期") } else { tr("修改日期") },
             false,
             Some(SortKey::Modified),
             app,
@@ -2568,7 +2623,9 @@ pub const GHOST_SIZE: (u32, u32) = (96, 104);
 pub fn ghost_pixmap(fonts: &Fonts, dark: bool, entries: &[crate::fs::Entry], grid: bool) -> Option<Pixmap> {
     let theme = ChromeTheme::for_mode(dark);
     let first = entries.first()?;
-    let mut pixmap = Pixmap::new(GHOST_SIZE.0, GHOST_SIZE.1)?;
+    // The drag icon is handed to the compositor through wl_shm, so rasterize
+    // it on the CPU instead of rendering on the GPU and reading it back.
+    let mut pixmap = Pixmap::new_raster(GHOST_SIZE.0, GHOST_SIZE.1)?;
     let size = if grid { 44.0 } else { 18.0 };
     let layers = entries.len().min(paint::DRAG_STACK.len());
     let offsets = &paint::DRAG_STACK[paint::DRAG_STACK.len() - layers..];
@@ -2631,6 +2688,7 @@ fn draw_prompt(
     pixmap: &mut Pixmap,
     prompt: &Prompt,
     view_mode: ViewMode,
+    focus_confirm: bool,
     theme: &ChromeTheme,
     fonts: &Fonts,
     hits: &mut Vec<UiHit>,
@@ -2662,7 +2720,7 @@ fn draw_prompt(
             confirm: &prompt.confirm_label,
             destructive: prompt.destructive,
         };
-        let at = dialog::draw(pixmap, &spec, None, theme, fonts);
+        let at = dialog::draw(pixmap, &spec, Some(focus_confirm), theme, fonts);
         hits.push(UiHit { rect: at.cancel, action: UiAction::PromptCancel });
         hits.push(UiHit { rect: at.confirm, action: UiAction::PromptConfirm });
         return;

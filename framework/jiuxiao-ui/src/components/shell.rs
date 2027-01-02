@@ -17,7 +17,9 @@ use crate::{
 };
 
 use super::flyouts::{self, Flyout, InputLayout};
+use super::launcher::{FolderView, LauncherCmd};
 use super::taskbar::{self, SystemIcon};
+use crate::controls::menu::ContextMenu;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellAction {
@@ -97,6 +99,11 @@ pub enum ShellAction {
     OskCtrl,
     OskAlt,
     LauncherPage(i32),
+    OpenFolder(String),
+    RenameFolder(String),
+    DeleteFolder(String),
+    /// Leave launchpad edit mode.
+    LauncherDone,
     /// Click landed on a non-interactive part of a shell surface.
     Consume,
 }
@@ -182,6 +189,21 @@ pub struct LauncherView {
     pub hovered: Option<String>,
     /// Ordered application IDs for the current query.
     pub results: Vec<String>,
+    pub folders: Vec<FolderView>,
+    /// Main-grid keys (apps and folders) in the user's order.
+    pub root_order: Vec<String>,
+    pub open_folder: Option<String>,
+    /// Page of the main grid while a folder is open.
+    pub root_page: usize,
+    pub edit_mode: bool,
+    /// Dragged item key and pointer position.
+    pub drag: Option<(String, f32, f32)>,
+    pub drop_target: Option<String>,
+    /// Folder name being typed.
+    pub rename: Option<String>,
+    pub menu: ContextMenu<LauncherCmd>,
+    /// Folder open animation, 0..1.
+    pub folder_progress: f32,
 }
 
 impl Default for LauncherView {
@@ -194,6 +216,16 @@ impl Default for LauncherView {
             keyboard_nav: false,
             hovered: None,
             results: Vec::new(),
+            folders: Vec::new(),
+            root_order: Vec::new(),
+            open_folder: None,
+            root_page: 0,
+            edit_mode: false,
+            drag: None,
+            drop_target: None,
+            rename: None,
+            menu: ContextMenu::default(),
+            folder_progress: 1.0,
         }
     }
 }

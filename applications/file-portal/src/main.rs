@@ -230,9 +230,9 @@ fn open_file_manager(args: Vec<String>) -> zbus::fdo::Result<()> {
 }
 
 fn show(uris: Vec<String>) -> zbus::fdo::Result<()> {
-    // Only local files can be shown.
+    // Only local files and the trash can be shown.
     let mut args = vec![String::from("--show")];
-    args.extend(uris.into_iter().filter(|uri| uri.starts_with("file://")));
+    args.extend(uris.into_iter().filter(|uri| uri.starts_with("file://") || uri.starts_with("trash:")));
     if args.len() == 1 {
         return Ok(());
     }
@@ -250,7 +250,7 @@ impl FileManager1 {
     }
 
     fn show_folders(&self, uris: Vec<String>, _startup_id: &str) -> zbus::fdo::Result<()> {
-        for uri in uris.into_iter().filter(|uri| uri.starts_with("file://")) {
+        for uri in uris.into_iter().filter(|uri| uri.starts_with("file://") || uri.starts_with("trash:")) {
             open_file_manager(vec![uri])?;
         }
         Ok(())

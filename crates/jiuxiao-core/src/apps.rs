@@ -275,7 +275,7 @@ impl DesktopEntry {
             text.push(' ');
             text.push_str(&self.keywords.join(" "));
         }
-        text.to_lowercase()
+        fold(&text)
     }
 }
 
@@ -456,6 +456,20 @@ pub struct ApplicationCatalog {
     entries: Vec<DesktopEntry>,
 }
 
+/// Lower-case and strip Vietnamese diacritics, so "cai dat" finds "Cài đặt".
+pub fn fold(text: &str) -> String {
+    const GROUPS: [(char, &str); 7] = [
+        ('a', "àáảãạăằắẳẵặâầấẩẫậ"), ('e', "èéẻẽẹêềếểễệ"), ('i', "ìíỉĩị"),
+        ('o', "òóỏõọôồốổỗộơờớởỡợ"), ('u', "ùúủũụưừứửữự"), ('y', "ỳýỷỹỵ"), ('d', "đ"),
+    ];
+    text.to_lowercase()
+        .chars()
+        // Combining marks from decomposed input.
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| GROUPS.iter().find(|(_, set)| set.contains(c)).map_or(c, |(base, _)| *base))
+        .collect()
+}
+
 impl ApplicationCatalog {
     pub fn discover() -> Self {
         let data_dirs = crate::data_dirs();
@@ -548,7 +562,7 @@ impl ApplicationCatalog {
     /// Ranked, case-insensitive search across names, comments, keywords,
     /// categories, and desktop IDs. Every whitespace-separated term must match.
     pub fn search(&self, query: &str) -> Vec<&DesktopEntry> {
-        let query = query.trim().to_lowercase();
+        let query = fold(query.trim());
         if query.is_empty() {
             return self.entries.iter().collect();
         }
@@ -561,8 +575,8 @@ impl ApplicationCatalog {
                 if !terms.iter().all(|term| haystack.contains(term)) {
                     return None;
                 }
-                let name = entry.name.to_lowercase();
-                let id = entry.id.to_lowercase();
+                let name = fold(&entry.name);
+                let id = fold(&entry.id);
                 let mut score = 0;
                 if name == query {
                     score += 200;
@@ -577,7 +591,7 @@ impl ApplicationCatalog {
                 score += entry
                     .keywords
                     .iter()
-                    .filter(|keyword| terms.iter().any(|term| keyword.to_lowercase().contains(term)))
+                    .filter(|keyword| terms.iter().any(|term| fold(keyword).contains(term)))
                     .count() as i32
                     * 10;
                 Some((score, entry))

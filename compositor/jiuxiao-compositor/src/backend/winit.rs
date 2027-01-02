@@ -29,7 +29,8 @@ pub type WinitGraphics = smithay::backend::winit::WinitGraphicsBackend<GlesRende
 
 pub struct WinitState {
     pub graphics: WinitGraphics,
-    pub applied_cursor: ::winit::window::CursorIcon,
+    /// `None` while the host pointer is hidden.
+    pub applied_cursor: Option<::winit::window::CursorIcon>,
 }
 
 pub fn init(
@@ -77,7 +78,8 @@ pub fn init(
             std::io::Error::other(format!("could not compile window effects: {error}"))
         })?;
         state.effects = Some(effects);
-        state.software_gl = render::detect_software_renderer(&mut renderer);
+        state.software_gl =
+            render::init_gpu(&mut renderer, "winit").map_err(std::io::Error::other)?;
         state.init_dmabuf(renderer.dmabuf_formats());
     }
 
@@ -91,7 +93,7 @@ pub fn init(
 
     data.backend = Some(Backend::Winit(WinitState {
         graphics: backend,
-        applied_cursor: ::winit::window::CursorIcon::Default,
+        applied_cursor: Some(::winit::window::CursorIcon::Default),
     }));
 
     // Present one frame synchronously before waiting for the first winit
@@ -155,9 +157,17 @@ pub fn init(
                 let Some(Backend::Winit(backend)) = &mut data.backend else {
                     return;
                 };
-                if data.state.cursor_icon != backend.applied_cursor {
-                    backend.graphics.window().set_cursor(data.state.cursor_icon);
-                    backend.applied_cursor = data.state.cursor_icon;
+                let wanted = match data.state.effective_cursor() {
+                    smithay::input::pointer::CursorImageStatus::Named(icon) => Some(icon),
+                    _ => None,
+                };
+                if wanted != backend.applied_cursor {
+                    let window = backend.graphics.window();
+                    if let Some(icon) = wanted {
+                        window.set_cursor(icon);
+                    }
+                    window.set_cursor_visible(wanted.is_some());
+                    backend.applied_cursor = wanted;
                 }
                 render::render_winit_frame(
                     &mut data.state,

@@ -14,6 +14,7 @@ use std::{
     time::SystemTime,
 };
 
+use jiuxiao_core::trash::Trash;
 use chrono::{DateTime, Local};
 
 #[cfg(target_os = "linux")]
@@ -194,7 +195,7 @@ pub fn data_home() -> PathBuf {
 }
 
 pub fn trash_dir() -> PathBuf {
-    data_home().join("Trash")
+    Trash::home().root().to_path_buf()
 }
 
 pub fn recent_store() -> PathBuf {
@@ -739,12 +740,9 @@ fn remove_path(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Permanently delete items that are in the trash.
 pub fn permanently_delete(paths: &[PathBuf]) -> Result<(), String> {
-    for path in paths {
-        remove_path(path).map_err(|error| trf("无法删除 {0}：{1}", &[&path.display(), &error]))?;
-        drop_trash_info(path);
-    }
-    Ok(())
+    Trash::home().delete(paths)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -855,6 +853,8 @@ pub fn paste(
         let (Some(name), Ok(meta)) = (source.file_name(), fs::symlink_metadata(source)) else {
             continue;
         };
+        let original = Trash::home().info(source).and_then(|info| info.original.file_name().map(ToOwned::to_owned));
+        let name = original.as_deref().unwrap_or(name);
         let direct = destination.join(name);
         if direct == *source && cut {
             continue;
@@ -880,7 +880,7 @@ pub fn paste(
             }
         }
         if cut {
-            drop_trash_info(source);
+            Trash::home().forget(source);
         }
         created.push(target);
     }
@@ -921,71 +921,43 @@ pub fn parse_uri_list(text: &str) -> (Vec<PathBuf>, bool) {
     (paths, cut)
 }
 
-/// Move paths to the freedesktop.org trash. `.trashinfo` is written before the
-/// move so a failed move never leaves an unreferenced trashed file.
+/// Local time in the form the Trash specification records.
+fn deletion_date() -> String {
+    Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+/// Move paths to the freedesktop.org trash.
 pub fn move_to_trash(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
-    let root = trash_dir();
-    let files = root.join("files");
-    let info = root.join("info");
-    fs::create_dir_all(&files).map_err(|error| trf("无法创建回收站：{0}", &[&error]))?;
-    fs::create_dir_all(&info).map_err(|error| trf("无法创建回收站：{0}", &[&error]))?;
-    let mut moved = Vec::new();
-    for source in paths {
-        let Some(name) = source.file_name() else {
-            continue;
-        };
-        let name = name.to_string_lossy();
-        let metadata = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
-        let is_dir = metadata.is_dir() && !metadata.file_type().is_symlink();
-        let target = unique_child(&files, &name, is_dir);
-        let target_name = target
-            .file_name()
-            .map(|part| part.to_string_lossy().into_owned())
-            .unwrap_or_else(|| name.into_owned());
-        let info_path = info.join(format!("{target_name}.trashinfo"));
-        let absolute = if source.is_absolute() {
-            source.clone()
-        } else {
-            env::current_dir()
-                .map_err(|error| error.to_string())?
-                .join(source)
-        };
-        let text = format!(
-            "[Trash Info]\nPath={}\nDeletionDate={}\n",
-            percent_encode_path(&absolute),
-            Local::now().format("%Y-%m-%dT%H:%M:%S")
-        );
-        fs::write(&info_path, text).map_err(|error| trf("无法写入回收站信息：{0}", &[&error]))?;
-        if fs::rename(source, &target).is_err() {
-            if let Err(error) = copy_recursive(source, &target) {
-                let _ = fs::remove_file(&info_path);
-                return Err(trf("无法移到回收站 {0}：{1}", &[&source.display(), &error]));
-            }
-            if let Err(error) = remove_path(source) {
-                let _ = remove_path(&target);
-                let _ = fs::remove_file(&info_path);
-                return Err(trf("无法移除源 {0}：{1}", &[&source.display(), &error]));
-            }
+    Trash::home().put(paths, &deletion_date())
+}
+
+/// Show a trashed entry under the name it had, dated when it was deleted.
+fn describe_trashed(trash: &Trash, entry: &mut Entry) {
+    let Some(info) = trash.info(&entry.path) else {
+        return;
+    };
+    if let Some(name) = info.original.file_name() {
+        entry.name = name.to_string_lossy().into_owned();
+    }
+    if let Ok(time) = chrono::NaiveDateTime::parse_from_str(&info.deleted, "%Y-%m-%dT%H:%M:%S") {
+        if let Some(time) = time.and_local_timezone(Local).earliest() {
+            entry.modified = Some(time.into());
+            entry.modified_label = time.format("%Y/%m/%d %H:%M").to_string();
         }
-        moved.push(target);
     }
-    Ok(moved)
 }
 
-fn trash_info_path(path: &Path) -> Option<PathBuf> {
-    let root = trash_dir();
-    if path.parent()? != root.join("files") {
-        return None;
+/// Everything in the trash, hidden files included.
+pub fn read_trash() -> Result<Vec<Entry>, String> {
+    let trash = Trash::home();
+    if !trash.files().is_dir() {
+        return Ok(Vec::new());
     }
-    let mut name = path.file_name()?.to_os_string();
-    name.push(".trashinfo");
-    Some(root.join("info").join(name))
-}
-
-fn drop_trash_info(path: &Path) {
-    if let Some(info) = trash_info_path(path) {
-        let _ = fs::remove_file(info);
+    let mut entries = read_directory(&trash.files())?;
+    for entry in &mut entries {
+        describe_trashed(&trash, entry);
     }
+    Ok(entries)
 }
 
 fn percent_decode_path(text: &str) -> PathBuf {
@@ -1013,40 +985,11 @@ fn percent_decode_path(text: &str) -> PathBuf {
 
 /// Put trashed items back where they came from, never overwriting anything.
 pub fn restore_from_trash(paths: &[PathBuf]) -> Result<usize, String> {
-    let mut restored = 0;
-    for path in paths {
-        let original = trash_info_path(path)
-            .and_then(|info| fs::read_to_string(info).ok())
-            .and_then(|text| text.lines().find_map(|line| line.strip_prefix("Path=").map(percent_decode_path)))
-            .ok_or_else(|| trf("缺少回收站信息：{0}", &[&path.display()]))?;
-        let (Some(parent), Some(name)) = (original.parent(), original.file_name()) else {
-            return Err(tr("原始路径无效").into());
-        };
-        fs::create_dir_all(parent).map_err(|error| trf("无法还原：{0}", &[&error]))?;
-        let is_dir = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
-        let target = unique_child(parent, &name.to_string_lossy(), is_dir);
-        if fs::rename(path, &target).is_err() {
-            copy_recursive(path, &target).and_then(|()| remove_path(path)).map_err(|error| trf("无法还原：{0}", &[&error]))?;
-        }
-        drop_trash_info(path);
-        restored += 1;
-    }
-    Ok(restored)
+    Trash::home().restore(paths)
 }
 
 pub fn empty_trash() -> Result<(), String> {
-    let root = trash_dir();
-    for child in ["files", "info"] {
-        let directory = root.join(child);
-        let Ok(read) = fs::read_dir(&directory) else {
-            continue;
-        };
-        for item in read.flatten() {
-            remove_path(&item.path())
-                .map_err(|error| trf("无法清空回收站：{0}", &[&error]))?;
-        }
-    }
-    Ok(())
+    Trash::home().empty()
 }
 
 pub fn open_path_target(path: &Path) -> Result<(), String> {

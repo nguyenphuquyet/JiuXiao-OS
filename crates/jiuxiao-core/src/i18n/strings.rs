@@ -1,6 +1,13 @@
 //! (Chinese source, Vietnamese, English).
 
 pub(super) const STRINGS: &[(&str, &str, &str)] = &[
+    ("完成", "Xong", "Done"),
+    ("编辑主屏幕", "Sắp xếp ứng dụng", "Arrange apps"),
+    ("移至“{0}”", "Chuyển vào “{0}”", "Move to “{0}”"),
+    ("移出文件夹", "Đưa ra khỏi thư mục", "Remove from folder"),
+    ("移至上一页", "Chuyển sang trang trước", "Move to previous page"),
+    ("移至下一页", "Chuyển sang trang sau", "Move to next page"),
+    ("取消固定", "Bỏ ghim", "Unpin"),
     ("通知中心", "Trung tâm", "Center"),
     ("截屏", "Chụp ảnh", "Screenshot"),
     ("锁屏键", "Khóa máy", "Lock screen"),
@@ -436,4 +443,8 @@ pub(super) const STRINGS: &[(&str, &str, &str)] = &[
     ("文件格式", "Định dạng", "File type"),
     ("所有文件", "Tất cả tệp", "All files"),
     ("文件名", "Tên tệp", "File name"),
+    ("删除日期", "Ngày xóa", "Date deleted"),
+    ("原始位置：{0}", "Vị trí gốc: {0}", "Original location: {0}"),
+    ("要还原此项目吗？", "Khôi phục mục này?", "Restore this item?"),
+    ("回收站中的项目需还原后才能打开。原始位置：{0}", "Cần khôi phục mục trong thùng rác trước khi mở. Vị trí gốc: {0}", "Restore an item to open it. Original location: {0}"),
 ];

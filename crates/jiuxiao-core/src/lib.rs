@@ -9,10 +9,14 @@ pub mod apps;
 pub mod config;
 pub mod i18n;
 pub mod ime;
+pub mod launcher_layout;
 pub mod material;
 pub mod motion;
 pub mod open_with;
 pub mod theme;
+#[cfg(unix)]
+pub mod trash;
+pub mod vietnamese;
 
 use std::path::PathBuf;
 

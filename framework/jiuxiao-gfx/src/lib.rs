@@ -61,6 +61,26 @@ fn next_pixmap_id() -> u64 {
     NEXT_PIXMAP_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+static GPU_READBACKS: AtomicU64 = AtomicU64::new(0);
+static GPU_ALLOC_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Process-wide counters of the paths that leave the GPU. Both should stay at
+/// zero in a healthy GPU session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SurfaceStats {
+    /// GPU pixmaps read back into CPU memory (`data()` and friends).
+    pub readbacks: u64,
+    /// GPU surface allocations that failed and produced a raster pixmap.
+    pub alloc_failures: u64,
+}
+
+pub fn surface_stats() -> SurfaceStats {
+    SurfaceStats {
+        readbacks: GPU_READBACKS.load(Ordering::Relaxed),
+        alloc_failures: GPU_ALLOC_FAILURES.load(Ordering::Relaxed),
+    }
+}
+
 /// Install the Skia GL context used by [`Pixmap::new`] on this thread.
 pub fn install_gpu_context(context: DirectContext) {
     GPU.with(|gpu| *gpu.borrow_mut() = Some(context));
@@ -343,6 +363,11 @@ impl Pixmap {
         if let Some(gpu) = Self::new_gpu_offscreen(width, height) {
             return Some(gpu);
         }
+        if gpu_available() && GPU_ALLOC_FAILURES.fetch_add(1, Ordering::Relaxed) == 0 {
+            eprintln!(
+                "jiuxiao-gfx: GPU surface allocation {width}x{height} failed; using a CPU raster surface (reported once, see surface_stats)"
+            );
+        }
         Self::new_raster(width, height)
     }
 
@@ -592,6 +617,7 @@ impl Pixmap {
     fn ensure_cpu(&self) {
         let inner = unsafe { &mut *self.inner.get() };
         if let Inner::Gpu(surface) = inner {
+            GPU_READBACKS.fetch_add(1, Ordering::Relaxed);
             let mut buf = vec![0u8; (self.width as usize) * (self.height as usize) * 4];
             let info = ImageInfo::new(
                 (self.width as i32, self.height as i32),
@@ -844,6 +870,17 @@ impl Pixmap {
             }
             Some(())
         })
+    }
+
+    /// Multiply every premultiplied channel by `alpha`. Runs on whichever
+    /// device backs the pixmap, so fading a GPU surface needs no readback.
+    pub fn fade(&mut self, alpha: f32) {
+        let mut paint = skia_safe::Paint::default();
+        paint.set_alpha_f(alpha.clamp(0.0, 1.0));
+        paint.set_blend_mode(skia_safe::BlendMode::DstIn);
+        self.with_canvas(|canvas| {
+            canvas.draw_paint(&paint);
+        });
     }
 
     /// Blend an 8-bit coverage bitmap (for example a fontdue glyph) with a
@@ -1172,5 +1209,20 @@ fn unpremultiply(data: &mut [u8]) {
                 *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+
+    #[test]
+    fn fade_scales_every_premultiplied_channel() {
+        let mut pixmap = Pixmap::new_raster(2, 2).unwrap();
+        pixmap.fill(Color::WHITE);
+        pixmap.fade(0.5);
+        assert!(pixmap.data().iter().all(|&v| (126..=129).contains(&v)));
+        pixmap.fade(0.0);
+        assert!(pixmap.data().iter().all(|&v| v == 0));
     }
 }

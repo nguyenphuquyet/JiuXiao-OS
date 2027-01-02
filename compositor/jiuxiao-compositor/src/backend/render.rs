@@ -1,12 +1,21 @@
 //! Shared scene construction and GLES drawing for both compositor backends.
 //!
-//! `jiuxiao-ui` renders into Skia pixmaps. GPU pixmaps are copied into Smithay
-//! `GlesTexture`s and submitted as float textures; CPU fallback pixmaps become
-//! `MemoryRenderBuffer`s. This module turns those surfaces, real Wayland
+//! `jiuxiao-ui` renders into Skia pixmaps. Every pixmap is copied into a cached
+//! Smithay `GlesTexture`; `MemoryRenderBuffer` is used only under the explicit
+//! `JIUXIAO_RENDERER=software` policy. This module turns those surfaces, real Wayland
 //! surface trees and compositor effects into one front-to-back element list.
 //! The winit and DRM backends differ only in their render target.
 
-use std::{collections::HashMap, ffi::CStr, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ffi::CStr,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+use jiuxiao_gpu::RenderPolicy;
 
 use smithay::{
     backend::{
@@ -28,6 +37,7 @@ use smithay::{
         winit::WinitGraphicsBackend,
     },
     desktop::{layer_map_for_output, PopupManager},
+    input::pointer::CursorImageStatus,
     output::Output,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
     utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
@@ -90,15 +100,15 @@ impl ShellTextureCache {
         &mut self,
         renderer: &mut GlesRenderer,
         pixmap: &jiuxiao_gfx::Pixmap,
-    ) -> Option<GlesTexture> {
+    ) -> anyhow::Result<GlesTexture> {
         let key = (pixmap.cache_id(), pixmap.revision());
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.last_used = self.frame;
-            return Some(entry.texture.clone());
+            return Ok(entry.texture.clone());
         }
         // A new revision of the same pixmap makes the older texture unreachable.
         self.entries.retain(|(id, _), _| *id != key.0);
-        let texture = pixmap_texture(renderer, pixmap).ok()?;
+        let texture = pixmap_texture(renderer, pixmap)?;
         self.entries.insert(
             key,
             CachedShellTexture {
@@ -106,13 +116,13 @@ impl ShellTextureCache {
                 last_used: self.frame,
             },
         );
-        Some(texture)
+        Ok(texture)
     }
 }
 
 /// Submit a shell pixmap as a Smithay `TextureRenderElement`, reusing the GL
-/// texture cached for the pixmap's current `(cache_id, revision)`; falls back
-/// to a memory upload when the Skia GPU context is absent.
+/// texture cached for the pixmap's current `(cache_id, revision)`. A failed
+/// GPU upload is an error unless software rendering was explicitly allowed.
 pub(crate) fn shell_element_cached(
     cache: &mut ShellTextureCache,
     renderer: &mut GlesRenderer,
@@ -132,9 +142,20 @@ pub(crate) fn shell_element_sized_cached(
     src: Option<Rectangle<f64, Logical>>,
     size: Option<Size<i32, Logical>>,
 ) -> anyhow::Result<JiuXiaoRenderElement> {
-    if pixmap.is_gpu() && jiuxiao_gfx::gpu_available() {
-        if let Some(texture) = cache.texture(renderer, pixmap) {
-            return Ok(textured_shell_element(renderer, texture, location, src, size));
+    // Raster art (decoded images, icons) takes the same path: Skia uploads it
+    // once and the cached texture is reused, instead of a re-upload per frame.
+    let uploaded = if jiuxiao_gfx::gpu_available() {
+        cache.texture(renderer, pixmap)
+    } else {
+        Err(anyhow::anyhow!("the Skia GPU context is not installed"))
+    };
+    match uploaded {
+        Ok(texture) => return Ok(textured_shell_element(renderer, texture, location, src, size)),
+        Err(error) if RenderPolicy::current() == RenderPolicy::Gpu => return Err(error),
+        Err(error) => {
+            if MEMORY_UPLOADS.fetch_add(1, Ordering::Relaxed) == 0 {
+                warn!(%error, "uploading shell surfaces through CPU memory (software policy)");
+            }
         }
     }
     memory_shell_element(renderer, pixmap, location, src, size)
@@ -246,32 +267,154 @@ pub fn prepare_frame(state: &mut JiuXiaoState, size: Size<i32, Physical>) {
     }
 }
 
-/// Query `GL_RENDERER` and detect Mesa's software rasterizers. On those
-/// renderers the multi-pass backdrop blur costs more than a frame interval, so
-/// the scene builder falls back to a single-pass translucent tint.
-pub fn detect_software_renderer(renderer: &mut GlesRenderer) -> bool {
-    let name = renderer
+static MEMORY_UPLOADS: AtomicU64 = AtomicU64::new(0);
+static GPU_REBUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// What the compositor's GL context reported when it was created.
+#[derive(Clone)]
+struct BackendInfo {
+    backend: &'static str,
+    vendor: String,
+    renderer: String,
+    version: String,
+    software: bool,
+    skia_gpu: bool,
+}
+
+thread_local! {
+    static BACKEND_INFO: RefCell<Option<BackendInfo>> = const { RefCell::new(None) };
+    static LAST_REPORT: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+fn gl_string(renderer: &mut GlesRenderer, name: ffi::types::GLenum) -> String {
+    renderer
         .with_context(|gl| unsafe {
-            let ptr = gl.GetString(ffi::RENDERER);
+            let ptr = gl.GetString(name);
             if ptr.is_null() {
                 return String::new();
             }
             CStr::from_ptr(ptr.cast()).to_string_lossy().into_owned()
         })
-        .unwrap_or_default();
-    let lower = name.to_ascii_lowercase();
-    let software = ["llvmpipe", "softpipe", "swrast"]
-        .iter()
-        .any(|needle| lower.contains(needle));
+        .unwrap_or_default()
+}
+
+/// Verify the context behind `renderer` against the render policy and install
+/// Skia on it. Returns whether it is a software rasterizer.
+pub fn init_gpu(renderer: &mut GlesRenderer, backend: &'static str) -> Result<bool, String> {
+    let vendor = gl_string(renderer, ffi::VENDOR);
+    let name = gl_string(renderer, ffi::RENDERER);
+    let version = gl_string(renderer, ffi::VERSION);
+    let policy = RenderPolicy::current();
+    policy.check(&name)?;
+    let software = jiuxiao_gpu::is_software_renderer(&name);
+    // `with_context` leaves the context current, which Skia requires.
+    renderer
+        .with_context(|_| {})
+        .map_err(|error| format!("could not make the GL context current: {error}"))?;
+    let skia_gpu = match jiuxiao_gpu::install_skia_default() {
+        Ok(()) => true,
+        Err(error) if policy == RenderPolicy::Gpu => {
+            return Err(format!("Skia GPU initialization failed: {error}"));
+        }
+        Err(error) => {
+            warn!(%error, "Skia GPU unavailable; shell surfaces are rasterized on the CPU");
+            false
+        }
+    };
+    info!(
+        backend,
+        policy = policy.name(),
+        %vendor,
+        renderer = %name,
+        %version,
+        software,
+        skia_gpu,
+        "rendering backend verified"
+    );
     if software {
-        info!(
-            renderer = %name,
-            "software GL renderer detected; multi-pass backdrop blur disabled"
-        );
-    } else {
-        info!(renderer = %name, "GPU renderer detected");
+        warn!("software GL renderer in use; multi-pass backdrop blur disabled");
     }
-    software
+    BACKEND_INFO.with(|info| {
+        *info.borrow_mut() = Some(BackendInfo {
+            backend,
+            vendor,
+            renderer: name,
+            version,
+            software,
+            skia_gpu,
+        });
+    });
+    refresh_diagnostics();
+    Ok(software)
+}
+
+/// Install Skia for this frame if needed; fatal for the frame under `gpu`.
+pub fn ensure_skia() -> anyhow::Result<()> {
+    match jiuxiao_gpu::install_skia_default() {
+        Err(error) if RenderPolicy::current() == RenderPolicy::Gpu => {
+            Err(anyhow::anyhow!("Skia GPU context: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// File read by `jiuxiao-compositor --gpu-info`.
+pub fn diagnostics_path() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join("jiuxiao-renderer.txt"))
+}
+
+/// Rewrite the diagnostics file when the backend or a counter changed.
+pub fn refresh_diagnostics() {
+    let Some(info) = BACKEND_INFO.with(|info| info.borrow().clone()) else {
+        return;
+    };
+    let stats = jiuxiao_gfx::surface_stats();
+    let report = format!(
+        "pid={}\nbackend={}\npolicy={}\ngl_vendor={}\ngl_renderer={}\ngl_version={}\nsoftware_gl={}\nskia_gpu={}\ncpu_memory_uploads={}\ngpu_readbacks={}\ngpu_alloc_failures={}\ngpu_rebuilds={}\n",
+        std::process::id(),
+        info.backend,
+        RenderPolicy::current().name(),
+        info.vendor,
+        info.renderer,
+        info.version,
+        info.software,
+        info.skia_gpu,
+        MEMORY_UPLOADS.load(Ordering::Relaxed),
+        stats.readbacks,
+        stats.alloc_failures,
+        GPU_REBUILDS.load(Ordering::Relaxed),
+    );
+    LAST_REPORT.with(|last| {
+        let mut last = last.borrow_mut();
+        if *last == report {
+            return;
+        }
+        if let Some(path) = diagnostics_path() {
+            if let Err(error) = std::fs::write(&path, &report) {
+                warn!(%error, path = %path.display(), "could not write GPU diagnostics");
+            }
+        }
+        *last = report;
+    });
+}
+
+pub fn count_gpu_rebuild() {
+    GPU_REBUILDS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Drop everything that belongs to the current GL context, while it is still
+/// current. The next scene build recreates the surfaces on the new context.
+pub fn release_gpu_resources(state: &mut JiuXiaoState) {
+    state.shell_textures.clear();
+    state.shell.buffers = None;
+    state.shell.popups.clear();
+    state.desktop.reset_gpu_resources();
+    state.decorations.clear();
+    state.task_view = None;
+    if let Some(lock) = state.lock.as_mut() {
+        lock.reset_gpu_resources();
+    }
+    jiuxiao_gfx::remove_gpu_context();
 }
 
 /// Block until every queued GL command has completed on the GPU/CPU rasterizer.
@@ -313,6 +456,7 @@ pub fn finish_frame(
         }
     }
 
+    state.send_cursor_frames(render_output, elapsed);
     state.space.refresh();
     state.popups.cleanup();
     state.reap_children();
@@ -640,6 +784,9 @@ fn build_scene_inner(
     Ok(elements)
 }
 
+/// Consecutive failed frames before the GPU stack is rebuilt or abandoned.
+pub const MAX_RENDER_FAILURES: u32 = 3;
+
 /// Paint the complete nested output and present it to the host compositor.
 ///
 /// This is called once during startup and again for every winit redraw. The
@@ -663,9 +810,23 @@ pub fn render_winit_frame(
 
     let render_result = (|| -> anyhow::Result<()> {
         let (renderer, mut framebuffer) = backend.bind()?;
-        jiuxiao_gpu::install_skia_default();
+        ensure_skia()?;
         prepare_frame(state, size);
-        let elements = build_scene(state, &render_output, renderer, size)?;
+        let mut elements = build_scene(state, &render_output, renderer, size)?;
+        // Nested: the host draws named shapes; client surfaces are drawn here.
+        if let (CursorImageStatus::Surface(surface), Some(pointer), false) = (
+            state.effective_cursor(),
+            state.seat.get_pointer(),
+            state.screen_off,
+        ) {
+            let origin = state
+                .space
+                .output_geometry(&render_output)
+                .map(|geometry| geometry.loc.to_f64())
+                .unwrap_or_default();
+            let position = pointer.current_location() - origin;
+            elements.splice(0..0, crate::cursor::surface_elements(renderer, &surface, position));
+        }
         if let Some(tracker) = state.damage_tracker.as_mut() {
             tracker.render_output(
                 renderer,
@@ -677,14 +838,33 @@ pub fn render_winit_frame(
         }
         if state.software_gl {
             finish_software_frame(renderer);
+            // `finish_software_frame` leaves the context current without the
+            // window surface, which makes the following buffer swap fail with
+            // EGL_BAD_SURFACE. Make the surface current again.
+            let mut frame = renderer.render(&mut framebuffer, size, Transform::Normal)?;
+            let _ = frame.finish()?;
         }
         Ok(())
     })();
 
-    if let Err(error) = render_result {
-        error!(%error, "frame render failed");
-    } else if let Err(error) = backend.submit(Some(&[damage])) {
-        warn!(%error, "frame submit failed");
+    let presented = render_result.and_then(|()| {
+        backend
+            .submit(Some(&[damage]))
+            .map_err(|error| anyhow::anyhow!("frame submit failed: {error}"))
+    });
+    match presented {
+        Ok(()) => state.render_failures = 0,
+        Err(error) => {
+            error!(%error, "frame render failed");
+            state.render_failures += 1;
+            if state.render_failures >= MAX_RENDER_FAILURES {
+                // The nested host window owns the context; it cannot be
+                // rebuilt in place.
+                state.fail_gpu(format!("GPU rendering keeps failing: {error}"));
+            } else {
+                backend.window().request_redraw();
+            }
+        }
     }
 
     finish_frame(state, display_handle, &render_output);
@@ -852,8 +1032,9 @@ fn thumbnail_elements(
                 )),
                 Some(Size::from((target_w, deco_h))),
             );
-            if let Ok(element) = titlebar {
-                elements.push(element);
+            match titlebar {
+                Ok(element) => elements.push(element),
+                Err(error) => error!(%error, "could not upload a thumbnail titlebar"),
             }
         }
     }
@@ -1018,13 +1199,14 @@ fn window_render_elements(
         // Draw the cached SSD titlebar between popups (front) and the client
         // surface (behind, no overlap with the strip itself).
         if let Some(decoration) = decoration {
-            if let Ok(element) = shell_element_cached(
+            match shell_element_cached(
                 textures,
                 renderer,
                 &decoration.pixmap,
                 (full_window_rect.loc.x as f64, full_window_rect.loc.y as f64),
             ) {
-                elements.push(element);
+                Ok(element) => elements.push(element),
+                Err(error) => error!(%error, "could not upload a titlebar"),
             }
         }
 

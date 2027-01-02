@@ -79,6 +79,20 @@ pub fn init(
         let CalloopData { state, backend, .. } = data;
         if let Some(Backend::Drm(drm)) = backend.as_mut() {
             drm.on_udev_added(state, device_id, &path);
+            // The primary device may fail the GPU check; try the others.
+            for (device_id, path) in &devices {
+                if drm.has_gpu() {
+                    break;
+                }
+                drm.on_udev_added(state, *device_id, path);
+            }
+            if !drm.has_gpu() {
+                return Err(format!(
+                    "no DRM device could be used for rendering: {}",
+                    drm.last_error().unwrap_or("unknown error")
+                )
+                .into());
+            }
         }
     }
 

@@ -6,8 +6,9 @@
 //! GPU-to-GPU blit and `eglSwapBuffers` (no `wl_shm` staging).
 
 use std::cell::RefCell;
-use std::ffi::c_void;
-use std::sync::Arc;
+use std::ffi::{c_void, CStr};
+use std::os::raw::c_char;
+use std::sync::{Arc, OnceLock};
 
 use khronos_egl as egl;
 use wayland_client::backend::ObjectId;
@@ -21,24 +22,94 @@ thread_local! {
     static DEFAULT_EGL: RefCell<Option<Arc<Egl>>> = const { RefCell::new(None) };
 }
 
-/// Install Skia's GPU context on this thread using a lazily loaded `libEGL`.
-/// The compositor calls this after binding its GlesRenderer; when it returns
-/// false the caller keeps the CPU raster fallback.
-pub fn install_skia_default() -> bool {
-    if jiuxiao_gfx::gpu_available() {
-        return true;
+/// `gpu` (default) requires hardware GL. `software` is an explicit opt-in that
+/// permits llvmpipe and CPU presentation, for machines without 3D support.
+pub const RENDERER_ENV: &str = "JIUXIAO_RENDERER";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderPolicy {
+    Gpu,
+    Software,
+}
+
+impl RenderPolicy {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("software") => Self::Software,
+            _ => Self::Gpu,
+        }
     }
-    let egl = DEFAULT_EGL.with(|slot| {
+
+    /// The process-wide policy, read once from [`RENDERER_ENV`].
+    pub fn current() -> Self {
+        static POLICY: OnceLock<RenderPolicy> = OnceLock::new();
+        *POLICY.get_or_init(|| Self::parse(std::env::var(RENDERER_ENV).ok().as_deref()))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Gpu => "gpu",
+            Self::Software => "software",
+        }
+    }
+
+    /// Accept or reject the `GL_RENDERER` of the context actually in use.
+    pub fn check(self, renderer: &str) -> Result<(), String> {
+        if self == Self::Software {
+            return Ok(());
+        }
+        if renderer.is_empty() {
+            return Err("the GL context reports no GL_RENDERER".into());
+        }
+        if is_software_renderer(renderer) {
+            return Err(format!(
+                "GL_RENDERER \"{renderer}\" is a software rasterizer; enable a GPU driver or set {RENDERER_ENV}=software"
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn is_software_renderer(renderer: &str) -> bool {
+    let lower = renderer.to_ascii_lowercase();
+    ["llvmpipe", "softpipe", "swrast", "software rasterizer", "swiftshader"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+pub const GL_VENDOR: u32 = 0x1F00;
+pub const GL_RENDERER: u32 = 0x1F01;
+pub const GL_VERSION: u32 = 0x1F02;
+
+/// `glGetString` on the context current on this thread; empty when unavailable.
+fn gl_string(egl: &Egl, name: u32) -> String {
+    type GetString = unsafe extern "system" fn(u32) -> *const c_char;
+    let Some(function) = egl.get_proc_address("glGetString") else {
+        return String::new();
+    };
+    // SAFETY: the address was resolved for `glGetString`, which has this ABI.
+    let get_string: GetString = unsafe { std::mem::transmute(function) };
+    let pointer = unsafe { get_string(name) };
+    if pointer.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(pointer) }.to_string_lossy().into_owned()
+}
+
+/// Install Skia's GPU context on this thread using a lazily loaded `libEGL`.
+/// The compositor calls this with its GlesRenderer context current.
+pub fn install_skia_default() -> Result<(), String> {
+    if jiuxiao_gfx::gpu_available() {
+        return Ok(());
+    }
+    let egl = DEFAULT_EGL.with(|slot| -> Result<Arc<Egl>, String> {
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
-            *slot = load_egl().ok();
+            *slot = Some(load_egl()?);
         }
-        slot.clone()
-    });
-    let Some(egl) = egl else {
-        return false;
-    };
-    install_skia_from_egl(&egl).is_ok()
+        slot.clone().ok_or_else(|| "libEGL is not loaded".to_string())
+    })?;
+    install_skia_from_egl(&egl)
 }
 
 pub fn load_egl() -> Result<Arc<Egl>, String> {
@@ -158,7 +229,16 @@ impl WaylandGpu {
             height,
         };
         gpu.make_current()?;
+        // Judge the context that will really draw, not the libraries present.
+        let renderer = gl_string(&gpu.egl, GL_RENDERER);
+        RenderPolicy::current().check(&renderer)?;
         install_skia_from_egl(&gpu.egl)?;
+        eprintln!(
+            "jiuxiao-gpu: backend=skia-gl-egl policy={} vendor=\"{}\" renderer=\"{renderer}\" version=\"{}\"",
+            RenderPolicy::current().name(),
+            gl_string(&gpu.egl, GL_VENDOR),
+            gl_string(&gpu.egl, GL_VERSION),
+        );
         Ok(gpu)
     }
 
@@ -190,20 +270,26 @@ impl WaylandGpu {
 
     /// Present a rendered pixmap to the window: GPU blit into framebuffer 0
     /// followed by `eglSwapBuffers` (which commits the Wayland surface).
-    pub fn present(&mut self, pixmap: &mut jiuxiao_gfx::Pixmap) -> bool {
-        if self.make_current().is_err() {
-            return false;
-        }
+    ///
+    /// A lost context surfaces here as a failed `eglMakeCurrent` or
+    /// `eglSwapBuffers`.
+    pub fn present(&mut self, pixmap: &mut jiuxiao_gfx::Pixmap) -> Result<(), String> {
+        self.make_current()?;
         if !pixmap.present_to_framebuffer(self.width, self.height, 0) {
-            return false;
+            return Err("Skia could not draw into the window framebuffer".into());
         }
-        let _ = self.egl.swap_buffers(self.display, self.surface);
-        true
+        self.egl
+            .swap_buffers(self.display, self.surface)
+            .map_err(|error| format!("eglSwapBuffers: {error:?}"))
     }
 }
 
 impl Drop for WaylandGpu {
     fn drop(&mut self) {
+        // Release Skia's context while its GL context is still current, so a
+        // later window never inherits a context that no longer exists.
+        let _ = self.make_current();
+        jiuxiao_gfx::remove_gpu_context();
         let _ = self.egl.make_current(
             self.display,
             None,
@@ -213,5 +299,111 @@ impl Drop for WaylandGpu {
         let _ = self.egl.destroy_surface(self.display, self.surface);
         let _ = self.egl.destroy_context(self.display, self.context);
         let _ = self.config;
+    }
+}
+
+const MAX_PRESENT_FAILURES: u32 = 3;
+/// Exit status of an application that cannot render under the `gpu` policy.
+const EXIT_NO_GPU: i32 = 70;
+
+/// What the application has to do after [`GpuWindow::present`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presented {
+    /// The frame is on screen.
+    Gpu,
+    /// The GPU context was dropped: discard the frame and draw it again.
+    Retry,
+    /// Software was explicitly allowed: present the frame through `wl_shm`.
+    Software,
+}
+
+/// GPU presentation state of one application window, including the policy and
+/// recovery after a lost context.
+#[derive(Debug, Default)]
+pub struct GpuWindow {
+    gpu: Option<WaylandGpu>,
+    failures: u32,
+    software: bool,
+}
+
+impl GpuWindow {
+    /// Create or resize the GPU surface. Call this before rasterizing, so the
+    /// frame (including the first one) is drawn on the GPU.
+    pub fn prepare(
+        &mut self,
+        app: &str,
+        wl_display: *mut c_void,
+        wl_surface: ObjectId,
+        width: i32,
+        height: i32,
+    ) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.resize(width, height);
+            // A failure is reported, and recovered from, by `present`.
+            let _ = gpu.make_current();
+            return;
+        }
+        if self.software || width <= 0 || height <= 0 {
+            return;
+        }
+        match WaylandGpu::new(wl_display, wl_surface, width, height) {
+            Ok(gpu) => self.gpu = Some(gpu),
+            Err(error) => self.give_up(app, &error),
+        }
+    }
+
+    pub fn present(&mut self, app: &str, pixmap: &mut jiuxiao_gfx::Pixmap) -> Presented {
+        let Some(gpu) = self.gpu.as_mut() else {
+            return Presented::Software;
+        };
+        match gpu.present(pixmap) {
+            Ok(()) => {
+                self.failures = 0;
+                Presented::Gpu
+            }
+            Err(error) => {
+                self.failures += 1;
+                eprintln!("{app}: GPU present failed ({error}); recreating the context");
+                self.gpu = None;
+                if self.failures >= MAX_PRESENT_FAILURES {
+                    self.give_up(app, &error);
+                }
+                Presented::Retry
+            }
+        }
+    }
+
+    fn give_up(&mut self, app: &str, error: &str) {
+        if RenderPolicy::current() == RenderPolicy::Gpu {
+            eprintln!(
+                "{app}: GPU rendering unavailable ({error}). Set {RENDERER_ENV}=software to allow CPU rendering."
+            );
+            std::process::exit(EXIT_NO_GPU);
+        }
+        eprintln!("{app}: CPU presentation through wl_shm ({error})");
+        self.software = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_is_the_default_and_software_needs_an_explicit_value() {
+        for value in [None, Some(""), Some("gpu"), Some("auto"), Some("softwar")] {
+            assert_eq!(RenderPolicy::parse(value), RenderPolicy::Gpu);
+        }
+        assert_eq!(RenderPolicy::parse(Some(" Software ")), RenderPolicy::Software);
+    }
+
+    #[test]
+    fn gpu_policy_rejects_software_rasterizers() {
+        let llvmpipe = "llvmpipe (LLVM 19.1.0, 256 bits)";
+        assert!(RenderPolicy::Gpu.check(llvmpipe).is_err());
+        assert!(RenderPolicy::Gpu.check("").is_err());
+        assert!(RenderPolicy::Software.check(llvmpipe).is_ok());
+        assert!(RenderPolicy::Gpu.check("SVGA3D; build: RELEASE;  LLVM;").is_ok());
+        assert!(RenderPolicy::Gpu.check("Mesa Intel(R) UHD Graphics 620").is_ok());
     }
 }

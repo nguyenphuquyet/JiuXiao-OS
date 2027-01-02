@@ -91,6 +91,7 @@ impl CompositorHandler for JiuXiaoState {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.cursor_surface_commit(surface);
 
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
@@ -192,11 +193,14 @@ impl SeatHandler for JiuXiaoState {
     fn cursor_image(
         &mut self,
         _seat: &Seat<Self>,
-        _image: smithay::input::pointer::CursorImageStatus,
+        image: smithay::input::pointer::CursorImageStatus,
     ) {
-        // Cursor images from clients are not rendered in this milestone.
-        // The winit backend paints the host pointer, while pointer events and
-        // client-requested cursor shape changes are still processed.
+        if let (smithay::input::pointer::CursorImageStatus::Surface(surface), Some(output)) =
+            (&image, &self.output)
+        {
+            output.enter(surface);
+        }
+        self.client_cursor = image;
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
@@ -465,12 +469,10 @@ impl XdgShellHandler for JiuXiaoState {
             state.states.set(xdg_toplevel::State::Resizing);
         });
         surface.send_pending_configure();
-        let grab = ResizeSurfaceGrab::start(
-            start_data,
-            window,
-            ResizeEdge::from(edges),
-            initial_rect,
-        );
+        let edges = ResizeEdge::from(edges);
+        let grab = ResizeSurfaceGrab::start(start_data, window, edges, initial_rect);
+        // The pointer was inside the window, so it still shows the arrow.
+        self.cursor_icon = crate::input::cursor_icon_for_edges(edges);
         pointer.set_grab(self, grab, serial, Focus::Clear);
     }
 

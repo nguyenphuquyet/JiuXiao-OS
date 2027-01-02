@@ -11,6 +11,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+use jiuxiao_core::trash::Trash;
 use jiuxiao_core::i18n::{current as current_language, tr, Language};
 use jiuxiao_ui::{
     controls::{dialog, inline_edit::InlineEdit, icons::IconCache, menu as ui_menu, paint},
@@ -157,7 +158,7 @@ impl Desktop {
             dirty: false,
             ghost: None,
             label: None,
-            trash: trash_root(&home).join("files"),
+            trash: Trash::home().files(),
             trash_full: false,
             trash_icons: [TRASH_EMPTY, TRASH_FULL].map(load_trash_icon),
             confirm_empty: None,
@@ -249,11 +250,13 @@ impl Desktop {
     fn finish_dialog(&mut self, confirmed: bool) {
         self.confirm_empty = None;
         if confirmed {
-            if let Some(root) = self.trash.parent().map(Path::to_path_buf) {
+            if let Some(trash) = self.trash.parent().map(Trash::at) {
                 let (sender, receiver) = std::sync::mpsc::channel();
                 self.job = Some(receiver);
                 std::thread::spawn(move || {
-                    empty_trash_in(&root);
+                    if let Err(error) = trash.empty() {
+                        tracing::warn!(%error, "could not empty the Trash");
+                    }
                     let _ = sender.send(());
                 });
             }
@@ -598,6 +601,15 @@ impl Desktop {
             self.dark = dark;
             self.dirty = true;
         }
+    }
+
+    /// Forget surfaces of a lost GL context and repaint on the next frame.
+    pub fn reset_gpu_resources(&mut self) {
+        self.ghost = None;
+        self.label = None;
+        self.buffer = None;
+        self.menu_buffer = None;
+        self.dirty = true;
     }
 
     /// Repaint at most once per frame, however fast the mouse reports.
@@ -1076,6 +1088,8 @@ impl Desktop {
                 }
                 Err(error) => tracing::warn!(%error, "cannot start jiuxiao-file-manager"),
             }
+            // The viewer is the wrong program for a folder or the Trash.
+            return;
         }
         let mut command = if desktop_entry {
             let mut command = self.tool("gio");
@@ -1095,7 +1109,9 @@ impl Desktop {
     }
 
     fn trash_paths(&mut self, paths: &[PathBuf]) {
-        let _ = Command::new("gio").arg("trash").args(paths).status();
+        if let Some(trash) = self.trash.parent().map(Trash::at) {
+            crate::dnd::put_in_trash(&trash, paths);
+        }
         self.refresh();
     }
 
@@ -1467,13 +1483,6 @@ const OUTLINE: [(f32, f32); 8] = [
     (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0),
 ];
 
-fn trash_root(home: &Path) -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/share"))
-        .join("Trash")
-}
-
 fn is_trash_shortcut(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "desktop")
         && fs::read_to_string(path).is_ok_and(|text| text.contains("trash:///"))
@@ -1486,15 +1495,6 @@ fn empty_trash_dialog() -> dialog::Confirm<'static> {
         cancel: tr("取消"),
         confirm: tr("永久删除"),
         destructive: true,
-    }
-}
-
-/// Delete what is in the Trash. Links are removed, never followed.
-fn empty_trash_in(root: &Path) {
-    for part in ["files", "info"] {
-        for entry in fs::read_dir(root.join(part)).into_iter().flatten().flatten() {
-            let _ = remove_path(&entry.path());
-        }
     }
 }
 

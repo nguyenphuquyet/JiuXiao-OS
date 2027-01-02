@@ -5,7 +5,7 @@
 //! mode selection and CRTC assignment are implemented here against the `drm`
 //! control API that Smithay already re-exports.
 //!
-//! Presentation is deliberately software-composited through `GlesRenderer`:
+//! Presentation is deliberately composited through `GlesRenderer`:
 //! - the DRM output is initialized with `gbm: None`, so no hardware cursor
 //!   plane exists;
 //! - `FrameFlags::empty()` forbids direct scan-out of overlay/primary planes;
@@ -25,6 +25,7 @@ use std::{
 };
 
 use smithay::{
+    input::pointer::CursorImageStatus,
     backend::{
         allocator::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
@@ -91,13 +92,22 @@ pub struct DrmState {
     paused: bool,
     vblank_fallback_warned: bool,
     needs_redraw: Arc<AtomicBool>,
-    cursor_cache: HashMap<u8, (jiuxiao_gfx::Pixmap, (i32, i32))>,
+    cursor_cache: HashMap<::winit::window::CursorIcon, (jiuxiao_gfx::Pixmap, (i32, i32))>,
     /// True while the CRTC is switched off for the screen-off setting.
     blanked: bool,
+    /// Consecutive failed frames, and renderer rebuilds since the last good one.
+    render_failures: u32,
+    gpu_rebuilds: u32,
+    /// Why the most recent device could not be initialized.
+    last_error: Option<String>,
 }
+
+const MAX_GPU_REBUILDS: u32 = 2;
 
 struct GpuBackend {
     node: DrmNode,
+    /// Kept so the renderer can be rebuilt without reopening the device.
+    gbm: GbmDevice<DrmDeviceFd>,
     manager: OutputManager,
     notifier_token: RegistrationToken,
     output: Option<ActiveOutput>,
@@ -138,6 +148,9 @@ impl DrmState {
             needs_redraw: Arc::new(AtomicBool::new(true)),
             cursor_cache: HashMap::new(),
             blanked: false,
+            render_failures: 0,
+            gpu_rebuilds: 0,
+            last_error: None,
         }
     }
 
@@ -153,6 +166,14 @@ impl DrmState {
 
     pub fn has_output(&self) -> bool {
         self.gpu.as_ref().is_some_and(|gpu| gpu.output.is_some())
+    }
+
+    pub fn has_gpu(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
     }
 
     fn set_redraw(&self) {
@@ -228,14 +249,12 @@ impl DrmState {
             return;
         }
         self.drop_output(state);
+        self.release_renderer(state);
         if let Some(gpu) = self.gpu.take() {
             let _ = state.loop_handle.remove(gpu.notifier_token);
         }
-        self.renderer = None;
         self.software_gl = false;
         state.software_gl = false;
-        state.effects = None;
-        state.shell_textures.clear();
         state.damage_tracker = None;
         state.output = None;
         state.space.refresh();
@@ -263,7 +282,9 @@ impl DrmState {
             return;
         }
         if let Err(error) = self.try_add_device(state, node, path) {
-            warn!(%error, node = ?node, "could not initialize the DRM device");
+            error!(%error, node = ?node, "could not initialize the DRM device");
+            jiuxiao_gfx::remove_gpu_context();
+            self.last_error = Some(error);
         }
     }
 
@@ -290,20 +311,11 @@ impl DrmState {
         let gbm = GbmDevice::new(fd.clone())
             .map_err(|error| format!("could not initialize the GBM device: {error}"))?;
 
-        let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
-            .map_err(|error| format!("could not initialize the EGL display: {error}"))?;
-        // A device switch or VT recreate builds a new EGL context; drop the
-        // Skia DirectContext that referenced the previous one before creating
-        // a new renderer. The next frame installs a fresh Skia context.
+        // A device switch builds a new EGL context; drop any Skia context that
+        // referenced the previous one first.
         jiuxiao_gfx::remove_gpu_context();
-        let egl_context = EGLContext::new(&egl_display)
-            .map_err(|error| format!("could not create the EGL context: {error}"))?;
-        let mut renderer = unsafe { GlesRenderer::new(egl_context) }
-            .map_err(|error| format!("could not create the GLES renderer: {error}"))?;
-        let is_software_gl = render::detect_software_renderer(&mut renderer);
+        let (renderer, effects, is_software_gl) = create_renderer(&gbm)?;
         state.init_dmabuf(renderer.dmabuf_formats());
-        let effects = RenderEffects::compile(&mut renderer)
-            .map_err(|error| format!("could not compile window effects: {error}"))?;
 
         // Formats the GLES renderer can target. Combined with COLOR_FORMATS
         // this is intersected against the primary plane inside Smithay.
@@ -353,12 +365,56 @@ impl DrmState {
         state.effects = Some(effects);
         self.gpu = Some(GpuBackend {
             node,
+            gbm,
             manager,
             notifier_token,
             output: None,
         });
         self.reconcile_output(state);
         Ok(())
+    }
+
+    /// Release every object of the current GL context, then the context.
+    fn release_renderer(&mut self, state: &mut JiuXiaoState) {
+        if let Some(renderer) = self.renderer.as_mut() {
+            let _ = renderer.with_context(|_| {});
+        }
+        self.cursor_cache.clear();
+        render::release_gpu_resources(state);
+        state.effects = None;
+        self.renderer = None;
+    }
+
+    /// Recover from a lost or wedged GPU context: new EGL context, renderer,
+    /// shaders and Skia context on the same device and DRM output.
+    fn rebuild_renderer(&mut self, state: &mut JiuXiaoState) {
+        if self.gpu_rebuilds >= MAX_GPU_REBUILDS {
+            state.fail_gpu("the GPU still fails after rebuilding the renderer".into());
+            return;
+        }
+        self.gpu_rebuilds += 1;
+        render::count_gpu_rebuild();
+        warn!(attempt = self.gpu_rebuilds, "rebuilding the GPU renderer");
+        self.release_renderer(state);
+        let Some(gpu) = self.gpu.as_mut() else {
+            return;
+        };
+        match create_renderer(&gpu.gbm) {
+            Ok((renderer, effects, software)) => {
+                self.renderer = Some(renderer);
+                self.software_gl = software;
+                state.software_gl = software;
+                state.effects = Some(effects);
+                if let Some(active) = gpu.output.as_mut() {
+                    active
+                        .drm_output
+                        .with_compositor(|compositor| compositor.reset_buffer_ages());
+                }
+                state.shell.invalidate();
+                self.set_redraw();
+            }
+            Err(error) => state.fail_gpu(format!("could not rebuild the GPU renderer: {error}")),
+        }
     }
 
     fn frame_finished(&mut self, node: DrmNode, crtc: crtc::Handle) {
@@ -543,7 +599,7 @@ impl DrmState {
             height = wl_mode.size.h,
             refresh = wl_mode.refresh,
             scans_out = ?COLOR_FORMATS,
-            "DRM/KMS output initialized (software-composited, GlesRenderer)"
+            "DRM/KMS output initialized (GLES compositing)"
         );
 
         state.output = Some(output.clone());
@@ -607,8 +663,28 @@ impl DrmState {
     /// Build and present one frame, then queue it for the next VBlank. Called
     /// by the DRM presentation tick only when `needs_redraw` was set.
     pub fn render(&mut self, state: &mut JiuXiaoState) {
+        match self.try_render(state) {
+            Ok(true) => {
+                self.render_failures = 0;
+                self.gpu_rebuilds = 0;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                error!(%error, "DRM frame failed");
+                self.render_failures += 1;
+                self.set_redraw();
+                if self.render_failures >= render::MAX_RENDER_FAILURES {
+                    self.render_failures = 0;
+                    self.rebuild_renderer(state);
+                }
+            }
+        }
+    }
+
+    /// `Ok(true)` after a complete frame, `Ok(false)` when none was due.
+    fn try_render(&mut self, state: &mut JiuXiaoState) -> Result<bool, String> {
         if self.paused {
-            return;
+            return Ok(false);
         }
         let DrmState {
             gpu,
@@ -620,13 +696,13 @@ impl DrmState {
             ..
         } = self;
         let Some(gpu) = gpu.as_mut() else {
-            return;
+            return Ok(false);
         };
         let Some(renderer) = renderer.as_mut() else {
-            return;
+            return Ok(false);
         };
         let Some(active) = gpu.output.as_mut() else {
-            return;
+            return Ok(false);
         };
         if state.screen_off {
             if !*blanked {
@@ -642,7 +718,7 @@ impl DrmState {
                 }
             }
             if *blanked {
-                return;
+                return Ok(false);
             }
         } else if std::mem::take(blanked) {
             active.drm_output.with_compositor(|compositor| compositor.reset_buffer_ages());
@@ -650,24 +726,21 @@ impl DrmState {
         if active.awaiting_vblank {
             // Stay dirty; the VBlank notifier will wake us again.
             needs_redraw.store(true, Ordering::Release);
-            return;
+            return Ok(false);
         }
         let Some(mode) = active.output.current_mode() else {
-            return;
+            return Ok(false);
         };
         let size = mode.size;
         let software_gl = *software_gl;
 
-        jiuxiao_gpu::install_skia_default();
+        renderer
+            .with_context(|_| {})
+            .map_err(|error| format!("GL context lost: {error}"))?;
+        render::ensure_skia().map_err(|error| error.to_string())?;
         render::prepare_frame(state, size);
-        let cursor_icon = state.cursor_icon;
-        let mut elements = match render::build_scene(state, &active.output, renderer, size) {
-            Ok(elements) => elements,
-            Err(error) => {
-                error!(%error, "DRM frame scene build failed");
-                return;
-            }
-        };
+        let mut elements = render::build_scene(state, &active.output, renderer, size)
+            .map_err(|error| format!("scene build failed: {error}"))?;
 
         // Software cursor: a premultiplied RGBA pixmap (cached per shape)
         // imported by GlesRenderer as a texture and painted in the same GL
@@ -681,22 +754,34 @@ impl DrmState {
                 .map(|pointer| pointer.current_location())
             {
                 if geometry.to_f64().contains(pointer) {
-                    let key = cursor_key(cursor_icon);
-                    let (pixmap, hotspot) = cursor_cache
-                        .entry(key)
-                        .or_insert_with(|| input::cursor_buffer(cursor_icon));
-                    let location = (
-                        pointer.x - geometry.loc.x as f64 - hotspot.0 as f64,
-                        pointer.y - geometry.loc.y as f64 - hotspot.1 as f64,
-                    );
-                    match render::shell_element_cached(
-                        &mut state.shell_textures,
-                        renderer,
-                        pixmap,
-                        location,
-                    ) {
-                        Ok(element) => elements.insert(0, element),
-                        Err(error) => warn!(%error, "could not import the cursor texture"),
+                    let position = pointer - geometry.loc.to_f64();
+                    match state.effective_cursor() {
+                        CursorImageStatus::Hidden => {}
+                        CursorImageStatus::Surface(surface) => {
+                            let cursor =
+                                crate::cursor::surface_elements(renderer, &surface, position);
+                            elements.splice(0..0, cursor);
+                        }
+                        CursorImageStatus::Named(icon) => {
+                            let (pixmap, hotspot) = cursor_cache
+                                .entry(icon)
+                                .or_insert_with(|| input::cursor_buffer(icon));
+                            let location = (
+                                position.x - hotspot.0 as f64,
+                                position.y - hotspot.1 as f64,
+                            );
+                            match render::shell_element_cached(
+                                &mut state.shell_textures,
+                                renderer,
+                                pixmap,
+                                location,
+                            ) {
+                                Ok(element) => elements.insert(0, element),
+                                Err(error) => {
+                                    warn!(%error, "could not import the cursor texture")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -734,6 +819,7 @@ impl DrmState {
         if software_gl && rendered.is_ok() {
             render::finish_software_frame(renderer);
         }
+        let mut failure = None;
         match rendered {
             Ok(frame) => {
                 if !frame.is_empty {
@@ -743,35 +829,41 @@ impl DrmState {
                             active.submitted_at = Some(Instant::now());
                         }
                         Err(error) => {
-                            warn!(%error, "could not queue the DRM frame");
-                            needs_redraw.store(true, Ordering::Release);
+                            failure = Some(format!("could not queue the DRM frame: {error}"));
                         }
                     }
                 }
             }
             Err(error) => {
-                warn!(%error, "DRM frame render failed");
-                needs_redraw.store(true, Ordering::Release);
+                failure = Some(format!("render failed: {error}"));
             }
         }
         let mut display_handle = state.display_handle.clone();
         render::finish_frame(state, &mut display_handle, &active.output);
+        match failure {
+            Some(failure) => Err(failure),
+            None => Ok(true),
+        }
     }
 }
 
-fn cursor_key(icon: ::winit::window::CursorIcon) -> u8 {
-    use ::winit::window::CursorIcon as Cursor;
-    match icon {
-        Cursor::EwResize => 1,
-        Cursor::NsResize => 2,
-        Cursor::NwseResize => 3,
-        Cursor::NeswResize => 4,
-        Cursor::Grabbing => 5,
-        Cursor::Copy => 6,
-        Cursor::Move => 7,
-        Cursor::NotAllowed => 8,
-        _ => 0,
-    }
+/// Create a verified renderer for `gbm`: EGL context, GLES renderer, Skia and
+/// the compositor shaders.
+fn create_renderer(
+    gbm: &GbmDevice<DrmDeviceFd>,
+) -> Result<(GlesRenderer, RenderEffects, bool), String> {
+    let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
+        .map_err(|error| format!("could not initialize the EGL display: {error}"))?;
+    let egl_context = EGLContext::new(&egl_display)
+        .map_err(|error| format!("could not create the EGL context: {error}"))?;
+    let mut renderer = unsafe { GlesRenderer::new(egl_context) }
+        .map_err(|error| format!("could not create the GLES renderer: {error}"))?;
+    let software = render::init_gpu(&mut renderer, "drm")?;
+    let effects = RenderEffects::compile(&mut renderer).map_err(|error| {
+        jiuxiao_gfx::remove_gpu_context();
+        format!("could not compile window effects: {error}")
+    })?;
+    Ok((renderer, effects, software))
 }
 
 /// Pick the connected connector with the largest/highest-refresh mode. The

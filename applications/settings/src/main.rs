@@ -4,7 +4,7 @@ mod system;
 
 use jiuxiao_core::i18n::{set_language, tr, trf};
 use jiuxiao_core::ime::{self, ImeConfig, ImeMacro};
-use jiuxiao_gpu::WaylandGpu;
+use jiuxiao_gpu::{GpuWindow, Presented};
 use std::{
     error::Error,
     io::Write,
@@ -134,7 +134,7 @@ struct State {
     model: SettingsModel,
     fonts: Option<Fonts>,
     frame: Option<SettingsFrame>,
-    gpu: Option<WaylandGpu>,
+    gpu: GpuWindow,
     size: (i32, i32),
     pointer: (f64, f64),
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -989,28 +989,26 @@ impl State {
 
     fn draw(&mut self, qh: &QueueHandle<Self>, connection: &Connection) -> Result<(), Box<dyn Error>> {
         let (w, h) = self.size;
+        if let Some(surface) = &self.surface {
+            let display = connection.display().id().as_ptr() as *mut std::ffi::c_void;
+            self.gpu.prepare("jiuxiao-settings", display, surface.id(), w, h);
+        }
         let fonts = self.fonts.get_or_insert_with(Fonts::new);
         let mut frame = render(&self.model, w, h, fonts).ok_or("could not render")?;
         self.cursor_rect = frame.text_cursor_rect;
         self.sync_text_input();
-        if self.gpu.is_none() {
-            if let Some(surface) = &self.surface {
-                let display = connection.display().id().as_ptr() as *mut std::ffi::c_void;
-                match WaylandGpu::new(display, surface.id(), w, h) {
-                    Ok(gpu) => self.gpu = Some(gpu),
-                    Err(error) => eprintln!(
-                        "jiuxiao-settings: GPU presentation unavailable ({error}); using wl_shm"
-                    ),
-                }
-            }
-        }
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.resize(w, h);
-            if gpu.present(&mut frame.pixmap) {
+        match self.gpu.present("jiuxiao-settings", &mut frame.pixmap) {
+            Presented::Gpu => {
                 self.model.scroll = self.model.scroll.min(frame.max_scroll);
                 self.frame = Some(frame);
                 return Ok(());
             }
+            Presented::Retry => {
+                drop(frame);
+                self.frame = None;
+                return self.draw(qh, connection);
+            }
+            Presented::Software => {}
         }
         // RGBA to the BGRA byte order wl_shm ARGB8888 expects.
         let pixels: Vec<u8> = frame

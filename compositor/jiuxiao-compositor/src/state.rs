@@ -182,6 +182,10 @@ pub struct JiuXiaoState {
     /// True when `GL_RENDERER` reports llvmpipe, softpipe or swrast. The shared
     /// renderer then avoids multi-pass backdrop blur and heavy post effects.
     pub software_gl: bool,
+    /// Consecutive failed frames of the nested backend.
+    pub(crate) render_failures: u32,
+    /// Set when rendering cannot continue; `main` exits with this error.
+    pub(crate) fatal_gpu: Option<String>,
 
     /// The window that most recently received keyboard focus. Shell overlays
     /// do not clear it; they intercept keyboard input while open.
@@ -212,6 +216,8 @@ pub struct JiuXiaoState {
     /// to a software cursor texture drawn by GlesRenderer. Resize grabs keep it
     /// unchanged until the button is released.
     pub cursor_icon: ::winit::window::CursorIcon,
+    /// Last image the focused client asked for.
+    pub client_cursor: smithay::input::pointer::CursorImageStatus,
     /// Surface a client wants drawn under the pointer while it drags.
     pub dnd_icon: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     /// Press serial of the last left click on the desktop, used when its icon
@@ -265,6 +271,12 @@ pub struct JiuXiaoState {
 
 impl JiuXiaoState {
     /// Advertise the renderer's supported dmabuf formats to clients once.
+    pub(crate) fn fail_gpu(&mut self, reason: String) {
+        tracing::error!(%reason, "stopping the compositor");
+        self.fatal_gpu = Some(reason);
+        self.loop_signal.stop();
+    }
+
     pub fn init_dmabuf(&mut self, formats: smithay::backend::allocator::format::FormatSet) {
         if self.dmabuf_global.is_some() {
             return;
@@ -357,6 +369,8 @@ impl JiuXiaoState {
             effects: None,
             shell_textures: Default::default(),
             software_gl: false,
+            render_failures: 0,
+            fatal_gpu: None,
             focused: None,
             fullscreen: None,
             minimized: Vec::new(),
@@ -374,6 +388,7 @@ impl JiuXiaoState {
             },
             taskbar_drag: None,
             cursor_icon: ::winit::window::CursorIcon::Default,
+            client_cursor: smithay::input::pointer::CursorImageStatus::default_named(),
             dnd_icon: None,
             desktop_press_serial: None,
             desktop_drag_paths: None,
@@ -1753,6 +1768,17 @@ impl JiuXiaoState {
         self.lock = Some(crate::lock::LockScreen::new());
     }
 
+    /// A power request made from the lock screen; the session stays locked.
+    pub fn lock_power(&mut self, choice: crate::lock::PowerChoice) {
+        use crate::lock::PowerChoice;
+        let verb = match choice {
+            PowerChoice::Sleep => "suspend",
+            PowerChoice::Reboot => "reboot",
+            PowerChoice::PowerOff => "poweroff",
+        };
+        self.run_session_command("systemctl", &[verb]);
+    }
+
     /// Apply the configured action for a press of the power button.
     pub fn power_button_pressed(&mut self) {
         use jiuxiao_core::config::PowerButtonAction as Power;
@@ -1765,11 +1791,16 @@ impl JiuXiaoState {
             Power::Sleep => self.handle_shell_action(jiuxiao_ui::ShellAction::Sleep),
             Power::Lock => self.lock_session(),
             Power::ScreenOff => self.screen_off = true,
-            Power::Menu if self.lock.is_none() => {
+            Power::Menu if self.lock.is_some() => {
+                if let Some(lock) = self.lock.as_mut() {
+                    lock.toggle_power_menu();
+                }
+            }
+            Power::Menu => {
                 self.close_task_view();
                 self.shell.toggle_power_menu();
             }
-            Power::Menu | Power::Nothing => {}
+            Power::Nothing => {}
         }
     }
 
@@ -2041,6 +2072,10 @@ impl JiuXiaoState {
                 let next = if self.shell.snapshot.control.airplane { "unblock" } else { "block" };
                 self.run_session_command("rfkill", &[next, "all"]);
             }
+            ShellAction::OpenFolder(id) => self.shell.open_folder(&id),
+            ShellAction::RenameFolder(id) => self.shell.start_rename(&id),
+            ShellAction::DeleteFolder(id) => self.shell.delete_folder(&id),
+            ShellAction::LauncherDone => self.shell.launcher_done(),
             ShellAction::Consume => {}
         }
     }
@@ -2076,7 +2111,8 @@ impl JiuXiaoState {
         // Launcher hover is its own state: hovering a taskbar icon must not
         // light up the same app in the launchpad, and vice versa.
         let launcher_hover = match action.as_ref() {
-            Some(jiuxiao_ui::ShellAction::LaunchApp(id)) => Some(id.clone()),
+            Some(jiuxiao_ui::ShellAction::LaunchApp(id))
+            | Some(jiuxiao_ui::ShellAction::OpenFolder(id)) => Some(id.clone()),
             _ => None,
         };
         if self.shell.snapshot.launcher.hovered != launcher_hover {
