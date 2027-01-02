@@ -16,6 +16,8 @@ use std::{
     thread::JoinHandle,
 };
 
+use jiuxiao_ui::controls::inline_edit::InlineEdit;
+use jiuxiao_ui::typography::Fonts;
 use jiuxiao_ui::window::{
     hit_test, ChromeAction, ChromeFocus, ChromeHit, ChromeTab, RectF, TabIcon, ToolbarAction,
     WindowChromeState,
@@ -199,7 +201,7 @@ pub struct Menu {
 
 #[derive(Debug, Clone)]
 pub enum PromptKind {
-    Rename { path: PathBuf },
+    Rename { path: PathBuf, edit: InlineEdit },
     ConfirmDelete { paths: Vec<PathBuf> },
     EmptyTrash,
     Conflict { sources: Vec<PathBuf>, directory: PathBuf, cut: bool },
@@ -1386,7 +1388,7 @@ impl FileManagerApp {
             .map(|part| part.to_string_lossy().into_owned())
             .unwrap_or_default();
         self.prompt = Some(Prompt {
-            kind: PromptKind::Rename { path },
+            kind: PromptKind::Rename { edit: InlineEdit::new(name.clone(), path.is_dir()), path },
             title: tr("重命名").into(),
             body: tr("输入新名称。").into(),
             value: name,
@@ -1513,7 +1515,10 @@ impl FileManagerApp {
                 self.start_transfer(sources.clone(), directory.clone(), *cut, Conflict::KeepBoth);
                 Ok(PathBuf::new())
             }
-            PromptKind::Rename { path } => {
+            PromptKind::Rename { path, .. } if path.file_name().is_some_and(|n| n.to_string_lossy() == prompt.value) => {
+                Ok(path.clone())
+            }
+            PromptKind::Rename { path, .. } => {
                 let name = prompt.value.trim().to_string();
                 rename_entry(path, &name).map(|new_path| {
                     let tab = self.active_tab_mut();
@@ -1555,6 +1560,20 @@ impl FileManagerApp {
             }
         }
         self.refresh_chrome();
+    }
+
+    /// Keys for the in-place rename box.
+    pub fn rename_key(&mut self, sym: u32, text: &str, ctrl: bool, shift: bool) {
+        let Some(prompt) = &mut self.prompt else { return };
+        let PromptKind::Rename { edit, .. } = &mut prompt.kind else { return };
+        if !edit.key(sym, shift) {
+            if ctrl && (sym == 0x41 || sym == 0x61) {
+                edit.select_all();
+            } else if !ctrl && !text.is_empty() && !text.chars().any(char::is_control) {
+                edit.insert(text);
+            }
+        }
+        prompt.value = edit.text.clone();
     }
 
     pub fn prompt_push(&mut self, text: &str) {
@@ -2301,6 +2320,16 @@ impl FileManagerApp {
         ui_hits: &[UiHit],
     ) -> WindowCommand {
         self.hover = None;
+        if let Some(PromptKind::Rename { edit, .. }) = self.prompt.as_mut().map(|p| &mut p.kind) {
+            match ui_hits.iter().rev().find(|hit| hit.rect.contains(x, y)) {
+                Some(hit) if hit.action == UiAction::PromptInput => {
+                    edit.click(&Fonts::new(), 12.0, x - hit.rect.x - 4.0);
+                }
+                // A click anywhere else commits the name.
+                _ => self.confirm_prompt(),
+            }
+            return WindowCommand::None;
+        }
         if self.prompt.is_some() {
             let hit = ui_hits
                 .iter()

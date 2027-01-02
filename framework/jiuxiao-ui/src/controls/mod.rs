@@ -14,6 +14,7 @@ pub mod media;
 pub mod extras;
 pub mod overlay;
 pub mod icons;
+pub mod inline_edit;
 pub mod menu;
 pub mod paint;
 

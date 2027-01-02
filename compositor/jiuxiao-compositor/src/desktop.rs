@@ -13,7 +13,7 @@ use std::{
 
 use jiuxiao_core::i18n::{current as current_language, tr, Language};
 use jiuxiao_ui::{
-    controls::{dialog, icons::IconCache, menu as ui_menu, paint},
+    controls::{dialog, inline_edit::InlineEdit, icons::IconCache, menu as ui_menu, paint},
         symbols::{self, Symbol},
     typography::{FontWeight, Fonts, TextAlign},
     window::{theme::ChromeTheme, RectF},
@@ -65,9 +65,7 @@ struct Band {
 
 struct RenameState {
     path: PathBuf,
-    text: String,
-    cursor: usize,
-    select_all: bool,
+    edit: InlineEdit,
 }
 
 pub struct Desktop {
@@ -640,6 +638,18 @@ impl Desktop {
             }
             return;
         }
+        if let Some((cx, cy)) = self.rename_anchor() {
+            if let Some(rename) = self.rename.as_mut() {
+                let limit = self.size.0 as f32;
+                let (left, top, w, h) = rename.edit.frame(&self.fonts, 12.0, cx, cy, true, limit);
+                if x >= left && x <= left + w && y >= top && y <= top + h {
+                    rename.edit.click(&self.fonts, 12.0, x - left - 4.0);
+                    self.swallow_release = true;
+                    self.paint();
+                    return;
+                }
+            }
+        }
         if self.rename.is_some() {
             self.commit_rename();
         }
@@ -1148,92 +1158,45 @@ impl Desktop {
         if path == self.trash {
             return;
         }
-        let text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let cursor = text.len();
-        self.rename = Some(RenameState {
-            path,
-            text,
-            cursor,
-            select_all: true,
-        });
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let edit = InlineEdit::new(name, path.is_dir());
+        self.rename = Some(RenameState { path, edit });
         self.menu.close();
         self.paint();
     }
 
     /// Handle a key press while the inline rename editor is open.
-    pub fn rename_key(&mut self, raw: u32, text: Option<char>) -> bool {
+    pub fn rename_key(&mut self, raw: u32, text: Option<char>, shift: bool) -> bool {
         let Some(rename) = self.rename.as_mut() else {
             return false;
         };
-        let mut commit = false;
-        let mut cancel = false;
-        match raw {
-            raw if raw == xkb::KEY_Return || raw == xkb::KEY_KP_Enter => commit = true,
-            raw if raw == xkb::KEY_Escape => {
-                cancel = true;
-            }
-            raw if raw == xkb::KEY_BackSpace => {
-                if rename.select_all {
-                    rename.text.clear();
-                    rename.cursor = 0;
-                    rename.select_all = false;
-                } else if rename.cursor > 0 {
-                    let at = prev_boundary(&rename.text, rename.cursor);
-                    rename.text.remove(at);
-                    rename.cursor = at;
-                }
-            }
-            raw if raw == xkb::KEY_Delete => {
-                if rename.select_all {
-                    rename.text.clear();
-                    rename.cursor = 0;
-                    rename.select_all = false;
-                } else if rename.cursor < rename.text.len() {
-                    rename.text.remove(rename.cursor);
-                }
-            }
-            raw if raw == xkb::KEY_Left => {
-                rename.select_all = false;
-                rename.cursor = prev_boundary(&rename.text, rename.cursor);
-            }
-            raw if raw == xkb::KEY_Right => {
-                rename.select_all = false;
-                rename.cursor = next_boundary(&rename.text, rename.cursor);
-            }
-            raw if raw == xkb::KEY_Home => {
-                rename.select_all = false;
-                rename.cursor = 0;
-            }
-            raw if raw == xkb::KEY_End => {
-                rename.select_all = false;
-                rename.cursor = rename.text.len();
-            }
-            _ => {
-                if let Some(ch) = text.filter(|c| !c.is_control()) {
-                    if rename.select_all {
-                        rename.text.clear();
-                        rename.cursor = 0;
-                        rename.select_all = false;
-                    }
-                    rename.text.insert(rename.cursor, ch);
-                    rename.cursor += ch.len_utf8();
-                }
-            }
-        }
-        if cancel {
+        if raw == xkb::KEY_Escape {
             self.rename = None;
-            self.paint();
-        } else if commit {
+        } else if raw == xkb::KEY_Return || raw == xkb::KEY_KP_Enter {
             self.commit_rename();
-        } else {
-            self.paint();
+        } else if !rename.edit.key(raw, shift) {
+            if let Some(ch) = text.filter(|c| !c.is_control()) {
+                rename.edit.insert(ch.encode_utf8(&mut [0; 4]));
+            } else if text.is_none() && (raw == xkb::KEY_a || raw == xkb::KEY_A) {
+                // Text is withheld while Ctrl is held.
+                rename.edit.select_all();
+            }
         }
+        self.paint();
         true
+    }
+
+    /// Where the rename box sits: text centre of the item's name.
+    fn rename_anchor(&self) -> Option<(f32, f32)> {
+        let rename = self.rename.as_ref()?;
+        let index = self.items.iter().position(|p| p == &rename.path)?;
+        let (x, y) = self.cell_xy(index);
+        Some((x + 48.0, y + 82.0))
     }
 
     fn commit_rename(&mut self) {
         let Some(mut rename) = self.rename.take() else { return };
-        let name = rename.text.clone();
+        let name = rename.edit.text.clone();
         let old_name = rename.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let invalid = name.trim().is_empty()
             || name == "."
@@ -1241,8 +1204,11 @@ impl Desktop {
             || name.contains('/')
             || name.contains('\0');
         let new_path = self.dir.join(&name);
-        if invalid || name == old_name || new_path.symlink_metadata().is_ok() {
-            rename.select_all = false;
+        if name == old_name {
+            self.paint();
+            return;
+        }
+        if invalid || new_path.symlink_metadata().is_ok() {
             self.rename = Some(rename);
             self.paint();
             return;
@@ -1373,7 +1339,8 @@ impl Desktop {
             if self.selected.contains(&i) {
                 paint::fill_rounded_rect(&mut pix, x + 2.0, y + 2.0, CELL.0 - 4.0, CELL.1 - 4.0, 8.0, blue(90));
             }
-            self.draw_item(&mut pix, &path, x, y, true);
+            let renaming = self.rename.as_ref().is_some_and(|r| r.path == path);
+            self.draw_item(&mut pix, &path, x, y, !renaming);
         }
         if let Some(band) = &self.band {
             let (x, y) = (band.start.0.min(band.end.0), band.start.1.min(band.end.1));
@@ -1384,29 +1351,8 @@ impl Desktop {
                 paint::draw_line(&mut pix, x1, y1, x2, y2, blue(180), 1.0);
             }
         }
-        if let Some(rename) = &self.rename {
-            if let Some(index) = self.items.iter().position(|p| p == &rename.path) {
-                let (cx, cy) = self.cell_xy(index);
-                let (bx, by, bw, bh) = (cx - 8.0, cy + 64.0, CELL.0 + 16.0, 30.0);
-                paint::fill_rounded_rect(&mut pix, bx, by, bw, bh, 7.0, Color::from_rgba8(252, 252, 252, 255));
-                let accent = blue(255);
-                paint::draw_line(&mut pix, bx + 2.0, by, bx + bw - 2.0, by, accent, 1.5);
-                paint::draw_line(&mut pix, bx + 2.0, by + bh, bx + bw - 2.0, by + bh, accent, 1.5);
-                paint::draw_line(&mut pix, bx, by + 2.0, bx, by + bh - 2.0, accent, 1.5);
-                paint::draw_line(&mut pix, bx + bw, by + 2.0, bx + bw, by + bh - 2.0, accent, 1.5);
-                let ink = Color::from_rgba8(20, 24, 32, 255);
-                let (tx, ty) = (bx + 8.0, by + bh * 0.5);
-                let text_width = self.fonts.measure(FontWeight::Medium, &rename.text, 12.5);
-                if rename.select_all && !rename.text.is_empty() {
-                    paint::fill_rounded_rect(&mut pix, tx - 2.0, ty - 9.0, text_width + 4.0, 18.0, 4.0, blue(70));
-                }
-                self.fonts.draw_centered(&mut pix, FontWeight::Medium, &rename.text, tx, ty, 12.5, ink, TextAlign::Left);
-                if !rename.select_all {
-                    let before = &rename.text[..rename.cursor.min(rename.text.len())];
-                    let caret = self.fonts.measure(FontWeight::Medium, before, 12.5);
-                    paint::draw_line(&mut pix, tx + caret, by + 6.0, tx + caret, by + bh - 6.0, accent, 1.5);
-                }
-            }
+        if let (Some((cx, cy)), Some(rename)) = (self.rename_anchor(), &self.rename) {
+            rename.edit.draw(&mut pix, &self.fonts, 12.0, cx, cy, true);
         }
         self.menu_buffer = None;
         if self.menu.is_open() {
@@ -1486,8 +1432,22 @@ fn load_thumbnail(path: &Path) -> Option<Pixmap> {
 }
 
 fn load_trash_icon(bytes: &[u8]) -> Option<Pixmap> {
-    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
-    premultiplied(image::imageops::resize(&image, 56, 56, image::imageops::FilterType::Lanczos3))
+    let mut image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    // Premultiply before scaling so transparent black leaves no dark rim.
+    for pixel in image.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    let mut data = image::imageops::resize(&image, 56, 56, image::imageops::FilterType::CatmullRom).into_raw();
+    for pixel in data.chunks_exact_mut(4) {
+        let alpha = pixel[3];
+        for channel in &mut pixel[..3] {
+            *channel = (*channel).min(alpha);
+        }
+    }
+    Pixmap::from_vec(data, jiuxiao_gfx::IntSize::from_wh(56, 56)?)
 }
 
 fn premultiplied(image: image::RgbaImage) -> Option<Pixmap> {

@@ -355,7 +355,7 @@ pub fn render_content(
         draw_menu(&mut frame.pixmap, app, menu, &theme, fonts, &mut hits);
     }
     if let Some(prompt) = &app.prompt {
-        draw_prompt(&mut frame.pixmap, prompt, &theme, fonts, &mut hits);
+        draw_prompt(&mut frame.pixmap, prompt, app.view_mode, &theme, fonts, &mut hits);
     }
     hits
 }
@@ -1859,6 +1859,10 @@ fn draw_list_header(
     }
 }
 
+fn renaming(app: &FileManagerApp, entry: &std::path::Path) -> bool {
+    app.prompt.as_ref().is_some_and(|p| matches!(&p.kind, PromptKind::Rename { path, .. } if path == entry))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_entry_rows(
     pixmap: &mut Pixmap,
@@ -1930,7 +1934,7 @@ fn draw_entry_rows(
                 );
                 let name = fonts.fit(
                     FontWeight::Medium,
-                    &entry.name,
+                    if renaming(app, &entry.path) { "" } else { &entry.name },
                     13.0,
                     columns.name_max,
                 );
@@ -2049,7 +2053,7 @@ fn draw_entry_rows(
                 );
                 let name = fonts.fit(
                     FontWeight::Medium,
-                    &entry.name,
+                    if renaming(app, &entry.path) { "" } else { &entry.name },
                     12.0,
                     rect.width - 12.0,
                 );
@@ -2264,7 +2268,7 @@ fn draw_preview(
     );
     let name = fonts.fit(
         FontWeight::Medium,
-        &entry.name,
+        if renaming(app, &entry.path) { "" } else { &entry.name },
         14.0,
         (preview.width - 90.0).max(60.0),
     );
@@ -2626,12 +2630,30 @@ fn draw_menu(
 fn draw_prompt(
     pixmap: &mut Pixmap,
     prompt: &Prompt,
+    view_mode: ViewMode,
     theme: &ChromeTheme,
     fonts: &Fonts,
     hits: &mut Vec<UiHit>,
 ) {
     let window_w = pixmap.width() as f32;
     let window_h = pixmap.height() as f32;
+    if let PromptKind::Rename { path, edit } = &prompt.kind {
+        let target = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let place = hits.iter().find_map(|hit| match &hit.action {
+            UiAction::Entry { name, .. } if *name == target => Some(hit.rect),
+            _ => None,
+        });
+        if let Some(r) = place {
+            let (x, y, centered) = match view_mode {
+                ViewMode::Grid => (r.x + r.width * 0.5, r.y + 68.0, true),
+                ViewMode::List => (r.x + LIST_NAME_INSET - LIST_ROW_INSET, r.y + r.height * 0.5, false),
+            };
+            edit.draw(pixmap, fonts, 12.0, x, y, centered);
+            let (left, top, w, h) = edit.frame(fonts, 12.0, x, y, centered, window_w);
+            hits.push(UiHit { rect: RectF::new(left, top, w, h), action: UiAction::PromptInput });
+        }
+        return;
+    }
     if matches!(prompt.kind, PromptKind::EmptyTrash | PromptKind::ConfirmDelete { .. }) {
         let spec = dialog::Confirm {
             title: &prompt.title,

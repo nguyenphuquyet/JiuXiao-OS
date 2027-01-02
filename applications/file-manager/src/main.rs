@@ -389,6 +389,12 @@ impl State {
         let mods = self.modifiers();
         // With Ctrl held xkb reports lowercase keysyms; the KEY_A.. constants are uppercase.
         let sym = if mods.ctrl && (0x61..=0x7a).contains(&sym) { sym - 0x20 } else { sym };
+        let renaming = self.app.prompt.as_ref().is_some_and(|p| matches!(p.kind, app::PromptKind::Rename { .. }));
+        if renaming && !matches!(sym, xkb::keysyms::KEY_Escape | xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter) {
+            self.app.rename_key(sym, text, mods.ctrl, mods.shift);
+            self.needs_redraw = true;
+            return;
+        }
         if self.app.prompt.is_some() {
             if sym == xkb::keysyms::KEY_Escape {
                 self.app.cancel_prompt();

@@ -140,19 +140,25 @@ fn render_svg(bytes: &[u8], size: u32) -> Result<Pixmap, String> {
 }
 
 fn render_raster(bytes: &[u8], size: u32) -> Result<Pixmap, String> {
-    let image = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
-    let rgba = image
-        .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
-        .to_rgba8();
-    let mut premultiplied = rgba.into_raw();
-    for pixel in premultiplied.chunks_exact_mut(4) {
+    let mut rgba = image::load_from_memory(bytes).map_err(|error| error.to_string())?.into_rgba8();
+    // Premultiply before scaling: otherwise the black of fully transparent
+    // pixels bleeds into the edge as a dark rim.
+    for pixel in rgba.pixels_mut() {
         let alpha = u32::from(pixel[3]);
-        for channel in &mut pixel[..3] {
+        for channel in &mut pixel.0[..3] {
             *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
         }
     }
+    let mut data = image::imageops::resize(&rgba, size, size, image::imageops::FilterType::CatmullRom).into_raw();
+    // The filter can overshoot; premultiplied colour must not exceed alpha.
+    for pixel in data.chunks_exact_mut(4) {
+        let alpha = pixel[3];
+        for channel in &mut pixel[..3] {
+            *channel = (*channel).min(alpha);
+        }
+    }
     let dimensions = IntSize::from_wh(size, size).ok_or("invalid icon dimensions")?;
-    Pixmap::from_vec(premultiplied, dimensions).ok_or_else(|| "invalid icon pixel buffer".into())
+    Pixmap::from_vec(data, dimensions).ok_or_else(|| "invalid icon pixel buffer".into())
 }
 
 /// Original fallback: rounded gradient tile with a single initial.

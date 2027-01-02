@@ -843,7 +843,7 @@ impl JiuXiaoState {
                         let text = keysym
                             .key_char()
                             .filter(|_| !modifiers.ctrl && !modifiers.alt && !modifiers.logo);
-                        state.desktop.rename_key(keysym.raw(), text);
+                        state.desktop.rename_key(keysym.raw(), text, modifiers.shift);
                     }
                     return FilterResult::Intercept(());
                 }
