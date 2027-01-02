@@ -5,7 +5,7 @@
 use jiuxiao_gfx::{FillRule, Mask, PathBuilder, Pixmap, PixmapPaint, Transform};
 
 use crate::{
-    controls::harmony::{self, ButtonKind},
+    controls::{harmony, paint},
     symbols::{self, Symbol},
     themes::Palette,
     tokens::{harmony::*, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8},
@@ -17,7 +17,7 @@ use crate::{
 const TEXT_CLOCK: f32 = TEXT_HEADLINE * 4.0;
 const AVATAR_RADIUS: f32 = CONTROL;
 const CARD_WIDTH: f32 = CONTROL * 8.0;
-const CARD_HEIGHT: f32 = 296.0;
+const CARD_HEIGHT: f32 = 240.0;
 const MAX_DOTS: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,7 +37,6 @@ pub struct LockView<'a> {
     pub password_len: Option<usize>,
     pub status: LockStatus,
     pub placeholder: &'a str,
-    pub unlock_label: &'a str,
     /// Text shown for `Checking` and `Failed`.
     pub message: &'a str,
 }
@@ -49,7 +48,8 @@ pub struct LockLayout {
     /// Centre and radius of the clickable avatar.
     pub avatar: (f32, f32, f32),
     pub field: RectF,
-    pub button: RectF,
+    /// The arrow that submits, inside the right end of the field.
+    pub submit: RectF,
     name_y: f32,
     message_y: f32,
 }
@@ -64,12 +64,13 @@ pub fn layout(width: i32, height: i32) -> LockLayout {
     let inner = card.width - SPACE_6 * 2.0;
     let field = RectF::new(card.x + SPACE_6, name_y + SPACE_3 + SPACE_4, inner, CONTROL);
     let message_y = field.y + field.height + SPACE_2 + SPACE_2 + SPACE_1;
-    let button = RectF::new(field.x, message_y + SPACE_4 + SPACE_1, inner, CONTROL);
+    let submit = RectF::new(field.x + field.width - CONTROL + SPACE_1, field.y + SPACE_1,
+        CONTROL_SMALL + SPACE_1, CONTROL_SMALL + SPACE_1);
     LockLayout {
         card,
         avatar: (cx, avatar_y, AVATAR_RADIUS),
         field,
-        button,
+        submit,
         name_y,
         message_y,
     }
@@ -121,18 +122,27 @@ pub fn render(
         let dots = "\u{2022}".repeat(len.min(MAX_DOTS));
         let checking = matches!(view.status, LockStatus::Checking(_));
         harmony::text_field(&mut pm, fonts, p, l.field, &dots, view.placeholder, !checking);
+        // The arrow gives way to the spinner while the password is checked.
+        let (sx, sy) = l.submit.center();
         match view.status {
-            LockStatus::Idle => {}
             LockStatus::Checking(phase) => {
-                harmony::spinner(&mut pm, p, l.field.x + SPACE_3, l.message_y, phase);
-                fonts.draw_centered(&mut pm, FontWeight::Regular, view.message,
-                    l.field.x + SPACE_8, l.message_y, TEXT_CAPTION, p.text_muted, TextAlign::Left);
+                harmony::spinner(&mut pm, p, sx, sy, phase);
+                fonts.draw_centered(&mut pm, FontWeight::Regular, view.message, ax,
+                    l.message_y, TEXT_CAPTION, p.text_muted, TextAlign::Center);
             }
-            LockStatus::Failed => harmony::validation_message(
-                &mut pm, fonts, l.field.x, l.message_y, view.message),
+            status => {
+                let (back, arrow) = if len > 0 {
+                    (p.accent, p.on_accent)
+                } else {
+                    (p.control_bg, p.text_subtle)
+                };
+                paint::fill_circle(&mut pm, sx, sy, l.submit.width * 0.5, back);
+                symbols::draw(&mut pm, Symbol::ArrowRight, sx, sy, TEXT_BODY_LARGE, arrow, fonts);
+                if status == LockStatus::Failed {
+                    harmony::validation_message(&mut pm, fonts, l.field.x, l.message_y, view.message);
+                }
+            }
         }
-        harmony::button(&mut pm, fonts, p, l.button, view.unlock_label,
-            ButtonKind::Emphasized, len > 0 && !checking);
     }
 
     for (i, symbol) in [Symbol::Battery, Symbol::Wifi, Symbol::Keyboard].into_iter().enumerate() {
@@ -151,8 +161,9 @@ mod tests {
         for (w, h) in [(1024, 600), (1366, 768), (1920, 1080), (3840, 2160)] {
             let l = layout(w, h);
             assert!(l.card.y >= 0.0 && l.card.y + l.card.height <= h as f32);
-            assert!(l.field.y + l.field.height < l.button.y);
-            assert!(l.button.y + l.button.height <= l.card.y + l.card.height);
+            assert!(l.submit.y >= l.field.y && l.submit.bottom() <= l.field.bottom());
+            assert!(l.submit.right() <= l.field.right());
+            assert!(l.field.bottom() < l.card.bottom());
         }
     }
 }

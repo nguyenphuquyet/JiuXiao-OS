@@ -158,7 +158,6 @@ impl LockScreen {
             password_len: self.password.as_ref().map(|p| p.chars().count()),
             status,
             placeholder: tr("输入密码"),
-            unlock_label: tr("解锁"),
             message,
         };
         self.buffer = lock::render(&view, &self.palette, self.size.0, self.size.1, &self.fonts);
@@ -171,7 +170,7 @@ impl LockScreen {
         let layout = lock::layout(self.size.0, self.size.1);
         let (x, y) = (x as f32, y as f32);
         let (cx, cy, r) = layout.avatar;
-        let b = layout.button;
+        let b = layout.submit;
         if (x - cx).hypot(y - cy) <= r {
             self.password.get_or_insert_with(String::new);
             self.paint();

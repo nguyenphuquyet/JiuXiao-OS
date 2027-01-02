@@ -23,7 +23,7 @@ While locked:
   from `~/.face` when it is a readable PNG, a status line and the
   battery/Wi-Fi/keyboard symbol cluster.
 
-Click the avatar to reveal the password field and the Unlock button. Typing appends characters,
+Click the avatar to reveal the password field and its arrow button. Typing appends characters,
 Backspace deletes, Escape hides the field, and Enter submits a non-empty
 password. PAM runs on a worker thread so its failure delay does not block
 rendering. While authentication is pending the status reads
