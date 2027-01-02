@@ -80,7 +80,7 @@ pub fn init(
         state.effects = Some(effects);
         state.software_gl =
             render::init_gpu(&mut renderer, "winit").map_err(std::io::Error::other)?;
-        state.init_dmabuf(renderer.dmabuf_formats());
+        state.init_dmabuf(&renderer);
     }
 
     info!(

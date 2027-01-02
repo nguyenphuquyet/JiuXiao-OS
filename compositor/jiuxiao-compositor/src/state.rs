@@ -10,7 +10,10 @@ use std::{
 
 use jiuxiao_core::ime::{self, ImeConfig, ImeInputMethod};
 use smithay::{
-    backend::renderer::damage::OutputDamageTracker,
+    backend::{
+        egl::EGLDevice,
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+    },
     desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},
     output::Output,
@@ -27,7 +30,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
-        dmabuf::{DmabufGlobal, DmabufState},
+        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
@@ -277,14 +280,37 @@ impl JiuXiaoState {
         self.loop_signal.stop();
     }
 
-    pub fn init_dmabuf(&mut self, formats: smithay::backend::allocator::format::FormatSet) {
+    pub fn init_dmabuf(&mut self, renderer: &GlesRenderer) {
         if self.dmabuf_global.is_some() {
             return;
         }
-        let global = self
-            .dmabuf_state
-            .create_global::<Self>(&self.display_handle, formats);
-        info!("zwp_linux_dmabuf_v1 global advertised");
+        let formats = renderer.dmabuf_formats();
+        // Wayland EGL clients (Mesa) select their render device from the
+        // dmabuf default feedback. A version 3 global has no feedback, so
+        // clients fall back to swrast/llvmpipe even when the compositor has
+        // a hardware renderer. Advertise the render node so they can use the
+        // same GPU.
+        let default_feedback = EGLDevice::device_for_display(renderer.egl_context().display())
+            .ok()
+            .filter(|device| !device.is_software())
+            .and_then(|device| device.try_get_render_node().ok().flatten())
+            .and_then(|node| {
+                DmabufFeedbackBuilder::new(node.dev_id(), formats.clone())
+                    .build()
+                    .ok()
+            });
+        let global = match default_feedback {
+            Some(feedback) => {
+                info!("zwp_linux_dmabuf_v1 global advertised with render-node feedback");
+                self.dmabuf_state
+                    .create_global_with_default_feedback::<Self>(&self.display_handle, &feedback)
+            }
+            None => {
+                info!("zwp_linux_dmabuf_v1 global advertised without feedback");
+                self.dmabuf_state
+                    .create_global::<Self>(&self.display_handle, formats)
+            }
+        };
         self.dmabuf_global = Some(global);
     }
 

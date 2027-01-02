@@ -315,7 +315,7 @@ impl DrmState {
         // referenced the previous one first.
         jiuxiao_gfx::remove_gpu_context();
         let (renderer, effects, is_software_gl) = create_renderer(&gbm)?;
-        state.init_dmabuf(renderer.dmabuf_formats());
+        state.init_dmabuf(&renderer);
 
         // Formats the GLES renderer can target. Combined with COLOR_FORMATS
         // this is intersected against the primary plane inside Smithay.
