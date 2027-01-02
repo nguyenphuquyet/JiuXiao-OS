@@ -663,6 +663,36 @@ impl JiuXiaoState {
         fullscreen || maximized
     }
 
+    /// Put the remembered size (and maximized state) into the initial
+    /// configure, so the client draws its first frame at that size instead of
+    /// opening at its default and then jumping.
+    pub(crate) fn apply_saved_size(&mut self, window: &Window) {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as Xdg;
+        let (Some(toplevel), Some(area)) = (window.toplevel(), self.usable_geometry()) else {
+            return;
+        };
+        let Some(saved) = self
+            .memory_key(window)
+            .and_then(|key| self.window_memory.get(&key))
+        else {
+            return;
+        };
+        let titlebar = self.system_decoration_height(window);
+        toplevel.with_pending_state(|state| {
+            // A client that asked to start maximized or fullscreen already
+            // has its size.
+            if state.states.contains(Xdg::Maximized) || state.states.contains(Xdg::Fullscreen) {
+                return;
+            }
+            if saved.maximized {
+                state.states.set(Xdg::Maximized);
+                state.size = Some(Size::from((area.size.w, (area.size.h - titlebar).max(1))));
+            } else {
+                state.size = Some(saved.fit(area, titlebar).size);
+            }
+        });
+    }
+
     /// Place a newly mapped window once its first buffer reveals its real
     /// size. This runs exactly once per window. A known application returns to
     /// its saved rectangle; anything else opens in the middle of the work area.

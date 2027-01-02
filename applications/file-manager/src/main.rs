@@ -273,6 +273,9 @@ impl State {
     }
 
     fn apply_configure(&mut self) {
+        // A size chosen by the compositor (such as the remembered one) must
+        // not be shrunk to our default on the first configure.
+        let compositor_sized = self.pending_size.is_some();
         match self.pending_size.take() {
             Some((width, height)) => {
                 self.width = width;
@@ -292,7 +295,7 @@ impl State {
                 let (width, height) = self.default_window_size();
                 self.width = width;
                 self.height = height;
-            } else {
+            } else if !compositor_sized {
                 let (width, height) = self.default_window_size();
                 if self.width > width {
                     self.width = width;

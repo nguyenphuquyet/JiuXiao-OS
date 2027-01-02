@@ -105,6 +105,9 @@ impl CompositorHandler for JiuXiaoState {
                     .map(ToplevelSurface::is_initial_configure_sent)
                     .unwrap_or(true)
                 {
+                    // The application ID is known by now, so the first
+                    // configure can already carry the remembered size.
+                    self.apply_saved_size(&window);
                     if let Some(toplevel) = window.toplevel() {
                         toplevel.send_configure();
                     }
