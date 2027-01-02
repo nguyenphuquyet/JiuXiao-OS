@@ -197,9 +197,8 @@ pub struct JiuXiaoState {
     /// window (for example the 1200 x 804 File Manager) is not left with its
     /// right edge outside the output.
     pending_center: Vec<Window>,
-    /// Windows whose app remembers its own position.
-    pub(crate) placements: Vec<crate::placement::Tracked>,
     pub(crate) next_cascade: i32,
+    pub(crate) window_memory: crate::window_state::WindowMemory,
 
     pub children: Vec<Child>,
     /// True between a pointer press on shell chrome and its release. Both
@@ -299,8 +298,6 @@ impl JiuXiaoState {
             |_| true,
         );
 
-        Self::init_placement(&dh);
-
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "jiuxiao-seat");
         seat.add_keyboard(Default::default(), 200, 25)
@@ -366,8 +363,8 @@ impl JiuXiaoState {
             desktop_hidden: Vec::new(),
             previous_geometry: Vec::new(),
             pending_center: Vec::new(),
-            placements: Vec::new(),
             next_cascade: 0,
+            window_memory: crate::window_state::WindowMemory::load(),
             children: Vec::new(),
             shell_pointer_capture: false,
             desktop: {
@@ -625,10 +622,9 @@ impl JiuXiaoState {
         fullscreen || maximized
     }
 
-    /// Re-center a newly mapped window once its first buffer reveals its real
-    /// size. This runs exactly once per window and clamps a window that is
-    /// taller than the usable area to the top edge instead of pushing it off
-    /// the bottom.
+    /// Place a newly mapped window once its first buffer reveals its real
+    /// size. This runs exactly once per window. A known application returns to
+    /// its saved rectangle; anything else opens in the middle of the work area.
     pub fn center_pending_window(&mut self, window: &Window) {
         let Some(index) = self.pending_center.iter().position(|entry| entry == window) else {
             return;
@@ -640,72 +636,72 @@ impl JiuXiaoState {
         if geometry.size.w <= 0 || geometry.size.h <= 0 {
             return;
         }
-        if self.place_stateful_window(window) {
-            self.pending_center.remove(index);
-            return;
-        }
-        // Just unmaximized, but this buffer still has the maximized size.
-        if window.toplevel().is_some_and(|t| is_stateful(&t.current_state())) {
-            return;
-        }
-        let titlebar = self.system_decoration_height(window);
-        let total_height = geometry.size.h + titlebar;
-        // A position the app remembered wins. Otherwise dialogs and the first
-        // window of a system app open in the middle; everything else cascades.
-        let dialog = window.toplevel().is_some_and(|t| t.parent().is_some());
-        let size = (geometry.size.w, total_height);
-        let step = self.ssd_titlebar_height().max(32);
-        let at = if let Some(saved) = self.restore_position(window) {
-            let mut at = crate::placement::keep_reachable(
-                area,
-                size.0,
-                Point::from((saved.x, saved.y - titlebar)),
-            );
-            // A second instance must not sit exactly on the first one.
-            let occupied = self.occupied_corners(window);
-            for _ in 0..occupied.len() {
-                if !occupied.contains(&at) {
-                    break;
-                }
-                at = crate::placement::keep_reachable(area, size.0, at + Point::from((step, step)));
-            }
-            at
-        } else if dialog || self.is_first_system_window(window) {
-            centered_position(area, size)
-        } else {
-            let occupied = self.occupied_corners(window);
-            cascade_position(area, size, step, &occupied)
-        };
-        self.space.map_element(
-            window.clone(),
-            (at.x, at.y + titlebar),
-            true,
-        );
         self.pending_center.remove(index);
-        self.forget_restore_position(window);
-    }
 
-    /// A JiuXiao app with no other window open or minimized. A second window
-    /// of the same app cascades, so it does not hide the first one.
-    fn is_first_system_window(&self, new: &Window) -> bool {
-        let Some(app_id) = window_app_id(new).filter(|id| id.starts_with("org.jiuxiao.")) else {
-            return false;
+        let titlebar = self.system_decoration_height(window);
+        let saved = self
+            .memory_key(window)
+            .and_then(|key| self.window_memory.get(&key));
+        let step = self.ssd_titlebar_height().max(32);
+        let occupied = self.occupied_corners(window);
+
+        // Where the window goes when it is neither maximized nor fullscreen.
+        // A second window of one application steps away from the first.
+        let normal = match saved {
+            Some(saved) => {
+                let rect = saved.fit(area, titlebar);
+                let outer = Point::from((rect.loc.x, rect.loc.y - titlebar));
+                let free = free_position(
+                    area,
+                    (rect.size.w, rect.size.h + titlebar),
+                    outer,
+                    step,
+                    &occupied,
+                );
+                Rectangle::new(Point::from((free.x, free.y + titlebar)), rect.size)
+            }
+            None => {
+                let total = (geometry.size.w, geometry.size.h + titlebar);
+                let middle = centered_position(area, total);
+                let free = free_position(area, total, middle, step, &occupied);
+                Rectangle::new(Point::from((free.x, free.y + titlebar)), geometry.size)
+            }
         };
-        !self
-            .space
-            .elements()
-            .chain(self.minimized.iter().map(|entry| &entry.window))
-            .any(|other| other != new && window_app_id(other).as_deref() == Some(app_id.as_str()))
-    }
 
-    /// The user is moving or resizing the window, so leave it where it is.
-    pub(crate) fn cancel_pending_center(&mut self, window: &Window) {
-        self.pending_center.retain(|entry| entry != window);
-        self.forget_restore_position(window);
-    }
+        // The client asked to start maximized or fullscreen: honour that, and
+        // give it a sensible rectangle to restore to.
+        if self.place_stateful_window(window) {
+            self.previous_geometry
+                .retain(|(candidate, _)| candidate != window);
+            self.previous_geometry.push((window.clone(), normal));
+            return;
+        }
 
-    pub(crate) fn is_awaiting_placement(&self, window: &Window) -> bool {
-        self.pending_center.contains(window)
+        // Dialogs stay centred over the work area.
+        if window.toplevel().is_some_and(|t| t.parent().is_some()) {
+            let middle = centered_position(
+                area,
+                (geometry.size.w, geometry.size.h + titlebar),
+            );
+            self.space
+                .map_element(window.clone(), (middle.x, middle.y + titlebar), true);
+            return;
+        }
+
+        self.space.map_element(window.clone(), normal.loc, true);
+        if saved.is_none() {
+            return;
+        }
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.with_pending_state(|state| state.size = Some(normal.size));
+            toplevel.send_pending_configure();
+        }
+        if saved.is_some_and(|saved| saved.maximized) {
+            self.previous_geometry
+                .retain(|(candidate, _)| candidate != window);
+            self.previous_geometry.push((window.clone(), normal));
+            self.maximize_window(window);
+        }
     }
 
     /// Outer top-left corners of the other windows already on the desktop,
@@ -833,8 +829,8 @@ impl JiuXiaoState {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.remember_window(window);
         self.space.unmap_elem(window);
-        self.cancel_pending_center(window);
         self.minimized.retain(|entry| &entry.window != window);
         self.previous_geometry
             .retain(|(candidate, _)| candidate != window);
@@ -875,6 +871,7 @@ impl JiuXiaoState {
         if self.minimized.iter().any(|entry| &entry.window == window) {
             return;
         }
+        self.remember_window(window);
         let previous_focus = self.focused.as_ref() == Some(window);
         self.space.unmap_elem(window);
         if self.fullscreen.as_ref() == Some(window) {
@@ -923,6 +920,7 @@ impl JiuXiaoState {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
+        self.remember_window(window);
     }
 
     pub fn unmaximize_window(&mut self, window: &Window) {
@@ -938,17 +936,7 @@ impl JiuXiaoState {
             );
             state.size = Some(old.size);
         });
-        let titlebar = self.system_decoration_height(window);
-        let location = match self.restore_position(window) {
-            Some(saved) if old.size.is_empty() => Point::from((saved.x, saved.y.max(titlebar))),
-            _ => old.loc,
-        };
-        self.space.map_element(window.clone(), location, true);
-        // A window that opened maximized has no earlier place to return to:
-        // position it once it shows the size it chose.
-        if old.size.is_empty() {
-            self.track_pending_center(window);
-        }
+        self.space.map_element(window.clone(), old.loc, true);
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
@@ -2179,13 +2167,8 @@ pub(crate) fn initial_window_frame(
     Rectangle::new(Point::from((x, y)), Size::from((width, height)))
 }
 
-fn is_stateful(state: &smithay::wayland::shell::xdg::ToplevelState) -> bool {
-    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
-    state.states.contains(State::Maximized) || state.states.contains(State::Fullscreen)
-}
-
-/// Top-left corner that puts an outer size in the middle of the work area. A
-/// window larger than the area starts at its top-left edge.
+/// Top-left corner that puts a window in the middle of the work area. One that
+/// is larger than the area starts at its top-left edge.
 fn centered_position(
     area: Rectangle<i32, Logical>,
     (width, height): (i32, i32),
@@ -2196,31 +2179,30 @@ fn centered_position(
     ))
 }
 
-/// First free slot on a diagonal running from the top-left of the work area.
-/// Each axis wraps on its own, so a window as tall as the screen still steps
-/// sideways. With every slot taken, the slots are reused in order.
-fn cascade_position(
+/// `preferred` if no window has its corner there, otherwise the next free step
+/// down and to the right, wrapping to the top-left when it leaves the area.
+fn free_position(
     area: Rectangle<i32, Logical>,
     (width, height): (i32, i32),
+    preferred: Point<i32, Logical>,
     step: i32,
     occupied: &[Point<i32, Logical>],
 ) -> Point<i32, Logical> {
-    let columns = (area.size.w - width).max(0) / step + 1;
-    let rows = (area.size.h - height).max(0) / step + 1;
-    let slot = |k: i32| {
-        Point::from((
-            area.loc.x + (k % columns) * step,
-            area.loc.y + (k % rows) * step,
-        ))
-    };
-    (0..64)
-        .map(slot)
-        .find(|point| !occupied.contains(point))
-        .unwrap_or_else(|| slot(occupied.len() as i32))
+    let max_x = area.loc.x + (area.size.w - width).max(0);
+    let max_y = area.loc.y + (area.size.h - height).max(0);
+    let mut at = preferred;
+    for _ in 0..32 {
+        if !occupied.contains(&at) {
+            return at;
+        }
+        at.x = if at.x + step > max_x { area.loc.x } else { at.x + step };
+        at.y = if at.y + step > max_y { area.loc.y } else { at.y + step };
+    }
+    preferred
 }
 
 #[cfg(test)]
-mod cascade_tests {
+mod placement_tests {
     use super::*;
 
     fn area() -> Rectangle<i32, Logical> {
@@ -2228,34 +2210,20 @@ mod cascade_tests {
     }
 
     #[test]
-    fn windows_step_down_and_right() {
-        let mut taken = Vec::new();
-        for k in 0..4 {
-            let at = cascade_position(area(), (960, 640), 40, &taken);
-            assert_eq!(at, Point::from((k * 40, k * 40)));
-            taken.push(at);
-        }
+    fn a_new_window_opens_in_the_middle() {
+        assert_eq!(centered_position(area(), (960, 640)), Point::from((480, 200)));
     }
 
     #[test]
-    fn centring_uses_the_work_area() {
-        let below_taskbar = Rectangle::new(Point::from((0, 64)), Size::from((1920, 1016)));
-        assert_eq!(centered_position(below_taskbar, (960, 616)), Point::from((480, 264)));
-        assert_eq!(centered_position(area(), (2000, 1200)), Point::from((0, 0)));
+    fn a_second_window_steps_down_and_right() {
+        let taken = [Point::from((480, 200))];
+        let at = free_position(area(), (960, 640), taken[0], 40, &taken);
+        assert_eq!(at, Point::from((520, 240)));
     }
 
     #[test]
-    fn a_closed_slot_is_used_again() {
-        let taken = [Point::from((0, 0)), Point::from((80, 80))];
-        let at = cascade_position(area(), (960, 640), 40, &taken);
-        assert_eq!(at, Point::from((40, 40)));
-    }
-
-    #[test]
-    fn a_full_height_window_still_steps_sideways() {
-        let taken = [Point::from((0, 0))];
-        let at = cascade_position(area(), (960, 1040), 40, &taken);
-        assert_eq!(at, Point::from((40, 0)));
+    fn an_oversized_window_starts_at_the_corner() {
+        assert_eq!(centered_position(area(), (2500, 1200)), Point::from((0, 0)));
     }
 }
 

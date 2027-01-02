@@ -16,13 +16,13 @@ mod ime;
 mod input;
 mod lock;
 mod network;
-mod placement;
 mod popup;
 mod control;
 mod shell;
 mod state;
 mod task_view;
 mod taskbar_drag;
+mod window_state;
 
 use std::error::Error;
 
@@ -141,6 +141,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     event_loop.run(None, &mut data, |_| {})?;
+    data.state.remember_all_windows();
 
     Ok(())
 }

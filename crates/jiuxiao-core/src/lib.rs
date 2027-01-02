@@ -13,7 +13,6 @@ pub mod material;
 pub mod motion;
 pub mod open_with;
 pub mod theme;
-pub mod window_state;
 
 use std::path::PathBuf;
 

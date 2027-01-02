@@ -126,8 +126,6 @@ impl JiuXiaoState {
         let current = toplevel.current_state();
         if current.states.contains(xdg_toplevel::State::Maximized) {
             self.unmaximize_window(&window);
-            // The user places it from here on.
-            self.cancel_pending_center(&window);
         } else if current.states.contains(xdg_toplevel::State::Fullscreen) {
             self.unfullscreen_window(&window);
         }

@@ -1,9 +1,4 @@
 use std::{ffi::CString, io::{Read, Write}, os::fd::{FromRawFd, OwnedFd}, sync::mpsc, os::fd::{AsFd, AsRawFd}, time::{Duration, Instant}};
-use jiuxiao_protocols::placement_client::{
-    jiuxiao_placement_manager_v1::JiuxiaoPlacementManagerV1 as PlacementManager,
-    jiuxiao_placement_v1::{self, JiuxiaoPlacementV1 as Placement},
-};
-use jiuxiao_core::window_state::{fit, has_state, WindowMemory};
 use jiuxiao_gfx::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 use jiuxiao_gpu::WaylandGpu;
 use wayland_client::{delegate_noop, protocol::*, Connection, Dispatch, Proxy, QueueHandle, WEnum};
@@ -22,10 +17,6 @@ struct Tab { pty: i32, term: vt100::Parser }
 const PAD: i32 = 14;
 const CW: i32 = 9;
 const CH: i32 = 20;
-
-const APP_ID: &str = "org.jiuxiao.terminal";
-const DEFAULT_SIZE: (i32, i32) = (820, 520);
-const MIN_SIZE: (i32, i32) = (400, 260);
 
 struct App {
     tabs: Vec<Tab>,
@@ -63,10 +54,6 @@ struct App {
     xkb: Option<xkb::State>,
     repeat: Option<(u32, Instant, Vec<u8>)>,
     maximized: bool,
-    floating: (i32, i32),
-    bounds: Option<(i32, i32)>,
-    memory: WindowMemory,
-    placement_manager: Option<PlacementManager>,
     ready: bool,
     dirty: bool,
     running: bool,
@@ -329,24 +316,16 @@ impl App {
 
 impl Dispatch<wl_registry::WlRegistry, ()> for App {
     fn event(a: &mut Self, r: &wl_registry::WlRegistry, e: wl_registry::Event, _: &(), _: &Connection, q: &QueueHandle<Self>) {
-        if let wl_registry::Event::Global { name, interface, version } = e {
+        if let wl_registry::Event::Global { name, interface, .. } = e {
             match interface.as_str() {
                 "wl_compositor" => a.comp = Some(r.bind(name, 4, q, ())),
                 "wl_shm" => a.shm = Some(r.bind(name, 1, q, ())),
                 "wl_seat" => a.seat = Some(r.bind(name, 5, q, ())),
                 "wl_data_device_manager" => a.ddm = Some(r.bind(name, 3, q, ())),
                 "zwp_text_input_manager_v3" => a.ime_mgr = Some(r.bind(name, 1, q, ())),
-                "jiuxiao_placement_manager_v1" => a.placement_manager = Some(r.bind(name, 1, q, ())),
-                "xdg_wm_base" => a.shell = Some(r.bind(name, version.min(4), q, ())),
+                "xdg_wm_base" => a.shell = Some(r.bind(name, 1, q, ())),
                 _ => {}
             }
-        }
-    }
-}
-impl Dispatch<Placement, ()> for App {
-    fn event(a: &mut Self, _: &Placement, event: jiuxiao_placement_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let jiuxiao_placement_v1::Event::Position { x, y } = event {
-            a.memory.record_position(x, y);
         }
     }
 }
@@ -363,14 +342,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for App {
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for App {
     fn event(a: &mut Self, _: &xdg_toplevel::XdgToplevel, e: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match e {
-            xdg_toplevel::Event::Configure { width, height, states } => {
-                a.maximized = has_state(&states, xdg_toplevel::State::Maximized as u32);
-                a.size = if width > 0 && height > 0 { (width, height) } else { fit(a.floating, MIN_SIZE, a.bounds) };
-                if !a.maximized { a.floating = a.size; }
-                a.memory.record(a.size, a.maximized, has_state(&states, xdg_toplevel::State::Resizing as u32));
-                a.resize();
-            }
-            xdg_toplevel::Event::ConfigureBounds { width, height } => a.bounds = Some((width, height)),
+            xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => { a.size = (width, height); a.resize(); }
             xdg_toplevel::Event::Close => a.running = false,
             _ => {}
         }
@@ -439,8 +411,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                     Some(ChromeAction::MinimizeWindow) => { if let Some(t) = &a.top { t.set_minimized(); } }
                     Some(ChromeAction::CloseWindow) => a.running = false,
                     Some(ChromeAction::ToggleMaximizeWindow) => {
-                        // `maximized` follows the compositor's configure.
-                        if let Some(t) = &a.top { if a.maximized { t.unset_maximized() } else { t.set_maximized() } }
+                        a.maximized = !a.maximized;
+                        if let Some(t) = &a.top { if a.maximized { t.set_maximized() } else { t.unset_maximized() } }
                     }
                     _ => { if let (Some(t), Some(seat)) = (&a.top, &a.seat) { t._move(seat, serial); } }
                 }
@@ -582,27 +554,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let qh = queue.handle();
     conn.display().get_registry(&qh, ());
     let head = ChromeLayout::new(&WindowChromeState { show_toolbar: false, ..Default::default() }, 820.0, 520.0).header.y as i32 + 10;
-    let memory = WindowMemory::load(APP_ID);
-    let size = memory.size().unwrap_or(DEFAULT_SIZE);
-    let mut app = App { floating: size, bounds: None, memory, placement_manager: None, tabs: Vec::new(), cur: 0, chrome: WindowChrome::new(Vec::new()), hits: Vec::new(), hover: None, dark: dark_setting(), head, fonts, ui: Fonts::new(), menu: ContextMenu::default(), sel: None, drag: None, serial: 0,
+    let mut app = App { tabs: Vec::new(), cur: 0, chrome: WindowChrome::new(Vec::new()), hits: Vec::new(), hover: None, dark: dark_setting(), head, fonts, ui: Fonts::new(), menu: ContextMenu::default(), sel: None, drag: None, serial: 0,
         ddm: None, device: None, offer: None, clip: String::new(), paste_tx, ime_mgr: None, ime: None, preedit: String::new(), next_preedit: String::new(), commit: String::new(),
-            size, pointer: (0.0, 0.0), shm: None, gpu: None, comp: None, seat: None,
+            size: (820, 520), pointer: (0.0, 0.0), shm: None, gpu: None, comp: None, seat: None,
         surface: None, shell: None, top: None, xkb: None, repeat: None, maximized: false, ready: false, dirty: false, running: true };
     queue.roundtrip(&mut app)?;
     let (Some(comp), Some(shell)) = (&app.comp, &app.shell) else { return Err("compositor thiếu xdg_wm_base".into()) };
     let surface = comp.create_surface(&qh, ());
     let top = shell.get_xdg_surface(&surface, &qh, ()).get_toplevel(&qh, ());
     top.set_title("Terminal".into());
-    top.set_app_id(APP_ID.into());
-    if let Some(manager) = &app.placement_manager {
-        let placement = manager.get_placement(&top, &qh, ());
-        if let Some((x, y)) = app.memory.position() {
-            placement.restore(x, y);
-        }
-    }
-    if app.memory.maximized() {
-        top.set_maximized();
-    }
+    top.set_app_id("org.jiuxiao.terminal".into());
     surface.commit();
     app.surface = Some(surface);
     app.top = Some(top);
@@ -663,4 +624,3 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
-delegate_noop!(App: ignore PlacementManager);

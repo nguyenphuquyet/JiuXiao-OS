@@ -315,7 +315,6 @@ pub fn finish_frame(
 
     state.space.refresh();
     state.popups.cleanup();
-    state.publish_placements();
     state.reap_children();
     let _ = display_handle.flush_clients();
 }

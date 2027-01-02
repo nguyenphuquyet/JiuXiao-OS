@@ -71,6 +71,7 @@ impl PointerGrab<JiuXiaoState> for MoveSurfaceGrab {
         const BTN_LEFT: u32 = 0x110;
         if !handle.current_pressed().contains(&BTN_LEFT) {
             handle.unset_grab(self, data, event.serial, event.time, true);
+            data.remember_window(&self.window);
         }
     }
 
@@ -307,6 +308,7 @@ impl PointerGrab<JiuXiaoState> for ResizeSurfaceGrab {
                     initial_rect: self.initial_rect,
                 };
             });
+            data.remember_window(&self.window);
         }
     }
 

@@ -12,11 +12,6 @@ mod picker;
 mod providers;
 mod view;
 
-use jiuxiao_protocols::placement_client::{
-    jiuxiao_placement_manager_v1::JiuxiaoPlacementManagerV1 as PlacementManager,
-    jiuxiao_placement_v1::{self, JiuxiaoPlacementV1 as Placement},
-};
-use jiuxiao_core::window_state::{has_state, WindowMemory};
 use jiuxiao_core::i18n::{set_language, tr};
 use std::{
     error::Error,
@@ -90,10 +85,6 @@ struct State {
     pending_size: Option<(i32, i32)>,
     bounds: Option<(i32, i32)>,
     maximized: bool,
-    resizing: bool,
-    /// Left empty for the file chooser, which is a dialog.
-    memory: WindowMemory,
-    placement_manager: Option<PlacementManager>,
     running: bool,
     needs_redraw: bool,
     remote_menu: Option<std::os::unix::net::UnixStream>,
@@ -153,9 +144,6 @@ impl State {
             pending_size: None,
             bounds: None,
             maximized: false,
-            resizing: false,
-            memory: WindowMemory::default(),
-            placement_manager: None,
             running: false,
             needs_redraw: false,
             remote_menu: None,
@@ -256,15 +244,6 @@ impl State {
         toplevel.set_app_id(APP_ID.into());
         toplevel.set_title(self.title.clone());
         toplevel.set_min_size(MIN_WIDTH, MIN_HEIGHT);
-        if let (None, Some(manager)) = (&self.app.picker, &self.placement_manager) {
-            let placement = manager.get_placement(&toplevel, qh, ());
-            if let Some((x, y)) = self.memory.position() {
-                placement.restore(x, y);
-            }
-        }
-        if self.memory.maximized() {
-            toplevel.set_maximized();
-        }
         surface.commit();
         self.surface = Some(surface);
         self.xdg_surface = Some(xdg_surface);
@@ -291,13 +270,7 @@ impl State {
     }
 
     fn apply_configure(&mut self) {
-        let pending = self.pending_size.take();
-        // The first size is the app's own unless the compositor names one.
-        if !self.initialized_size && pending.is_none() {
-            (self.width, self.height) = self.floating_size.unwrap_or_else(|| self.default_window_size());
-        }
-        self.initialized_size = true;
-        match pending {
+        match self.pending_size.take() {
             Some((width, height)) => {
                 self.width = width;
                 self.height = height;
@@ -310,6 +283,22 @@ impl State {
                 }
             }
             None => {}
+        }
+        if !self.initialized_size {
+            if self.width <= 0 || self.height <= 0 {
+                let (width, height) = self.default_window_size();
+                self.width = width;
+                self.height = height;
+            } else {
+                let (width, height) = self.default_window_size();
+                if self.width > width {
+                    self.width = width;
+                }
+                if self.height > height {
+                    self.height = height;
+                }
+            }
+            self.initialized_size = true;
         }
         if !self.maximized {
             self.width = self.width.max(MIN_WIDTH);
@@ -326,7 +315,6 @@ impl State {
         if !self.maximized {
             self.floating_size = Some((self.width, self.height));
         }
-        self.memory.record((self.width, self.height), self.maximized, self.resizing);
         self.configured = true;
         self.needs_redraw = true;
     }
@@ -727,9 +715,6 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "wl_shm" => {
                     state.shm = Some(registry.bind(name, 1, qh, ()));
                 }
-                "jiuxiao_placement_manager_v1" => {
-                    state.placement_manager = Some(registry.bind(name, 1, qh, ()));
-                }
                 "xdg_wm_base" => {
                     state.wm_base = Some(registry.bind(name, version.min(2), qh, ()));
                 }
@@ -1048,13 +1033,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     }
 }
 
-impl Dispatch<Placement, ()> for State {
-    fn event(state: &mut Self, _: &Placement, event: jiuxiao_placement_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let jiuxiao_placement_v1::Event::Position { x, y } = event {
-            state.memory.record_position(x, y);
-        }
-    }
-}
 impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
     fn event(
         _: &mut Self,
@@ -1102,8 +1080,9 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
                 states,
             } => {
                 state.pending_size = (width > 0 && height > 0).then_some((width, height));
-                state.maximized = has_state(&states, xdg_toplevel::State::Maximized as u32);
-                state.resizing = has_state(&states, xdg_toplevel::State::Resizing as u32);
+                state.maximized = states
+                    .iter()
+                    .any(|state| *state == xdg_toplevel::State::Maximized as u8);
             }
             xdg_toplevel::Event::ConfigureBounds { width, height } => {
                 if width > 0 && height > 0 {
@@ -1156,10 +1135,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         state.app.show_items(&args[1..]);
     } else if let Some(argument) = args.first() {
         state.app.open_argument(argument);
-    }
-    if state.app.picker.is_none() {
-        state.memory = WindowMemory::load(APP_ID);
-        state.floating_size = state.memory.size();
     }
     event_queue.roundtrip(&mut state)?;
     state.create_window(&qh).map_err(|error| {
@@ -1277,4 +1252,3 @@ delegate_noop!(State: ignore wl_compositor::WlCompositor);
 delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
-delegate_noop!(State: ignore PlacementManager);

@@ -2,11 +2,6 @@
 mod live;
 mod system;
 
-use jiuxiao_protocols::placement_client::{
-    jiuxiao_placement_manager_v1::JiuxiaoPlacementManagerV1 as PlacementManager,
-    jiuxiao_placement_v1::{self, JiuxiaoPlacementV1 as Placement},
-};
-use jiuxiao_core::window_state::{fit, has_state, WindowMemory};
 use jiuxiao_core::i18n::{set_language, tr, trf};
 use jiuxiao_core::ime::{self, ImeConfig, ImeMacro};
 use jiuxiao_gpu::WaylandGpu;
@@ -40,7 +35,6 @@ use wayland_protocols::{
 };
 use xkbcommon::xkb;
 
-const APP_ID: &str = "org.jiuxiao.settings";
 const DEFAULT_SIZE: (i32, i32) = (980, 680);
 const MIN_SIZE: (i32, i32) = (720, 520);
 const EDGE: f64 = 6.0;
@@ -142,11 +136,6 @@ struct State {
     frame: Option<SettingsFrame>,
     gpu: Option<WaylandGpu>,
     size: (i32, i32),
-    /// Size to return to when a configure leaves the choice to the app.
-    floating: (i32, i32),
-    bounds: Option<(i32, i32)>,
-    memory: WindowMemory,
-    placement_manager: Option<PlacementManager>,
     pointer: (f64, f64),
     keyboard: Option<wl_keyboard::WlKeyboard>,
     text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
@@ -1053,8 +1042,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             match interface.as_str() {
                 "wl_compositor" => s.compositor = Some(r.bind(name, version.min(4), qh, ())),
                 "wl_shm" => s.shm = Some(r.bind(name, 1, qh, ())),
-                "jiuxiao_placement_manager_v1" => s.placement_manager = Some(r.bind(name, 1, qh, ())),
-                "xdg_wm_base" => s.wm_base = Some(r.bind(name, version.min(4), qh, ())),
+                "xdg_wm_base" => s.wm_base = Some(r.bind(name, 1, qh, ())),
                 "wl_seat" => s.seat = Some(r.bind(name, version.min(5), qh, ())),
                 "zwp_text_input_manager_v3" => {
                     s.text_input_manager = Some(r.bind(name, version.min(1), qh, ()));
@@ -1229,13 +1217,6 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for State {
     }
 }
 
-impl Dispatch<Placement, ()> for State {
-    fn event(s: &mut Self, _: &Placement, event: jiuxiao_placement_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let jiuxiao_placement_v1::Event::Position { x, y } = event {
-            s.memory.record_position(x, y);
-        }
-    }
-}
 impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
     fn event(_: &mut Self, base: &xdg_wm_base::XdgWmBase, e: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let xdg_wm_base::Event::Ping { serial } = e {
@@ -1259,15 +1240,9 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
         match e {
             xdg_toplevel::Event::Configure { width, height, states } => {
                 let maximized = xdg_toplevel::State::Maximized as u32;
-                s.model.maximized = has_state(&states, maximized);
-                s.size = if width > 0 && height > 0 { (width, height) } else { fit(s.floating, MIN_SIZE, s.bounds) };
-                if !s.model.maximized {
-                    s.floating = s.size;
-                }
-                let resizing = has_state(&states, xdg_toplevel::State::Resizing as u32);
-                s.memory.record(s.size, s.model.maximized, resizing);
+                s.model.maximized = states.chunks_exact(4).any(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) == maximized);
+                s.size = if width > 0 && height > 0 { (width, height) } else { DEFAULT_SIZE };
             }
-            xdg_toplevel::Event::ConfigureBounds { width, height } => s.bounds = Some((width, height)),
             xdg_toplevel::Event::Close => s.running = false,
             _ => {}
         }
@@ -1294,9 +1269,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut queue = connection.new_event_queue();
     let qh = queue.handle();
     connection.display().get_registry(&qh, ());
-    let memory = WindowMemory::load(APP_ID);
-    let size = memory.size().unwrap_or(DEFAULT_SIZE);
-    let mut state = State { size, floating: size, memory, running: true, ..State::default() };
+    let mut state = State { size: DEFAULT_SIZE, running: true, ..State::default() };
     state.xkb_context = Some(xkb::Context::new(xkb::CONTEXT_NO_FLAGS));
     state.model.system = system::gather(None);
     state.reload();
@@ -1329,18 +1302,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let xdg = state.wm_base.as_ref().ok_or("no xdg_wm_base")?.get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg.get_toplevel(&qh, ());
     toplevel.set_title(tr("设置").into());
-    toplevel.set_app_id(APP_ID.into());
+    toplevel.set_app_id("org.jiuxiao.settings".into());
     toplevel.set_min_size(MIN_SIZE.0, MIN_SIZE.1);
-    // Without the protocol (another compositor) only size and state return.
-    if let Some(manager) = &state.placement_manager {
-        let placement = manager.get_placement(&toplevel, &qh, ());
-        if let Some((x, y)) = state.memory.position() {
-            placement.restore(x, y);
-        }
-    }
-    if state.memory.maximized() {
-        toplevel.set_maximized();
-    }
     surface.commit();
     state.surface = Some(surface);
     state.toplevel = Some(toplevel);
@@ -1384,4 +1347,3 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
-delegate_noop!(State: ignore PlacementManager);

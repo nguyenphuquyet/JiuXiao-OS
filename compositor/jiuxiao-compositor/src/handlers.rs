@@ -407,8 +407,6 @@ impl XdgShellHandler for JiuXiaoState {
             .contains(xdg_toplevel::State::Maximized)
         {
             self.unmaximize_window(&window);
-            // The user places it from here on.
-            self.cancel_pending_center(&window);
         } else if current
             .states
             .contains(xdg_toplevel::State::Fullscreen)
@@ -454,8 +452,6 @@ impl XdgShellHandler for JiuXiaoState {
             .contains(xdg_toplevel::State::Maximized)
         {
             self.unmaximize_window(&window);
-            // The user places it from here on.
-            self.cancel_pending_center(&window);
         } else if current
             .states
             .contains(xdg_toplevel::State::Fullscreen)

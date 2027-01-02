@@ -4,7 +4,6 @@ members = [
     "crates/jiuxiao-core",
     "framework/jiuxiao-gfx",
     "framework/jiuxiao-gpu",
-    "framework/jiuxiao-protocols",
     "framework/jiuxiao-ui",
     "framework/jiuxiao-system",
     "framework/jiuxiao-a11y",

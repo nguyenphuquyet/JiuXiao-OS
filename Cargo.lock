@@ -1259,7 +1259,6 @@ dependencies = [
  "jiuxiao-core",
  "jiuxiao-gfx",
  "jiuxiao-gpu",
- "jiuxiao-protocols",
  "jiuxiao-runtime",
  "jiuxiao-system",
  "jiuxiao-ui",
@@ -1292,7 +1291,6 @@ dependencies = [
  "jiuxiao-core",
  "jiuxiao-gfx",
  "jiuxiao-gpu",
- "jiuxiao-protocols",
  "jiuxiao-ui",
  "libc",
  "tempfile",
@@ -1330,17 +1328,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jiuxiao-protocols"
-version = "0.1.0"
-dependencies = [
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wayland-scanner",
- "wayland-server",
-]
-
-[[package]]
 name = "jiuxiao-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1364,7 +1351,6 @@ version = "0.1.0"
 dependencies = [
  "jiuxiao-core",
  "jiuxiao-gpu",
- "jiuxiao-protocols",
  "jiuxiao-ui",
  "libc",
  "tempfile",
@@ -1390,7 +1376,6 @@ dependencies = [
  "jiuxiao-core",
  "jiuxiao-gfx",
  "jiuxiao-gpu",
- "jiuxiao-protocols",
  "jiuxiao-ui",
  "libc",
  "tempfile",
@@ -1421,7 +1406,6 @@ dependencies = [
  "jiuxiao-core",
  "jiuxiao-gfx",
  "jiuxiao-gpu",
- "jiuxiao-protocols",
  "jiuxiao-ui",
  "libc",
  "tempfile",
