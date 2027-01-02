@@ -127,11 +127,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     let own_session = std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none();
     backend::init(&mut event_loop, &mut data, choice)?;
     // D-Bus activated services, such as the file chooser portal, need to know
-    // which display to open their windows on.
+    // which display to open their windows on. The apps they start also need the
+    // session's render policy, or they reject llvmpipe in a software session.
+    // `gpu` is exported too, to replace a `software` left by an earlier session.
     if own_session {
         let status = std::process::Command::new("dbus-update-activation-environment")
             .args(["--systemd", "XDG_CURRENT_DESKTOP=JiuXiao"])
             .arg(format!("WAYLAND_DISPLAY={}", data.state.socket_name.to_string_lossy()))
+            .arg(format!(
+                "{}={}",
+                jiuxiao_gpu::RENDERER_ENV,
+                jiuxiao_gpu::RenderPolicy::current().name()
+            ))
             .status();
         if !status.is_ok_and(|status| status.success()) {
             warn!("could not share the display with D-Bus services");

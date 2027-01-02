@@ -20,6 +20,8 @@ rejected (others are tried) or the application exits with status 70.
 `JIUXIAO_RENDERER=software` is the explicit opt-in for machines without 3D
 support (llvmpipe, CPU upload, `wl_shm`). For the systemd service set it with
 `Environment=JIUXIAO_RENDERER=software`.
+In its own session the compositor shares the policy with D-Bus and systemd
+user activation, so activated services and the apps they start use it too.
 
 - Lost or failing context: after three failed frames the DRM backend rebuilds
   the renderer, shaders, Skia context and shell surfaces (at most twice without
