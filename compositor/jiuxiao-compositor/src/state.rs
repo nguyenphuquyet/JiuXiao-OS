@@ -869,8 +869,13 @@ impl JiuXiaoState {
         for candidate in windows {
             let active = window.as_ref() == Some(&candidate);
             candidate.set_activated(active);
+            // Before the initial configure, `send_pending_configure` always
+            // sends, which would be too early for the remembered size. The
+            // activated state goes out with that first configure instead.
             if let Some(toplevel) = candidate.toplevel() {
-                toplevel.send_pending_configure();
+                if toplevel.is_initial_configure_sent() {
+                    toplevel.send_pending_configure();
+                }
             }
         }
 
