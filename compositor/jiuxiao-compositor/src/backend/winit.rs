@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use smithay::{
     backend::{
-    renderer::{damage::OutputDamageTracker, gles::GlesRenderer, ImportDma},
+    renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent},
     },
     desktop::layer_map_for_output,

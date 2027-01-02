@@ -12,7 +12,7 @@ use jiuxiao_core::ime::{self, ImeConfig, ImeInputMethod};
 use smithay::{
     backend::{
         egl::EGLDevice,
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer, ImportDma},
     },
     desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},

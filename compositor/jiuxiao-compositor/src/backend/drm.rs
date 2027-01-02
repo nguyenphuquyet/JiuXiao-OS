@@ -38,7 +38,7 @@ use smithay::{
             DrmDevice, DrmDeviceFd, DrmEvent, DrmNode,
         },
         egl::{EGLContext, EGLDisplay},
-        renderer::{ImportDma, gles::GlesRenderer},
+        renderer::gles::GlesRenderer,
         session::{libseat::LibSeatSession, Session},
     },
     output::{Mode as WlMode, Output, PhysicalProperties},
