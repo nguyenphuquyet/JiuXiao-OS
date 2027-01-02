@@ -9,9 +9,18 @@
   that do not bind the protocol keep their client-drawn chrome unless they
   request `ServerSide` (Gallery/Music media windows do); external clients get
   SSD unless they ask for CSD. No toolkit is forced to restyle its content.
-- **Placement:** new toplevels are mapped in a cascade inside the usable area
-  (output minus taskbar height). Usable area respects a taskbar at the top or
-  bottom.
+- **Placement:** a position the app asks to restore wins (see below).
+  Otherwise dialogs and the first window of a system app (`org.jiuxiao.*`) are
+  centred in the usable area (output minus taskbar height), and everything else
+  cascades. Usable area respects a taskbar at the top or bottom.
+- **Remembered windows:** like Windows, each app decides. System apps store
+  position, unmaximized size and maximized state in
+  `$XDG_STATE_HOME/jiuxiao-os/windows/<app-id>.toml`
+  (`jiuxiao_core::window_state`). Positions travel over the private
+  `jiuxiao_placement_v1` protocol (`framework/jiuxiao-protocols`). The
+  compositor stores nothing, and only keeps a restored titlebar reachable.
+  Dialogs (file chooser, "Open with") and minimized state are not remembered.
+  Third-party apps are unaffected unless they use the protocol.
 - **Focus:** clicking a window focuses and raises it; closing/deactivating a
   window restores focus to another mapped window. Activation is sent through
   Smithay's xdg toplevel activation data; this compositor does not implement

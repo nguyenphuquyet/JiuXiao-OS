@@ -3,6 +3,11 @@
 mod content;
 mod media;
 
+use jiuxiao_protocols::placement_client::{
+    jiuxiao_placement_manager_v1::JiuxiaoPlacementManagerV1 as PlacementManager,
+    jiuxiao_placement_v1::{self, JiuxiaoPlacementV1 as Placement},
+};
+use jiuxiao_core::window_state::{fit, has_state, WindowMemory};
 use std::{io::Write, os::fd::AsFd};
 use jiuxiao_gpu::WaylandGpu;
 use wayland_client::{delegate_noop, protocol::*, Connection, Dispatch, Proxy, QueueHandle, WEnum};
@@ -10,10 +15,20 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 
 use wayland_protocols::xdg::decoration::zv1::client::{zxdg_decoration_manager_v1::ZxdgDecorationManagerV1 as Decorations, zxdg_toplevel_decoration_v1 as decoration};
 
+/// Smallest Gallery or Music window.
+const MIN_SIZE: (i32, i32) = (560, 420);
+/// Room left for the compositor titlebar when restoring a large window.
+const TITLEBAR_ALLOWANCE: i32 = 48;
+
 struct App {
     content: Option<content::Content>,
     media: Option<media::Media>,
     size: (i32, i32),
+    floating: (i32, i32),
+    bounds: Option<(i32, i32)>,
+    maximized: bool,
+    memory: WindowMemory,
+    placement_manager: Option<PlacementManager>,
     pointer: (f32, f32),
     shm: Option<wl_shm::WlShm>,
     gpu: Option<WaylandGpu>,
@@ -70,7 +85,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for App {
         match interface.as_str() {
             "wl_compositor" => app.surface = Some(registry.bind::<wl_compositor::WlCompositor, _, _>(name, version.min(4), qh, ()).create_surface(qh, ())),
             "wl_shm" => app.shm = Some(registry.bind(name, 1, qh, ())),
-            "xdg_wm_base" => app.shell = Some(registry.bind(name, 1, qh, ())),
+            "jiuxiao_placement_manager_v1" => app.placement_manager = Some(registry.bind(name, 1, qh, ())),
+            "xdg_wm_base" => app.shell = Some(registry.bind(name, version.min(4), qh, ())),
             "wl_seat" => drop(registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(5), qh, ())),
             "zxdg_decoration_manager_v1" => app.decorations = Some(registry.bind(name, 1, qh, ())),
             _ => {}
@@ -78,6 +94,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for App {
     }
 }
 
+impl Dispatch<Placement, ()> for App {
+    fn event(app: &mut Self, _: &Placement, event: jiuxiao_placement_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let jiuxiao_placement_v1::Event::Position { x, y } = event {
+            app.memory.record_position(x, y);
+        }
+    }
+}
 impl Dispatch<xdg_wm_base::XdgWmBase, ()> for App {
     fn event(_: &mut Self, base: &xdg_wm_base::XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let xdg_wm_base::Event::Ping { serial } = event {
@@ -96,7 +119,24 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for App {
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for App {
     fn event(app: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => app.size = (width, height),
+            xdg_toplevel::Event::Configure { width, height, states } => {
+                app.maximized = has_state(&states, xdg_toplevel::State::Maximized as u32);
+                if width > 0 && height > 0 {
+                    app.size = (width, height);
+                } else if app.media.is_some() {
+                    // The dialog keeps its fixed size; Gallery and Music go back.
+                    app.size = fit(app.floating, MIN_SIZE, app.bounds);
+                }
+                if !app.maximized {
+                    app.floating = app.size;
+                }
+                let resizing = has_state(&states, xdg_toplevel::State::Resizing as u32);
+                app.memory.record(app.size, app.maximized, resizing);
+            }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                // The server titlebar takes part of the usable height.
+                app.bounds = Some((width, height - TITLEBAR_ALLOWANCE));
+            }
             xdg_toplevel::Event::Close => app.running = false,
             _ => {}
         }
@@ -197,7 +237,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let qh = queue.handle();
     connection.display().get_registry(&qh, ());
     let size = if content.as_ref().is_some_and(|c| c.unsupported()) { (440, 200) } else if let Some(c) = &content { (460, c.dialog_height()) } else { (900, 620) };
-    let mut app = App { content, media, size, pointer: (0.0, 0.0), shm: None, gpu: None, surface: None, shell: None, dirty: false, running: true, decorations: None };
+    // Only Gallery and Music remember their window; a dialog never does.
+    let memory = if content.is_none() { WindowMemory::load(id) } else { WindowMemory::default() };
+    let size = memory.size().unwrap_or(size);
+    let mut app = App { content, media, size, floating: size, bounds: None, maximized: false, memory, placement_manager: None, pointer: (0.0, 0.0), shm: None, gpu: None, surface: None, shell: None, dirty: false, running: true, decorations: None };
     // Create the window once every global is known.
     queue.roundtrip(&mut app)?;
     let (Some(shell), Some(surface)) = (&app.shell, &app.surface) else {
@@ -210,7 +253,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let (true, Some(manager)) = (app.media.is_some(), &app.decorations) {
         manager.get_toplevel_decoration(&top, &qh, ()).set_mode(decoration::Mode::ServerSide);
     }
-    if app.media.is_some() { top.set_min_size(560, 420); }
+    if app.media.is_some() { top.set_min_size(MIN_SIZE.0, MIN_SIZE.1); }
+    // The chooser dialog remembers nothing.
+    if let (true, Some(manager)) = (app.media.is_some(), &app.placement_manager) {
+        let placement = manager.get_placement(&top, &qh, ());
+        if let Some((x, y)) = app.memory.position() {
+            placement.restore(x, y);
+        }
+    }
+    if app.memory.maximized() {
+        top.set_maximized();
+    }
     // The chooser is a dialog: its size follows its list and is not resizable.
     if app.content.is_some() {
         top.set_min_size(app.size.0, app.size.1);
@@ -232,3 +285,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+delegate_noop!(App: ignore PlacementManager);

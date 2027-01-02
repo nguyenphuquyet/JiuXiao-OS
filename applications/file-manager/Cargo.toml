@@ -18,6 +18,7 @@ jiuxiao-ui = { path = "../../framework/jiuxiao-ui" }
 image.workspace = true
 tempfile.workspace = true
 jiuxiao-gfx = { path = "../../framework/jiuxiao-gfx" }
+jiuxiao-protocols = { path = "../../framework/jiuxiao-protocols", features = ["client"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 xkbcommon = "0.8"

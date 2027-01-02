@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="jiuxiao_placement_v1">
+  <description summary="let an app remember where its window was">
+    Plain Wayland hides window positions. This lets an app read the position of
+    its own toplevel, store it, and ask for it again at the next launch. The
+    app decides whether to do so; the compositor keeps nothing on disk.
+    Coordinates are the client surface's top-left corner in compositor space.
+  </description>
+
+  <interface name="jiuxiao_placement_manager_v1" version="1">
+    <request name="get_placement">
+      <arg name="id" type="new_id" interface="jiuxiao_placement_v1"/>
+      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
+    </request>
+  </interface>
+
+  <interface name="jiuxiao_placement_v1" version="1">
+    <request name="restore">
+      <description summary="where the window was last time">
+        Send before the first buffer is committed. The compositor keeps the
+        window reachable on the current screen.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+    <event name="position">
+      <description summary="the unmaximized position changed">
+        Not sent while the window is maximized, fullscreen or being dragged.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </event>
+  </interface>
+</protocol>
