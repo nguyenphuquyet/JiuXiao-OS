@@ -16,9 +16,8 @@ fn centred(screen: RectF, w: f32, h: f32) -> RectF {
     RectF::new(screen.x + (screen.width - w) * 0.5, screen.y + (screen.height - h) * 0.5, w, h)
 }
 
-pub fn scrim(pm: &mut Pixmap, p: &Palette, screen: RectF) {
-    fill(pm, screen, 0.0, p.shadow);
-}
+/// Popups never dim the screen, so this draws nothing.
+pub fn scrim(_pm: &mut Pixmap, _p: &Palette, _screen: RectF) {}
 
 /// Scrim plus a centred panel; returns the panel.
 pub fn modal(pm: &mut Pixmap, p: &Palette, screen: RectF, w: f32, h: f32) -> RectF {

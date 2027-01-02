@@ -27,39 +27,45 @@ use crate::{
 };
 use winit::window::CursorIcon;
 
-/// How far inside a window edge the resize hit zone reaches, in logical px.
-const RESIZE_BAND: f64 = 7.0;
+/// Resize zone, in logical px. As on Windows it lies mostly outside the window.
+const RESIZE_OUTER: f64 = 8.0;
+const RESIZE_INNER: f64 = 2.0;
+/// How far from a corner an edge still resizes diagonally.
+const RESIZE_CORNER: f64 = 16.0;
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
 /// XKB key codes are evdev codes shifted by 8.
 const XKB_OFFSET: u32 = 8;
 
-/// Hit-test a window rectangle against its edges and corners. The position
-/// must be inside the window; the returned edge is non-empty for points in
-/// the outer band. Corners take precedence because both flags are set.
-fn hit_resize_edges(
-    rect: Rectangle<i32, Logical>,
-    pos: Point<f64, Logical>,
-    band: f64,
-) -> Option<ResizeEdge> {
+/// Hit-test the resize frame around a window rectangle.
+fn hit_resize_edges(rect: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> Option<ResizeEdge> {
     let left = rect.loc.x as f64;
     let top = rect.loc.y as f64;
     let right = left + rect.size.w as f64;
     let bottom = top + rect.size.h as f64;
-    if pos.x < left || pos.x >= right || pos.y < top || pos.y >= bottom {
+    if pos.x < left - RESIZE_OUTER || pos.x >= right + RESIZE_OUTER
+        || pos.y < top - RESIZE_OUTER || pos.y >= bottom + RESIZE_OUTER
+    {
         return None;
     }
 
+    let on_x = pos.x < left + RESIZE_INNER || pos.x >= right - RESIZE_INNER;
+    let on_y = pos.y < top + RESIZE_INNER || pos.y >= bottom - RESIZE_INNER;
+    if !on_x && !on_y {
+        return None;
+    }
     let mut edges = ResizeEdge::empty();
-    if pos.x - left <= band {
+    let reach = if on_y { RESIZE_CORNER } else { RESIZE_INNER };
+    if pos.x < left + reach {
         edges |= ResizeEdge::LEFT;
-    } else if right - pos.x <= band {
+    } else if pos.x >= right - reach {
         edges |= ResizeEdge::RIGHT;
     }
-    if pos.y - top <= band {
+    let reach = if on_x { RESIZE_CORNER } else { RESIZE_INNER };
+    if pos.y < top + reach {
         edges |= ResizeEdge::TOP;
-    } else if bottom - pos.y <= band {
+    } else if pos.y >= bottom - reach {
         edges |= ResizeEdge::BOTTOM;
     }
     (!edges.is_empty()).then_some(edges)
@@ -76,16 +82,30 @@ fn cursor_icon_for_edges(edges: ResizeEdge) -> CursorIcon {
 }
 
 impl JiuXiaoState {
-    /// Topmost window under `pos` plus the edge/corner zone at that point.
+    /// Topmost window whose resize frame is at `pos`. A window covering the
+    /// point hides the frames of the windows below it.
     fn edge_resize_target(&self, pos: Point<f64, Logical>) -> Option<(Window, ResizeEdge)> {
-        // Use the decorated rectangle: for SSD windows the top edge lives
-        // `titlebar_h` pixels above the client surface.
-        let (window, rect) = self.window_at_decorated(pos)?;
-        if window.toplevel().is_none() || self.fullscreen.as_ref() == Some(&window) {
-            return None;
+        for window in self.space.elements().rev() {
+            // Decorated rectangle: includes the server-side titlebar.
+            let Some(rect) = self.decorated_rect(window) else {
+                continue;
+            };
+            if let Some(edges) = hit_resize_edges(rect, pos) {
+                let toplevel = window.toplevel()?;
+                // Maximized and fullscreen windows have no resize frame.
+                let states = toplevel.current_state().states;
+                if states.contains(xdg_toplevel::State::Maximized)
+                    || self.fullscreen.as_ref() == Some(window)
+                {
+                    return None;
+                }
+                return Some((window.clone(), edges));
+            }
+            if rect.contains(pos.to_i32_round()) {
+                return None;
+            }
         }
-        let edges = hit_resize_edges(rect, pos, RESIZE_BAND)?;
-        Some((window, edges))
+        None
     }
 
     /// Resize from a compositor hit-tested edge. Works for client-side
@@ -215,7 +235,12 @@ impl JiuXiaoState {
 
                 if let Some(lock) = self.lock.as_mut() {
                     if button_state == ButtonState::Pressed && button == BTN_LEFT {
-                        lock.click(pos.x, pos.y);
+                        use jiuxiao_ui::components::lock::LockAction;
+                        match lock.click(pos.x, pos.y) {
+                            Some(LockAction::Shell(action)) => self.handle_shell_action(action),
+                            Some(LockAction::Layout(layout)) => self.set_input_layout(layout),
+                            None => {}
+                        }
                     }
                     return;
                 }
@@ -908,38 +933,37 @@ mod tests {
     #[test]
     fn edge_and_corner_zones_map_to_resize_edges() {
         let rect = window_rect();
-        let band = RESIZE_BAND;
         assert_eq!(
-            hit_resize_edges(rect, Point::from((103.0, 200.0)), band),
+            hit_resize_edges(rect, Point::from((101.0, 200.0))),
             Some(ResizeEdge::LEFT)
         );
         assert_eq!(
-            hit_resize_edges(rect, Point::from((497.0, 200.0)), band),
+            hit_resize_edges(rect, Point::from((505.0, 200.0))),
             Some(ResizeEdge::RIGHT)
         );
         assert_eq!(
-            hit_resize_edges(rect, Point::from((300.0, 52.0)), band),
+            hit_resize_edges(rect, Point::from((300.0, 45.0))),
             Some(ResizeEdge::TOP)
         );
         assert_eq!(
-            hit_resize_edges(rect, Point::from((300.0, 348.0)), band),
+            hit_resize_edges(rect, Point::from((300.0, 355.0))),
             Some(ResizeEdge::BOTTOM)
         );
         assert_eq!(
-            hit_resize_edges(rect, Point::from((102.0, 52.0)), band),
+            hit_resize_edges(rect, Point::from((101.0, 51.0))),
             Some(ResizeEdge::TOP_LEFT)
         );
         assert_eq!(
-            hit_resize_edges(rect, Point::from((498.0, 349.0)), band),
+            hit_resize_edges(rect, Point::from((498.0, 349.0))),
             Some(ResizeEdge::BOTTOM_RIGHT)
         );
         assert_eq!(
-            hit_resize_edges(rect, Point::from((300.0, 200.0)), band),
+            hit_resize_edges(rect, Point::from((300.0, 200.0))),
             None
         );
         assert_eq!(
-            hit_resize_edges(rect, Point::from((99.0, 200.0)), band),
-            None
+            hit_resize_edges(rect, Point::from((94.0, 200.0))),
+            Some(ResizeEdge::LEFT)
         );
     }
 

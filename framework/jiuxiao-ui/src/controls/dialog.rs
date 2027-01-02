@@ -62,12 +62,11 @@ pub fn layout(spec: &Confirm, screen: (f32, f32), fonts: &Fonts) -> Layout {
     }
 }
 
-/// Dim the surface and draw the popup. `focus` outlines the button Enter
+/// Draw the popup without any layer behind it. `focus` outlines the button Enter
 /// would press: `Some(true)` is the confirm button.
 pub fn draw(pixmap: &mut Pixmap, spec: &Confirm, focus: Option<bool>, theme: &ChromeTheme, fonts: &Fonts) -> Layout {
     let screen = (pixmap.width() as f32, pixmap.height() as f32);
     let at = layout(spec, screen, fonts);
-    paint::fill_rounded_rect(pixmap, 0.0, 0.0, screen.0, screen.1, 0.0, Color::from_rgba8(0, 0, 0, 96));
     let RectF { x, y, width, height } = at.panel;
     paint::fill_rounded_rect(pixmap, x, y, width, height, 20.0, theme.header);
     paint::stroke_rounded_rect(pixmap, x + 0.5, y + 0.5, width - 1.0, height - 1.0, 20.0, theme.field_border, 1.0);

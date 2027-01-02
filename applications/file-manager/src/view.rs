@@ -2645,10 +2645,6 @@ fn draw_prompt(
         hits.push(UiHit { rect: at.confirm, action: UiAction::PromptConfirm });
         return;
     }
-    let scrim = Rect::from_xywh(0.0, 0.0, window_w, window_h).unwrap();
-    let mut scrim_paint = Paint::default();
-    scrim_paint.set_color(rgba([0, 0, 0], 96));
-    pixmap.fill_rect(scrim, &scrim_paint, Transform::identity(), None);
     let has_input = matches!(prompt.kind, PromptKind::Rename { .. });
     let width = 440.0_f32.min(window_w - 48.0);
     let info = matches!(prompt.kind, PromptKind::Info);

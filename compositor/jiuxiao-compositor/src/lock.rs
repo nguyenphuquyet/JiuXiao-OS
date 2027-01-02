@@ -84,6 +84,8 @@ pub struct LockScreen {
     size: (i32, i32),
     minute: u32,
     clock_12h: bool,
+    system: lock::LockSystem,
+    menu: Option<lock::LockMenu>,
 }
 
 impl LockScreen {
@@ -99,15 +101,18 @@ impl LockScreen {
             fonts: Fonts::new(),
             buffer: None,
             size: (0, 0),
+            system: Default::default(),
+            menu: None,
             minute: 60,
             clock_12h: jiuxiao_core::config::load_or_default(&jiuxiao_core::default_config_path()).0.session.clock_12h,
         }
     }
 
     /// Repaint when the output size or the clock changed.
-    pub fn prepare(&mut self, width: i32, height: i32) {
-        if self.size != (width, height) || self.minute != Local::now().minute() {
+    pub fn prepare(&mut self, width: i32, height: i32, system: lock::LockSystem) {
+        if self.system != system || self.size != (width, height) || self.minute != Local::now().minute() {
             self.size = (width, height);
+            self.system = system;
             self.paint();
         }
     }
@@ -126,16 +131,31 @@ impl LockScreen {
             avatar: self.avatar.as_ref(),
             password_len: self.password.as_ref().map(|p| p.chars().count()),
             status: &self.status,
+            system: self.system,
+            menu: self.menu,
         };
         self.buffer = lock::render(&view, self.size.0, self.size.1, &self.fonts);
     }
 
-    pub fn click(&mut self, x: f64, y: f64) {
-        let (cx, cy, r) = lock::avatar_circle(self.size.0, self.size.1);
-        if (x as f32 - cx).hypot(y as f32 - cy) <= r {
-            self.password.get_or_insert_with(String::new);
-            self.paint();
+    /// Returns what the compositor should do for a click on a menu row.
+    pub fn click(&mut self, x: f64, y: f64) -> Option<lock::LockAction> {
+        let (w, h) = self.size;
+        let (x, y) = (x as f32, y as f32);
+        let mut action = None;
+        if let Some(menu) = lock::button_at(&self.system, w, h, x, y) {
+            self.menu = (self.menu != Some(menu)).then_some(menu);
+        } else if let Some(menu) = self.menu.take() {
+            action = lock::action_at(menu, &self.system, w, h, x, y);
+        } else if self.password.is_some() && lock::submit_at(w, h, x, y) {
+            self.key(true, false, false, None);
+        } else {
+            let (cx, cy, r) = lock::avatar_circle(w, h);
+            if (x - cx).hypot(y - cy) <= r {
+                self.password.get_or_insert_with(String::new);
+            }
         }
+        self.paint();
+        action
     }
 
     /// `ch` is the typed character for printable keys.
@@ -144,7 +164,9 @@ impl LockScreen {
             return;
         }
         self.status.clear();
-        if escape {
+        if escape && self.menu.take().is_some() {
+            // Escape closes an open menu first.
+        } else if escape {
             self.password = None;
         } else {
             let password = self.password.get_or_insert_with(String::new);
