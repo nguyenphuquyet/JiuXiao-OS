@@ -73,6 +73,10 @@ smithay::backend::renderer::element::render_elements! {
 pub(crate) struct ShellTextureCache {
     entries: HashMap<(u64, u64), CachedShellTexture>,
     frame: u64,
+    /// Offscreen targets of the backdrop blur, reused between frames. Slot 0
+    /// is the scene snapshot, later slots the downsample chain.
+    blur: Vec<Option<(Size<i32, Physical>, GlesTexture)>>,
+    blur_used: u64,
 }
 
 struct CachedShellTexture {
@@ -85,6 +89,29 @@ impl ShellTextureCache {
     /// because textures from the old context must never be sampled again.
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.blur.clear();
+    }
+
+    /// The blur target of `slot`, allocated only when missing or resized.
+    fn blur_target(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        slot: usize,
+        size: Size<i32, Physical>,
+    ) -> anyhow::Result<GlesTexture> {
+        self.blur_used = self.frame;
+        if self.blur.len() <= slot {
+            self.blur.resize_with(slot + 1, || None);
+        }
+        if let Some((cached, texture)) = &self.blur[slot] {
+            if *cached == size {
+                return Ok(texture.clone());
+            }
+        }
+        let texture: GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, Size::from((size.w, size.h)))?;
+        self.blur[slot] = Some((size, texture.clone()));
+        Ok(texture)
     }
 
     /// Start a scene build: advance the frame clock and drop textures that
@@ -94,6 +121,9 @@ impl ShellTextureCache {
         let frame = self.frame;
         self.entries
             .retain(|_, entry| frame.wrapping_sub(entry.last_used) < 120);
+        if frame.wrapping_sub(self.blur_used) >= 120 {
+            self.blur.clear();
+        }
     }
 
     fn texture(
@@ -279,6 +309,7 @@ struct BackendInfo {
     version: String,
     software: bool,
     skia_gpu: bool,
+    nested_draw: &'static str,
 }
 
 thread_local! {
@@ -321,7 +352,26 @@ pub fn init_gpu(renderer: &mut GlesRenderer, backend: &'static str) -> Result<bo
             false
         }
     };
+    let nested_draw = jiuxiao_gfx::nested_draw_self_test(|| {
+        // Disturb the shared context the way another GL user would.
+        let _ = renderer.with_context(|gl| unsafe {
+            gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+            gl.BindBuffer(ffi::ELEMENT_ARRAY_BUFFER, 0);
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+            gl.UseProgram(0);
+        });
+    });
+    let nested_draw = match nested_draw {
+        Some(true) => "ok",
+        Some(false) => {
+            warn!("GPU-to-GPU pixmap drawing self-test failed");
+            "failed"
+        }
+        None => "not run",
+    };
     info!(
+        nested_draw,
         backend,
         policy = policy.name(),
         %vendor,
@@ -342,6 +392,7 @@ pub fn init_gpu(renderer: &mut GlesRenderer, backend: &'static str) -> Result<bo
             version,
             software,
             skia_gpu,
+            nested_draw,
         });
     });
     refresh_diagnostics();
@@ -370,7 +421,7 @@ pub fn refresh_diagnostics() {
     };
     let stats = jiuxiao_gfx::surface_stats();
     let report = format!(
-        "pid={}\nbackend={}\npolicy={}\ngl_vendor={}\ngl_renderer={}\ngl_version={}\nsoftware_gl={}\nskia_gpu={}\ncpu_memory_uploads={}\ngpu_readbacks={}\ngpu_alloc_failures={}\ngpu_rebuilds={}\n",
+        "pid={}\nbackend={}\npolicy={}\ngl_vendor={}\ngl_renderer={}\ngl_version={}\nsoftware_gl={}\nskia_gpu={}\ncpu_memory_uploads={}\ngpu_readbacks={}\ngpu_alloc_failures={}\ngpu_rebuilds={}\nnested_draw={}\n",
         std::process::id(),
         info.backend,
         RenderPolicy::current().name(),
@@ -383,6 +434,7 @@ pub fn refresh_diagnostics() {
         stats.readbacks,
         stats.alloc_failures,
         GPU_REBUILDS.load(Ordering::Relaxed),
+        info.nested_draw,
     );
     LAST_REPORT.with(|last| {
         let mut last = last.borrow_mut();
@@ -581,8 +633,10 @@ fn build_scene_inner(
             buffers.overlay_kind == Some(jiuxiao_ui::OverlayKind::WindowPreview)
         });
     let preview_snapshot = if preview_active {
+        let target = textures.blur_target(renderer, 0, size)?;
         Some(render_preview_snapshot(
             renderer,
+            target,
             &background_elements,
             size,
         )?)
@@ -601,11 +655,13 @@ fn build_scene_inner(
     // downsample chain within a 16.6 ms frame. The launcher panel's own
     // translucent fill then acts as the single-pass frosted tint.
     let launcher_blur = if launcher_active && !state.software_gl {
-        let mut texture = render_preview_snapshot(renderer, &background_elements, size)?;
+        let target = textures.blur_target(renderer, 0, size)?;
+        let mut texture = render_preview_snapshot(renderer, target, &background_elements, size)?;
         let mut current = size;
-        for _ in 0..4 {
+        for slot in 1..=4 {
             let next = Size::from(((current.w / 2).max(1), (current.h / 2).max(1)));
-            texture = downsample(renderer, &texture, current, next)?;
+            let target = textures.blur_target(renderer, slot, next)?;
+            texture = downsample(renderer, target, &texture, current, next)?;
             current = next;
         }
         Some((texture, current))
@@ -925,10 +981,10 @@ fn task_view_elements(
 /// rather than a second full scene draw.
 fn render_preview_snapshot(
     renderer: &mut GlesRenderer,
+    mut texture: GlesTexture,
     elements: &[JiuXiaoRenderElement],
     size: Size<i32, Physical>,
 ) -> anyhow::Result<GlesTexture> {
-    let mut texture = renderer.create_buffer(Fourcc::Abgr8888, Size::from((size.w, size.h)))?;
     {
         let mut target = renderer.bind(&mut texture)?;
         let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
@@ -951,16 +1007,17 @@ fn render_preview_snapshot(
 /// Draw `source` into a smaller texture with linear filtering.
 fn downsample(
     renderer: &mut GlesRenderer,
+    mut texture: GlesTexture,
     source: &GlesTexture,
     from: Size<i32, Physical>,
     to: Size<i32, Physical>,
 ) -> anyhow::Result<GlesTexture> {
-    let mut texture: GlesTexture =
-        renderer.create_buffer(Fourcc::Abgr8888, Size::from((to.w, to.h)))?;
     {
         let mut target = renderer.bind(&mut texture)?;
         let mut frame = renderer.render(&mut target, to, Transform::Normal)?;
         let dst = [Rectangle::from_size(to)];
+        // The target is reused: drop the previous frame before blending.
+        frame.clear([0.0, 0.0, 0.0, 0.0].into(), &dst)?;
         frame.render_texture_from_to(
             source,
             Rectangle::from_size(Size::from((f64::from(from.w), f64::from(from.h)))),

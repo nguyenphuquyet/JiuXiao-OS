@@ -10,7 +10,9 @@
 
 use std::{
     cell::{Cell, RefCell, UnsafeCell},
+    collections::{hash_map::DefaultHasher, HashMap},
     ffi::c_void,
+    hash::{Hash, Hasher},
     fmt,
     marker::PhantomData,
     path::Path as FsPath,
@@ -114,9 +116,34 @@ pub fn make_direct_context(interface: gpu::gl::Interface) -> Option<DirectContex
 pub fn gpu_flush() {
     GPU.with(|gpu| {
         if let Some(context) = gpu.borrow_mut().as_mut() {
+            // Recorded work executes now. Another GL user (Smithay) may have
+            // changed bindings since it was recorded, so resend all state.
+            context.reset(None);
             let _ = context.flush_and_submit();
         }
     });
+}
+
+/// Draw one GPU pixmap into another after `disturb` has changed GL state, and
+/// check the result. `None` when no GPU context is installed.
+pub fn nested_draw_self_test(disturb: impl FnOnce()) -> Option<bool> {
+    let mut source = Pixmap::new(4, 4)?;
+    if !source.is_gpu() {
+        return None;
+    }
+    source.fill(Color::from_rgba8(255, 0, 0, 255));
+    disturb();
+    let mut target = Pixmap::new(4, 4)?;
+    target.fill(Color::TRANSPARENT);
+    target.draw_pixmap(
+        0,
+        0,
+        source.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    )?;
+    Some(target.copy_rgba().chunks_exact(4).all(|pixel| pixel == [255, 0, 0, 255]))
 }
 
 /// Tell Skia that GL state was changed outside its knowledge (for example by
@@ -397,6 +424,8 @@ impl Pixmap {
         let surface = GPU.with(|gpu| {
             let mut borrow = gpu.borrow_mut();
             let context = borrow.as_mut()?;
+            // Allocation issues GL calls immediately.
+            context.reset(None);
             let info = ImageInfo::new((w, h), ColorType::RGBA8888, AlphaType::Premul, None);
             gpu::surfaces::render_target(
                 context,
@@ -884,7 +913,7 @@ impl Pixmap {
     }
 
     /// Blend an 8-bit coverage bitmap (for example a fontdue glyph) with a
-    /// solid colour. GPU pixmaps draw the glyph through a Skia A8 image.
+    /// solid colour.
     pub fn blend_coverage(
         &mut self,
         x: i32,
@@ -894,17 +923,29 @@ impl Pixmap {
         coverage: &[u8],
         color: Color,
     ) {
-        if width == 0 || height == 0 || coverage.len() < width * height {
+        self.draw_glyphs(&[GlyphMask { x, y, width, height, coverage }], color);
+    }
+
+    /// Blend a run of coverage bitmaps in one colour through the glyph atlas.
+    /// New glyphs of the run are packed first, so each atlas page is uploaded
+    /// at most once per run and not at all once its glyphs are cached.
+    pub fn draw_glyphs(&mut self, glyphs: &[GlyphMask<'_>], color: Color) {
+        let sources = ATLAS.with(|atlas| atlas.borrow_mut().sources(glyphs));
+        if sources.is_empty() {
             return;
         }
-        let Some(image) = a8_image(coverage, width, height) else {
-            return;
-        };
-        let skcolor = to_skia_color(color);
         let mut skpaint = skia_safe::Paint::default();
-        skpaint.set_color(skcolor);
+        skpaint.set_color(to_skia_color(color));
         self.with_canvas(|canvas| {
-            canvas.draw_image(&image, (x as f32, y as f32), Some(&skpaint));
+            for (image, src, x, y) in &sources {
+                let dst = SkRect::from_xywh(*x, *y, src.width(), src.height());
+                canvas.draw_image_rect(
+                    image,
+                    Some((src, skia_safe::canvas::SrcRectConstraint::Strict)),
+                    dst,
+                    &skpaint,
+                );
+            }
         });
     }
 
@@ -1180,6 +1221,177 @@ fn begin_mask(canvas: &Canvas, mask: Option<&Mask>) -> Option<bool> {
     Some(true)
 }
 
+/// One coverage bitmap and where to draw it.
+#[derive(Clone, Copy)]
+pub struct GlyphMask<'a> {
+    pub x: i32,
+    pub y: i32,
+    pub width: usize,
+    pub height: usize,
+    pub coverage: &'a [u8],
+}
+
+const ATLAS_SIZE: usize = 512;
+const ATLAS_PAGES: usize = 4;
+/// Larger bitmaps (huge clock digits) are drawn from their own image.
+const ATLAS_MAX_GLYPH: usize = 128;
+
+#[derive(Clone, Copy)]
+struct AtlasSlot {
+    page: usize,
+    x: usize,
+    y: usize,
+}
+
+struct AtlasPage {
+    pixels: Vec<u8>,
+    /// Upload source; dropped whenever a glyph is added.
+    image: Option<Image>,
+    x: usize,
+    y: usize,
+    row_height: usize,
+}
+
+impl AtlasPage {
+    fn new() -> Self {
+        Self {
+            pixels: vec![0; ATLAS_SIZE * ATLAS_SIZE],
+            image: None,
+            x: 0,
+            y: 0,
+            row_height: 0,
+        }
+    }
+
+    /// Shelf packing with one transparent pixel between glyphs.
+    fn pack(&mut self, width: usize, height: usize) -> Option<(usize, usize)> {
+        if self.x + width > ATLAS_SIZE {
+            self.x = 0;
+            self.y += self.row_height + 1;
+            self.row_height = 0;
+        }
+        if self.y + height > ATLAS_SIZE {
+            return None;
+        }
+        let at = (self.x, self.y);
+        self.x += width + 1;
+        self.row_height = self.row_height.max(height);
+        Some(at)
+    }
+}
+
+/// Coverage atlas shared by all text on a thread. Its images are raster
+/// backed, so they stay valid when the GPU context is recreated.
+#[derive(Default)]
+struct GlyphAtlas {
+    pages: Vec<AtlasPage>,
+    slots: HashMap<(u64, usize, usize), AtlasSlot>,
+}
+
+thread_local! {
+    static ATLAS: RefCell<GlyphAtlas> = RefCell::new(GlyphAtlas::default());
+}
+
+impl GlyphAtlas {
+    /// `None` when every page is full.
+    fn insert(&mut self, glyph: &GlyphMask<'_>, key: (u64, usize, usize)) -> Option<AtlasSlot> {
+        let (width, height) = (glyph.width, glyph.height);
+        let mut placed = self
+            .pages
+            .last_mut()
+            .and_then(|page| page.pack(width, height));
+        if placed.is_none() {
+            if self.pages.len() >= ATLAS_PAGES {
+                return None;
+            }
+            self.pages.push(AtlasPage::new());
+            placed = self.pages.last_mut()?.pack(width, height);
+        }
+        let (x, y) = placed?;
+        let page_index = self.pages.len() - 1;
+        let page = &mut self.pages[page_index];
+        for row in 0..height {
+            let start = (y + row) * ATLAS_SIZE + x;
+            page.pixels[start..start + width]
+                .copy_from_slice(&glyph.coverage[row * width..(row + 1) * width]);
+        }
+        page.image = None;
+        let slot = AtlasSlot { page: page_index, x, y };
+        self.slots.insert(key, slot);
+        Some(slot)
+    }
+
+    fn matches(&self, slot: AtlasSlot, glyph: &GlyphMask<'_>) -> bool {
+        let pixels = &self.pages[slot.page].pixels;
+        (0..glyph.height).all(|row| {
+            let start = (slot.y + row) * ATLAS_SIZE + slot.x;
+            pixels[start..start + glyph.width]
+                == glyph.coverage[row * glyph.width..(row + 1) * glyph.width]
+        })
+    }
+
+    /// Slot of every glyph; `Err` when the atlas ran out of room.
+    fn place(&mut self, glyphs: &[GlyphMask<'_>]) -> Result<Vec<Option<AtlasSlot>>, ()> {
+        glyphs
+            .iter()
+            .map(|glyph| {
+                if !usable(glyph) || glyph.width.max(glyph.height) > ATLAS_MAX_GLYPH {
+                    return Ok(None);
+                }
+                let mut hasher = DefaultHasher::new();
+                glyph.coverage[..glyph.width * glyph.height].hash(&mut hasher);
+                let key = (hasher.finish(), glyph.width, glyph.height);
+                match self.slots.get(&key).copied() {
+                    Some(slot) if self.matches(slot, glyph) => Ok(Some(slot)),
+                    // Hash collision: draw this one directly.
+                    Some(_) => Ok(None),
+                    None => self.insert(glyph, key).map(Some).ok_or(()),
+                }
+            })
+            .collect()
+    }
+
+    /// Image, source rectangle and destination of every drawable glyph.
+    fn sources(&mut self, glyphs: &[GlyphMask<'_>]) -> Vec<(Image, SkRect, f32, f32)> {
+        let slots = match self.place(glyphs) {
+            Ok(slots) => slots,
+            Err(()) => {
+                // Full: start over. A run that alone overflows is drawn directly.
+                *self = GlyphAtlas::default();
+                self.place(glyphs)
+                    .unwrap_or_else(|()| vec![None; glyphs.len()])
+            }
+        };
+        glyphs
+            .iter()
+            .zip(slots)
+            .filter(|(glyph, _)| usable(glyph))
+            .filter_map(|(glyph, slot)| {
+                let (w, h) = (glyph.width as f32, glyph.height as f32);
+                let (image, src) = match slot {
+                    Some(slot) => {
+                        let page = &mut self.pages[slot.page];
+                        if page.image.is_none() {
+                            page.image = a8_image(&page.pixels, ATLAS_SIZE, ATLAS_SIZE);
+                        }
+                        let src = SkRect::from_xywh(slot.x as f32, slot.y as f32, w, h);
+                        (page.image.clone()?, src)
+                    }
+                    None => (
+                        a8_image(glyph.coverage, glyph.width, glyph.height)?,
+                        SkRect::from_xywh(0.0, 0.0, w, h),
+                    ),
+                };
+                Some((image, src, glyph.x as f32, glyph.y as f32))
+            })
+            .collect()
+    }
+}
+
+fn usable(glyph: &GlyphMask<'_>) -> bool {
+    glyph.width > 0 && glyph.height > 0 && glyph.coverage.len() >= glyph.width * glyph.height
+}
+
 fn a8_image(coverage: &[u8], width: usize, height: usize) -> Option<Image> {
     let info = ImageInfo::new(
         (width as i32, height as i32),
@@ -1224,5 +1436,38 @@ mod fade_tests {
         assert!(pixmap.data().iter().all(|&v| (126..=129).contains(&v)));
         pixmap.fade(0.0);
         assert!(pixmap.data().iter().all(|&v| v == 0));
+    }
+}
+
+#[cfg(test)]
+mod atlas_tests {
+    use super::*;
+
+    #[test]
+    fn atlas_draws_the_right_glyph_and_reuses_it() {
+        let full = [255u8; 4];
+        let diagonal = [255u8, 0, 0, 255];
+        let run = [
+            GlyphMask { x: 0, y: 0, width: 2, height: 2, coverage: &full },
+            GlyphMask { x: 2, y: 0, width: 2, height: 2, coverage: &diagonal },
+        ];
+        let mut pixmap = Pixmap::new_raster(4, 2).unwrap();
+        pixmap.draw_glyphs(&run, Color::WHITE);
+        pixmap.draw_glyphs(&run, Color::WHITE);
+        let alpha: Vec<u8> = pixmap.data().chunks_exact(4).map(|p| p[3]).collect();
+        assert_eq!(alpha, [255, 255, 255, 0, 255, 255, 0, 255]);
+        ATLAS.with(|atlas| assert_eq!(atlas.borrow().slots.len(), 2));
+    }
+
+    #[test]
+    fn a_full_atlas_starts_over() {
+        let mut atlas = GlyphAtlas::default();
+        for i in 0..200u32 {
+            let mut coverage = vec![0u8; 128 * 128];
+            coverage[..4].copy_from_slice(&i.to_le_bytes());
+            let glyph = GlyphMask { x: 0, y: 0, width: 128, height: 128, coverage: &coverage };
+            assert_eq!(atlas.sources(&[glyph]).len(), 1);
+            assert!(atlas.pages.len() <= ATLAS_PAGES);
+        }
     }
 }

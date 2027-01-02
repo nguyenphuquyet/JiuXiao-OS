@@ -33,6 +33,15 @@ This policy layer has not been built or run yet; the verification records
 below describe earlier builds. Statements below about a silent CPU fallback
 apply only to `JIUXIAO_RENDERER=software`.
 
+### Follow-up (not yet built or run)
+
+- Backdrop blur targets are pooled instead of allocated every frame.
+- Text is drawn from a coverage atlas (512 px pages, at most four).
+- Skia resends GL state before each flush and allocation, which targets the
+  suspected cause of the empty GPU-to-GPU draws (stale state on the shared
+  context). `--gpu-info` reports `nested_draw`. The raster workarounds stay
+  until this is confirmed on hardware.
+
 ## What changed
 
 - **`framework/jiuxiao-gfx`** replaces `tiny-skia` rasterization with

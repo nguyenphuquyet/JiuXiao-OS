@@ -5,7 +5,7 @@ use std::{
 };
 
 use fontdue::{Font, FontSettings, Metrics};
-use jiuxiao_gfx::{Color, Pixmap};
+use jiuxiao_gfx::{Color, GlyphMask, Pixmap};
 
 const FONT_REGULAR: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
 const FONT_MEDIUM: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Medium.ttf");
@@ -186,6 +186,7 @@ impl Fonts {
         };
 
         let mut previous: Option<(char, u8)> = None;
+        let mut run = Vec::new();
 
         for ch in text.chars() {
             let (face, font) = self.face(weight, ch);
@@ -197,17 +198,21 @@ impl Fonts {
             let (metrics, bitmap) = self.glyph(face, font, ch, px);
             let glyph_x = pen_x.round() as i32 + metrics.xmin;
             let glyph_y = baseline.round() as i32 - (metrics.ymin + metrics.height as i32);
-            pixmap.blend_coverage(
-                glyph_x,
-                glyph_y,
-                metrics.width,
-                metrics.height,
-                &bitmap,
-                color,
-            );
+            run.push((glyph_x, glyph_y, metrics.width, metrics.height, bitmap));
             pen_x += metrics.advance_width;
             previous = Some((ch, face));
         }
+        let masks: Vec<GlyphMask<'_>> = run
+            .iter()
+            .map(|(x, y, width, height, bitmap)| GlyphMask {
+                x: *x,
+                y: *y,
+                width: *width,
+                height: *height,
+                coverage: bitmap.as_slice(),
+            })
+            .collect();
+        pixmap.draw_glyphs(&masks, color);
         width
     }
 
