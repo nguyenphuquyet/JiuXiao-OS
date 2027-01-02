@@ -1113,7 +1113,49 @@ Additional template smoke tests:
   26 result lines
   ([test log](test-reports/2027-01-01-review-148-ci-tests.log),
   [build log](test-reports/2027-01-01-review-148-ci-build.log)); merged into
-  `main` at `b3ec286`. No VM runtime check was run for 1.4.8.
+  `main` at `b3ec286`. VM session `jiuxiao-drm-178` ran the compositor built on
+  the VM from that tree: Settings alone opened as a real window at the
+  top-left `(0,0)` with no launch placeholder
+  ([screenshot](test-reports/2027-01-01-review-148-vm-settings-top-left.png));
+  launching Terminal afterwards produced the cascade — Terminal at `(0,0)`,
+  Settings at `(40,40)`
+  ([screenshot](test-reports/2027-01-01-review-148-vm-cascade.png)).
+- **1.4.9 update (2027-01-02):** `JiuXiao_OS_1.4.9.zip` is a 24-file overlay
+  (19 modified, 5 new) applied directly on `main` and pushed as `7c877d5`.
+  It adds the private `jiuxiao_placement_v1` Wayland protocol and the
+  `jiuxiao-protocols` crate, and an opt-in `WindowMemory` in `jiuxiao-core`
+  that stores each app's unmaximized size, maximized state and position in
+  `$XDG_STATE_HOME/jiuxiao-os/windows/<app-id>.toml`. Settings, Terminal,
+  File Manager and Viewer use it; dialogs are not remembered. The compositor
+  restores saved positions but keeps a 120×40 titlebar grip reachable, centres
+  the first system window and dialogs, and cascades the remaining windows.
+  Code CI run `53228643770` succeeded: **215 passed, 0 failed**, 1 ignored,
+  28 result lines, build 28.20s
+  ([test log](test-reports/2027-01-02-review-149-ci-tests.log),
+  [build log](test-reports/2027-01-02-review-149-ci-build.log)).
+  The VM check used the CI artifact `jiuxiao-linux-x86_64-skia-gpu` (9
+  binaries, no missing libraries in `ldd`) instead of a local VM build; the
+  compositor ran `--backend drm` on 1280×800 SVGA3D with socket `wayland-1`
+  and exposed `jiuxiao_placement_manager_v1` v1; state was isolated under
+  `/home/arch/review149-state`. Results:
+  - clean state: the first Settings window opened at `(150,28)` and wrote
+    `width=980, height=680, maximized=false, x=150, y=28`
+    ([screenshot](test-reports/2027-01-02-review-149-vm-settings-centered.png));
+  - with the file set to `x=230, y=100`, Settings reopened at `(230,100)`
+    instead of being centred
+    ([screenshot](test-reports/2027-01-02-review-149-vm-restored.png));
+  - Maximize wrote `maximized=true` while keeping the floating
+    `980×680` size and `x=230, y=100`
+    ([screenshot](test-reports/2027-01-02-review-149-vm-maximized.png));
+  - closing and reopening restored the maximized state with the same floating
+    size ([screenshot](test-reports/2027-01-02-review-149-vm-maximized-reopen.png));
+  - Restore wrote `maximized=false` and put the window back at `(230,100)`
+    ([screenshot](test-reports/2027-01-02-review-149-vm-unmaximized.png));
+  - dragging the titlebar updated the saved position to `x=313, y=183`
+    ([screenshot](test-reports/2027-01-02-review-149-vm-dragged.png)).
+  Not checked on the VM for 1.4.9: multi-window cascade, dialog centring, and
+  per-app persistence for Terminal/File Manager/Viewer. The VM was left
+  running after this check.
 
 ### Not smoke-tested
 
