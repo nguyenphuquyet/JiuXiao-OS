@@ -134,6 +134,8 @@ pub(super) const STRINGS: &[(&str, &str, &str)] = &[
     ("强调色", "Màu nhấn", "Accent color"),
     ("正在验证…", "Đang xác thực…", "Checking…"),
     ("密码错误", "Sai mật khẩu", "Wrong password"),
+    ("输入密码", "Nhập mật khẩu", "Enter password"),
+    ("解锁", "Mở khoá", "Unlock"),
     ("图片路径", "Đường dẫn ảnh", "Image path"),
     ("使用此图片", "Dùng ảnh này", "Use this image"),
     ("移除头像", "Xoá ảnh đại diện", "Remove avatar"),

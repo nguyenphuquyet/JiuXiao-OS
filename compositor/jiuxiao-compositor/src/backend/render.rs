@@ -357,13 +357,7 @@ fn build_scene_inner(
 
     // Locked: nothing but the wallpaper and the lock screen is ever drawn.
     if let Some(lock) = state.lock.as_mut() {
-        let snapshot = &state.shell.snapshot;
-        let system = jiuxiao_ui::components::lock::LockSystem {
-            battery: snapshot.battery_percent.filter(|_| snapshot.battery_present),
-            wlan: snapshot.control.wlan,
-            layout: snapshot.input_layout,
-        };
-        lock.prepare(size.w, size.h, system);
+        lock.prepare(size.w, size.h);
         let mut elements = Vec::new();
         // The element list is front-to-back: the lock overlay must come
         // before the wallpaper, otherwise the opaque wallpaper hides it.

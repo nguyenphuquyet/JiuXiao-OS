@@ -233,12 +233,7 @@ impl JiuXiaoState {
 
                 if let Some(lock) = self.lock.as_mut() {
                     if button_state == ButtonState::Pressed && button == BTN_LEFT {
-                        use jiuxiao_ui::components::lock::LockAction;
-                        match lock.click(pos.x, pos.y) {
-                            Some(LockAction::Shell(action)) => self.handle_shell_action(action),
-                            Some(LockAction::Layout(layout)) => self.set_input_layout(layout),
-                            None => {}
-                        }
+                        lock.click(pos.x, pos.y);
                     }
                     return;
                 }

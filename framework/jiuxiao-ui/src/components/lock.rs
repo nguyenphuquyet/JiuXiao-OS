@@ -1,8 +1,32 @@
-﻿//! Lock screen foreground, painted over the wallpaper.
-use jiuxiao_core::i18n::tr;
+//! Lock screen foreground, painted over the wallpaper.
+//!
+//! Colours come from the theme palette, sizes from `tokens` and controls from
+//! `controls::harmony`, so the lock screen follows the rest of the system.
 use jiuxiao_gfx::{FillRule, Mask, PathBuilder, Pixmap, PixmapPaint, Transform};
 
-use crate::{tokens::{harmony, SPACE_1, SPACE_4}, controls::paint, InputLayout, ShellAction, symbols::{self, Symbol}, themes::rgba, typography::{FontWeight, Fonts, TextAlign}};
+use crate::{
+    controls::harmony::{self, ButtonKind},
+    symbols::{self, Symbol},
+    themes::Palette,
+    tokens::{harmony::*, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8},
+    typography::{FontWeight, Fonts, TextAlign},
+    window::geometry::RectF,
+};
+
+/// Display size for the clock, a multiple of the largest type-scale step.
+const TEXT_CLOCK: f32 = TEXT_HEADLINE * 4.0;
+const AVATAR_RADIUS: f32 = CONTROL;
+const CARD_WIDTH: f32 = CONTROL * 8.0;
+const CARD_HEIGHT: f32 = 296.0;
+const MAX_DOTS: usize = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LockStatus {
+    Idle,
+    /// Waiting for PAM. The value is the spinner phase, 0..1.
+    Checking(f32),
+    Failed,
+}
 
 pub struct LockView<'a> {
     pub time: &'a str,
@@ -11,196 +35,124 @@ pub struct LockView<'a> {
     pub avatar: Option<&'a Pixmap>,
     /// `Some(length)` once the password field is shown.
     pub password_len: Option<usize>,
-    pub status: &'a str,
-    pub system: LockSystem,
-    pub menu: Option<LockMenu>,
+    pub status: LockStatus,
+    pub placeholder: &'a str,
+    pub unlock_label: &'a str,
+    /// Text shown for `Checking` and `Failed`.
+    pub message: &'a str,
 }
 
-/// What the top bar needs to know about the machine.
-#[derive(Clone, Copy, PartialEq, Default)]
-pub struct LockSystem {
-    /// `None` on machines without a battery: no icon is drawn.
-    pub battery: Option<u8>,
-    pub wlan: bool,
-    pub layout: InputLayout,
+/// Geometry shared by drawing and click handling.
+#[derive(Debug, Clone, Copy)]
+pub struct LockLayout {
+    pub card: RectF,
+    /// Centre and radius of the clickable avatar.
+    pub avatar: (f32, f32, f32),
+    pub field: RectF,
+    pub button: RectF,
+    name_y: f32,
+    message_y: f32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum LockMenu {
-    Power,
-    Keyboard,
-    Wifi,
-    Battery,
-}
-
-#[derive(Clone)]
-pub enum LockAction {
-    Shell(ShellAction),
-    Layout(InputLayout),
-}
-
-/// Top bar buttons with their centre x. The y centre is `16u`.
-fn buttons(system: &LockSystem, width: i32, u: f32) -> Vec<(LockMenu, f32)> {
-    let mut list = vec![(LockMenu::Power, 26.0 * u)];
-    let mut x = width as f32 - 32.0 * u;
-    let battery = system.battery.map(|_| LockMenu::Battery);
-    for menu in battery.into_iter().chain([LockMenu::Wifi, LockMenu::Keyboard]) {
-        list.push((menu, x));
-        x -= 34.0 * u;
-    }
-    list
-}
-
-pub fn button_at(system: &LockSystem, width: i32, height: i32, x: f32, y: f32) -> Option<LockMenu> {
-    let u = height as f32 / 756.0;
-    buttons(system, width, u)
-        .into_iter()
-        .find(|(_, bx)| (x - bx).abs() <= 17.0 * u && y <= 34.0 * u)
-        .map(|(menu, _)| menu)
-}
-
-/// Rows of an open menu. A row without an action is only information.
-fn rows(menu: LockMenu, system: &LockSystem) -> Vec<(String, Option<LockAction>)> {
-    let shell = |label: &str, action| (label.to_owned(), Some(LockAction::Shell(action)));
-    match menu {
-        LockMenu::Power => vec![
-            shell(tr("睡眠"), ShellAction::Sleep),
-            shell(tr("重启"), ShellAction::Reboot),
-            shell(tr("关机"), ShellAction::PowerOff),
-        ],
-        LockMenu::Wifi => vec![shell(if system.wlan { "WLAN: ON" } else { "WLAN: OFF" }, ShellAction::ToggleWlan)],
-        LockMenu::Battery => vec![(format!("{}%", system.battery.unwrap_or(0)), None)],
-        LockMenu::Keyboard => InputLayout::ALL
-            .into_iter()
-            .map(|layout| {
-                let name = match layout {
-                    InputLayout::English => "English",
-                    InputLayout::Telex => "Telex",
-                    InputLayout::Vni => "VNI",
-                };
-                let mark = if layout == system.layout { "• " } else { "" };
-                (format!("{mark}{name}"), Some(LockAction::Layout(layout)))
-            })
-            .collect(),
+pub fn layout(width: i32, height: i32) -> LockLayout {
+    let (w, h) = (width as f32, height as f32);
+    let top = (h * 0.52).min(h - CARD_HEIGHT - SPACE_8).max(0.0).round();
+    let card = RectF::new(((w - CARD_WIDTH) * 0.5).round(), top, CARD_WIDTH, CARD_HEIGHT);
+    let cx = card.x + card.width * 0.5;
+    let avatar_y = card.y + SPACE_6 + AVATAR_RADIUS;
+    let name_y = avatar_y + AVATAR_RADIUS + SPACE_3 + SPACE_3;
+    let inner = card.width - SPACE_6 * 2.0;
+    let field = RectF::new(card.x + SPACE_6, name_y + SPACE_3 + SPACE_4, inner, CONTROL);
+    let message_y = field.y + field.height + SPACE_2 + SPACE_2 + SPACE_1;
+    let button = RectF::new(field.x, message_y + SPACE_4 + SPACE_1, inner, CONTROL);
+    LockLayout {
+        card,
+        avatar: (cx, avatar_y, AVATAR_RADIUS),
+        field,
+        button,
+        name_y,
+        message_y,
     }
 }
 
-/// Left, top, width and row height of a menu.
-fn menu_frame(menu: LockMenu, width: i32, u: f32) -> (f32, f32, f32, f32) {
-    let w = 200.0 * u;
-    let x = if menu == LockMenu::Power { 10.0 * u } else { width as f32 - w - 10.0 * u };
-    (x, 40.0 * u, w, 36.0 * u)
-}
+pub fn render(
+    view: &LockView<'_>,
+    p: &Palette,
+    width: i32,
+    height: i32,
+    fonts: &Fonts,
+) -> Option<Pixmap> {
+    let mut pm = Pixmap::new(width.max(1) as u32, height.max(1) as u32)?;
+    // The scrim keeps text readable on bright wallpapers.
+    pm.fill(p.shadow);
+    let l = layout(width, height);
+    let (ax, ay, r) = l.avatar;
 
-/// The action of the menu row under the pointer.
-pub fn action_at(menu: LockMenu, system: &LockSystem, width: i32, height: i32, x: f32, y: f32) -> Option<LockAction> {
-    let (left, top, w, row) = menu_frame(menu, width, height as f32 / 756.0);
-    if x < left || x > left + w || y < top {
-        return None;
+    let clock_y = height as f32 * 0.22;
+    fonts.draw_centered(&mut pm, FontWeight::SemiBold, view.time, ax, clock_y,
+        TEXT_CLOCK, p.text, TextAlign::Center);
+    fonts.draw_centered(&mut pm, FontWeight::Medium, view.date, ax,
+        clock_y + TEXT_CLOCK * 0.5 + SPACE_6, TEXT_TITLE, p.text_muted, TextAlign::Center);
+
+    if view.password_len.is_some() {
+        harmony::card(&mut pm, p, l.card);
     }
-    rows(menu, system).get(((y - top) / row) as usize).and_then(|(_, action)| action.clone())
-}
 
-/// Left, top, width and height of the password field.
-fn field_frame(width: i32, u: f32) -> (f32, f32, f32, f32) {
-    let w = 280.0 * u;
-    (width as f32 * 0.5 - w * 0.5, 620.0 * u, w, harmony::CONTROL * u)
-}
-
-/// Centre and radius of the submit button inside the field.
-fn submit_circle(width: i32, u: f32) -> (f32, f32, f32) {
-    let (x, y, w, h) = field_frame(width, u);
-    let r = harmony::CONTROL_SMALL * 0.5 * u;
-    (x + w - r - (h * 0.5 - r), y + h * 0.5, r)
-}
-
-pub fn submit_at(width: i32, height: i32, x: f32, y: f32) -> bool {
-    let (cx, cy, r) = submit_circle(width, height as f32 / 756.0);
-    (x - cx).hypot(y - cy) <= r
-}
-
-/// HarmonyOS text field: 40 high, radius 16, brand focus ring, red on error.
-fn password_field(p: &mut Pixmap, len: usize, error: bool, width: i32, u: f32, fonts: &Fonts) {
-    let (x, y, w, h) = field_frame(width, u);
-    let radius = harmony::RADIUS_FIELD * u;
-    let ring = rgba(if error { harmony::DANGER } else { harmony::BRAND }, 255);
-    paint::fill_rounded_rect(p, x, y, w, h, radius, rgba([255, 255, 255], 235));
-    paint::stroke_rounded_rect(p, x, y, w, h, radius, ring, 2.0 * u);
-
-    let (mut tx, cy) = (x + SPACE_4 * u, y + h * 0.5);
-    if len == 0 {
-        fonts.draw_centered(p, FontWeight::Regular, tr("密码"), tx + SPACE_1 * u, cy,
-            harmony::TEXT_BODY_LARGE * u, rgba([25, 25, 28], 120), TextAlign::Left);
-    }
-    for _ in 0..len.min(22) {
-        paint::fill_circle(p, tx + 3.5 * u, cy, 3.5 * u, rgba([25, 25, 28], 230));
-        tx += 10.0 * u;
-    }
-    // Caret.
-    paint::fill_rounded_rect(p, tx, cy - 9.0 * u, 2.0 * u, 18.0 * u, u, ring);
-
-    let (bx, by, r) = submit_circle(width, u);
-    paint::fill_circle(p, bx, by, r, rgba(harmony::BRAND, if len == 0 { 100 } else { 255 }));
-    let white = rgba([255, 255, 255], 255);
-    paint::draw_polyline(p, &[(bx - 6.0 * u, by), (bx + 6.0 * u, by)], white, 2.0 * u);
-    paint::draw_polyline(p, &[(bx + u, by - 5.0 * u), (bx + 6.0 * u, by), (bx + u, by + 5.0 * u)], white, 2.0 * u);
-}
-
-/// Centre and radius of the clickable avatar.
-pub fn avatar_circle(width: i32, height: i32) -> (f32, f32, f32) {
-    (width as f32 * 0.5, height as f32 * 0.71, height as f32 * 0.052)
-}
-
-pub fn render(view: &LockView<'_>, width: i32, height: i32, fonts: &Fonts) -> Option<Pixmap> {
-    let mut p = Pixmap::new(width.max(1) as u32, height.max(1) as u32)?;
-    // A light veil keeps text readable on bright wallpapers.
-    p.fill(rgba([0, 0, 0], 80));
-    let (cx, h) = (width as f32 * 0.5, height as f32);
-    let u = h / 756.0;
-    let white = rgba([255, 255, 255], 245);
-    let cream = rgba([250, 250, 220], 240);
-    let text = |p: &mut Pixmap, weight, value: &str, y: f32, px: f32, color| {
-        fonts.draw_centered(p, weight, value, cx, y * u, px * u, color, TextAlign::Center);
-    };
-    text(&mut p, FontWeight::SemiBold, view.time, 175.0, 124.0, cream);
-    text(&mut p, FontWeight::Medium, view.date, 250.0, 18.0, cream);
-
-    let (ax, ay, r) = avatar_circle(width, height);
-    paint::fill_circle(&mut p, ax, ay, r, rgba([60, 66, 80], 235));
     match view.avatar {
         Some(image) => {
-            let mut mask = Mask::new(p.width(), p.height())?;
-            mask.fill_path(&PathBuilder::from_circle(ax, ay, r)?, FillRule::Winding, true, Transform::identity());
+            let mut mask = Mask::new(pm.width(), pm.height())?;
+            mask.fill_path(&PathBuilder::from_circle(ax, ay, r)?, FillRule::Winding, true,
+                Transform::identity());
             let scale = 2.0 * r / image.width().max(1) as f32;
-            let paint = PixmapPaint { quality: jiuxiao_gfx::FilterQuality::Bilinear, ..Default::default() };
-            p.draw_pixmap(0, 0, image.as_ref(), &paint,
+            let paint = PixmapPaint {
+                quality: jiuxiao_gfx::FilterQuality::Bilinear,
+                ..Default::default()
+            };
+            pm.draw_pixmap(0, 0, image.as_ref(), &paint,
                 Transform::from_row(scale, 0.0, 0.0, scale, ax - r, ay - r), Some(&mask));
         }
-        None => symbols::draw(&mut p, Symbol::User, ax, ay, r, white, fonts),
+        None => harmony::avatar(&mut pm, fonts, p, ax, ay, r, view.name),
     }
-    text(&mut p, FontWeight::SemiBold, view.name, 598.0, 18.0, white);
+    let name = fonts.fit(FontWeight::SemiBold, view.name, TEXT_TITLE, l.field.width);
+    fonts.draw_centered(&mut pm, FontWeight::SemiBold, &name, ax, l.name_y,
+        TEXT_TITLE, p.text, TextAlign::Center);
+
     if let Some(len) = view.password_len {
-        password_field(&mut p, len, view.status == tr("密码错误"), width, u, fonts);
+        let dots = "\u{2022}".repeat(len.min(MAX_DOTS));
+        let checking = matches!(view.status, LockStatus::Checking(_));
+        harmony::text_field(&mut pm, fonts, p, l.field, &dots, view.placeholder, !checking);
+        match view.status {
+            LockStatus::Idle => {}
+            LockStatus::Checking(phase) => {
+                harmony::spinner(&mut pm, p, l.field.x + SPACE_3, l.message_y, phase);
+                fonts.draw_centered(&mut pm, FontWeight::Regular, view.message,
+                    l.field.x + SPACE_8, l.message_y, TEXT_CAPTION, p.text_muted, TextAlign::Left);
+            }
+            LockStatus::Failed => harmony::validation_message(
+                &mut pm, fonts, l.field.x, l.message_y, view.message),
+        }
+        harmony::button(&mut pm, fonts, p, l.button, view.unlock_label,
+            ButtonKind::Emphasized, len > 0 && !checking);
     }
-    text(&mut p, FontWeight::Medium, view.status, 690.0, 14.0, white);
-    for (menu, x) in buttons(&view.system, width, u) {
-        let symbol = match menu {
-            LockMenu::Power => Symbol::Power,
-            LockMenu::Keyboard => Symbol::Keyboard,
-            LockMenu::Wifi if view.system.wlan => Symbol::Wifi,
-            LockMenu::Wifi => Symbol::WifiOff,
-            LockMenu::Battery => Symbol::Battery,
-        };
-        symbols::draw(&mut p, symbol, x, 16.0 * u, 18.0 * u, white, fonts);
+
+    for (i, symbol) in [Symbol::Battery, Symbol::Wifi, Symbol::Keyboard].into_iter().enumerate() {
+        let x = width as f32 - SPACE_8 - i as f32 * SPACE_8;
+        symbols::draw(&mut pm, symbol, x, SPACE_4, TEXT_TITLE, p.text, fonts);
     }
-    if let Some(menu) = view.menu {
-        let items = rows(menu, &view.system);
-        let (left, top, w, row) = menu_frame(menu, width, u);
-        paint::fill_rounded_rect(&mut p, left, top, w, row * items.len() as f32, 10.0 * u, rgba([30, 32, 40], 235));
-        for (i, (label, _)) in items.iter().enumerate() {
-            let y = top + row * (i as f32 + 0.5);
-            fonts.draw_centered(&mut p, FontWeight::Medium, label, left + w * 0.5, y, 15.0 * u, white, TextAlign::Center);
+    Some(pm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_stay_inside_the_card_and_screen() {
+        for (w, h) in [(1024, 600), (1366, 768), (1920, 1080), (3840, 2160)] {
+            let l = layout(w, h);
+            assert!(l.card.y >= 0.0 && l.card.y + l.card.height <= h as f32);
+            assert!(l.field.y + l.field.height < l.button.y);
+            assert!(l.button.y + l.button.height <= l.card.y + l.card.height);
         }
     }
-    Some(p)
 }

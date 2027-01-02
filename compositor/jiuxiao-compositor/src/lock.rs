@@ -1,10 +1,15 @@
 //! Built-in lock screen: the compositor hides every client, swallows input
 //! and only unlocks after PAM accepts the password.
-use std::{ffi::{c_char, c_int, c_void, CString}, path::Path, sync::mpsc, thread};
+use std::{ffi::{c_char, c_int, c_void, CString}, path::Path, sync::mpsc, thread, time::Instant};
 
 use chrono::{Datelike, Local, Timelike};
 use jiuxiao_core::{account, i18n::{tr, trf}};
-use jiuxiao_ui::{components::lock, typography::Fonts};
+use jiuxiao_ui::{
+    components::lock::{self, LockStatus},
+    themes::{parse_hex, resolve, Palette, ThemeMode},
+    tokens::harmony::BRAND,
+    typography::Fonts,
+};
 use jiuxiao_gfx::Pixmap;
 
 #[repr(C)]
@@ -77,42 +82,54 @@ pub struct LockScreen {
     name: String,
     avatar: Option<Pixmap>,
     password: Option<String>,
-    status: String,
+    /// The last password was rejected.
+    failed: bool,
+    /// When the running password check began, and the last repaint.
+    checking_since: Instant,
+    painted: Instant,
+    palette: Palette,
+    reduce_motion: bool,
     pending: Option<mpsc::Receiver<bool>>,
     fonts: Fonts,
     pub buffer: Option<Pixmap>,
     size: (i32, i32),
     minute: u32,
     clock_12h: bool,
-    system: lock::LockSystem,
-    menu: Option<lock::LockMenu>,
 }
 
 impl LockScreen {
     pub fn new() -> Self {
         let account = account::load();
+        let config = jiuxiao_core::config::load_or_default(&jiuxiao_core::default_config_path()).0;
+        let appearance = &config.appearance;
         Self {
             user: account.user,
             name: account.display_name,
             avatar: Pixmap::load_png(account::avatar_path()).ok(),
             password: None,
-            status: String::new(),
+            failed: false,
+            checking_since: Instant::now(),
+            painted: Instant::now(),
+            // Always dark: the text sits on a scrim over the wallpaper.
+            palette: resolve(ThemeMode::Dark, true, appearance.high_contrast,
+                parse_hex(&appearance.accent, BRAND)),
+            reduce_motion: appearance.reduce_motion,
             pending: None,
             fonts: Fonts::new(),
             buffer: None,
             size: (0, 0),
-            system: Default::default(),
-            menu: None,
             minute: 60,
-            clock_12h: jiuxiao_core::config::load_or_default(&jiuxiao_core::default_config_path()).0.session.clock_12h,
+            clock_12h: config.session.clock_12h,
         }
     }
 
-    /// Repaint when the output size or the clock changed.
-    pub fn prepare(&mut self, width: i32, height: i32, system: lock::LockSystem) {
-        if self.system != system || self.size != (width, height) || self.minute != Local::now().minute() {
+    /// Repaint when the output size or the clock changed, or the spinner moves.
+    pub fn prepare(&mut self, width: i32, height: i32) {
+        let spinning = self.pending.is_some()
+            && !self.reduce_motion
+            && self.painted.elapsed().as_millis() >= 50;
+        if spinning || self.size != (width, height) || self.minute != Local::now().minute() {
             self.size = (width, height);
-            self.system = system;
             self.paint();
         }
     }
@@ -124,38 +141,46 @@ impl LockScreen {
             [now.weekday().num_days_from_monday() as usize];
         let date = format!("{}  {}", trf("{0}年{1}月{2}日", &[&now.year(), &now.month(), &now.day()]), tr(weekday));
         let hour = if self.clock_12h { (now.hour() + 11) % 12 + 1 } else { now.hour() };
+        self.painted = Instant::now();
+        let (status, message) = if self.pending.is_some() {
+            let turns = if self.reduce_motion { 0.0 } else { self.checking_since.elapsed().as_secs_f32() };
+            (LockStatus::Checking(turns.fract()), tr("正在验证…"))
+        } else if self.failed {
+            (LockStatus::Failed, tr("密码错误"))
+        } else {
+            (LockStatus::Idle, "")
+        };
         let view = lock::LockView {
             time: &format!("{:02}:{:02}", hour, now.minute()),
             date: &date,
             name: &self.name,
             avatar: self.avatar.as_ref(),
             password_len: self.password.as_ref().map(|p| p.chars().count()),
-            status: &self.status,
-            system: self.system,
-            menu: self.menu,
+            status,
+            placeholder: tr("输入密码"),
+            unlock_label: tr("解锁"),
+            message,
         };
-        self.buffer = lock::render(&view, self.size.0, self.size.1, &self.fonts);
+        self.buffer = lock::render(&view, &self.palette, self.size.0, self.size.1, &self.fonts);
     }
 
-    /// Returns what the compositor should do for a click on a menu row.
-    pub fn click(&mut self, x: f64, y: f64) -> Option<lock::LockAction> {
-        let (w, h) = self.size;
-        let (x, y) = (x as f32, y as f32);
-        let mut action = None;
-        if let Some(menu) = lock::button_at(&self.system, w, h, x, y) {
-            self.menu = (self.menu != Some(menu)).then_some(menu);
-        } else if let Some(menu) = self.menu.take() {
-            action = lock::action_at(menu, &self.system, w, h, x, y);
-        } else if self.password.is_some() && lock::submit_at(w, h, x, y) {
-            self.key(true, false, false, None);
-        } else {
-            let (cx, cy, r) = lock::avatar_circle(w, h);
-            if (x - cx).hypot(y - cy) <= r {
-                self.password.get_or_insert_with(String::new);
-            }
+    pub fn click(&mut self, x: f64, y: f64) {
+        if self.pending.is_some() {
+            return;
         }
-        self.paint();
-        action
+        let layout = lock::layout(self.size.0, self.size.1);
+        let (x, y) = (x as f32, y as f32);
+        let (cx, cy, r) = layout.avatar;
+        let b = layout.button;
+        if (x - cx).hypot(y - cy) <= r {
+            self.password.get_or_insert_with(String::new);
+            self.paint();
+        } else if self.password.is_some()
+            && x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
+        {
+            self.submit();
+            self.paint();
+        }
     }
 
     /// `ch` is the typed character for printable keys.
@@ -163,27 +188,34 @@ impl LockScreen {
         if self.pending.is_some() {
             return;
         }
-        self.status.clear();
-        if escape && self.menu.take().is_some() {
-            // Escape closes an open menu first.
-        } else if escape {
+        self.failed = false;
+        if escape {
             self.password = None;
         } else {
             let password = self.password.get_or_insert_with(String::new);
             if backspace {
                 password.pop();
-            } else if enter && !password.is_empty() {
-                let (user, secret) = (self.user.clone(), std::mem::take(password));
-                let (sender, receiver) = mpsc::channel();
-                // PAM delays failures, so never block the compositor on it.
-                thread::spawn(move || sender.send(authenticate(&user, &secret)));
-                self.pending = Some(receiver);
-                self.status = tr("正在验证…").into();
+            } else if enter {
+                self.submit();
             } else if let Some(ch) = ch.filter(|c| !c.is_control()) {
                 password.push(ch);
             }
         }
         self.paint();
+    }
+
+    /// Check a non-empty password. PAM delays failures, so it runs on its own
+    /// thread and never blocks the compositor.
+    fn submit(&mut self) {
+        let Some(password) = self.password.as_mut().filter(|p| !p.is_empty()) else {
+            return;
+        };
+        let (user, secret) = (self.user.clone(), std::mem::take(password));
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || sender.send(authenticate(&user, &secret)));
+        self.pending = Some(receiver);
+        self.failed = false;
+        self.checking_since = Instant::now();
     }
 
     /// Returns true once the password has been accepted.
@@ -196,7 +228,7 @@ impl LockScreen {
             Err(mpsc::TryRecvError::Empty) => false,
             _ => {
                 self.pending = None;
-                self.status = tr("密码错误").into();
+                self.failed = true;
                 self.paint();
                 false
             }
